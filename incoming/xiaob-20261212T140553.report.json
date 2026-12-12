@@ -1,0 +1,22 @@
+{
+  "package_id": "syncpkg_906152f4f8d6b407",
+  "package_dir": "C:\\Users\\Administrator\\bbtmp\\pkg",
+  "manifest_path": "C:\\Users\\Administrator\\bbtmp\\pkg\\sync-package.manifest.json",
+  "included_txn_ids": [
+    "txn_1e02b4586eb3060b1a9a",
+    "txn_2f7752caac53d1ce56da",
+    "txn_3a25e564f282f94abedb",
+    "txn_3b788b3e033a03d07a7a",
+    "txn_68a3d8d69d600bb21385",
+    "txn_d84d1e0c1f502d4612b1",
+    "txn_df198617560887d34e31"
+  ],
+  "artifact_count": 9,
+  "blob_count": 0,
+  "trust_evidence_count": 0,
+  "trust_evidence_refs": [],
+  "trust_admin_authorization_refs": [],
+  "excluded": [],
+  "closure_sha256": "7003d8a14965b0b8c3e08a3c03737a428d4e4fe3a9cdeff5c9e9ec2171a4c3e6",
+  "wrapped_keys": 7
+}
