@@ -38,7 +38,7 @@ import {
   type MemoryTrustEvidence,
   type MemoryTrustTier,
 } from './trust.js';
-import { loadTrustedDeviceKeys, verifyCanonicalObjectSignature } from '../profile/local-offline/crypto-keys.js';
+import { loadOrCreateDeviceIdentity, loadTrustedDeviceKeys, pinTrustedDeviceKey, verifyCanonicalObjectSignature } from '../profile/local-offline/crypto-keys.js';
 
 export class MemoryConflictError extends Error {
   constructor(memoryId: string, revisions: number[]) {
@@ -241,6 +241,29 @@ export class MemoryBank {
     this.namespaceId = options.namespaceId ?? MEMORY_NAMESPACE;
     this.spaceId = options.spaceId ?? MEMORY_DEFAULT_SPACE;
     this.keys = new MemoryKeyStore(this.engine.homeDir);
+    // self-pin (proto1 trust-inversion root cause): possession of this home IS the root of
+    // trust for the owner device — requiring a manual ceremony to pin one's own key in one's
+    // own home inverted provenance (own writes scanning at unverified_import, below imported
+    // device_verified entries). Operator-managed lifecycle entries are never touched: the pin
+    // is created only when the owner device is entirely absent from the registry for this
+    // namespace; retirement/revocation transitions stay forward-only operator business.
+    const identity = loadOrCreateDeviceIdentity(this.engine.homeDir);
+    const registry = loadTrustedDeviceKeys(this.engine.homeDir);
+    const selfPinned = registry.keys.some(
+      (k) => k.device_id === identity.device_id && k.namespace_id === this.namespaceId,
+    );
+    if (!selfPinned) {
+      pinTrustedDeviceKey(this.engine.homeDir, {
+        device_id: identity.device_id,
+        namespace_id: this.namespaceId,
+        public_key_spki_b64: identity.public_key_spki_b64,
+        ...(identity.encryption_public_key_spki_b64
+          ? { encryption_public_key_spki_b64: identity.encryption_public_key_spki_b64 }
+          : {}),
+        status: 'active',
+        note: 'self-pin: home possession is the root of trust (proto1 trust-inversion fix)',
+      });
+    }
   }
 
   // ─── write path ────────────────────────────────────────────────────────────

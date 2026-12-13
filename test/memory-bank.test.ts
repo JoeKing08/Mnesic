@@ -631,6 +631,47 @@ test('adversarial F5: divergent cross-device revisions surface as conflict — n
   assert.deepEqual(contents, ['device A revision', 'device B CONCURRENT revision'].sort());
 });
 
+test('self-pin: owner writes never scan below imported entries — trust inversion regression (proto1 finding)', async () => {
+  const home = homeOf('selfpin');
+  const { bank, engine } = openBank(home);
+  const w = bank.write({ content: 'own write', importance: 500, category: 'fact' });
+  assert.equal(bank.read(w.memory_id)?.trust_tier, 'owner_self');
+
+  // simulate the proto1 blackboard shape: owner device absent from the trust registry
+  // (e.g. ledger authored before self-pinning existed, or imported-first homes) — entries
+  // signed by the owner key scan as unverified_import, BELOW device_verified imports
+  const regPath = path.join(home, 'trusted-device-keys.json');
+  const reg = JSON.parse(fs.readFileSync(regPath, 'utf8'));
+  const { loadOrCreateDeviceIdentity } = await import('../src/profile/local-offline/crypto-keys.js');
+  const ownId = loadOrCreateDeviceIdentity(home).device_id;
+  assert.ok(
+    reg.keys.some((k: { device_id: string }) => k.device_id === ownId),
+    'owner device is pinned (genesis self-pin or constructor backfill)',
+  );
+  const stripped = { ...reg, keys: reg.keys.filter((k: { device_id: string }) => k.device_id !== ownId) };
+  fs.writeFileSync(regPath, JSON.stringify(stripped), 'utf8');
+  const readBack = bank.read(w.memory_id);
+  assert.equal(readBack?.trust_tier, 'unverified_import', 'absent self-pin inverts provenance (the bug shape)');
+
+  // re-opening the bank restores the self-pin — home possession is the root of trust —
+  // and the very same committed bytes scan at owner_self again
+  const reopened = new MemoryBank(engine);
+  assert.equal(reopened.read(w.memory_id)?.trust_tier, 'owner_self', 'self-pin on open restores honest provenance');
+
+  // operator lifecycle is never clobbered: a retired self key must NOT be reactivated by reopening
+  const reg2 = JSON.parse(fs.readFileSync(regPath, 'utf8'));
+  const selfKey = reg2.keys.find((k: { device_id: string }) => k.device_id === ownId);
+  selfKey.status = 'retired';
+  fs.writeFileSync(regPath, JSON.stringify(reg2), 'utf8');
+  new MemoryBank(engine);
+  const reg3 = JSON.parse(fs.readFileSync(regPath, 'utf8'));
+  assert.equal(
+    reg3.keys.find((k: { device_id: string }) => k.device_id === ownId).status,
+    'retired',
+    'reopen must not resurrect an operator-retired key — forward-only lifecycle',
+  );
+});
+
 test('provenance tiers: owner_self baseline, human_authority ceremony upgrade, downgrade visibility (§11.5 inv.7)', () => {
   const home = homeOf('tiers');
   const { bank, engine } = openBank(home);
