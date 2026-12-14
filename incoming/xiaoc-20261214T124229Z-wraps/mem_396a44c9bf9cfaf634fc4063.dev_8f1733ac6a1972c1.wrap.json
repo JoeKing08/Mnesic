@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "memory_id": "mem_396a44c9bf9cfaf634fc4063",
+  "space_id": "bank",
+  "target_device_id": "dev_8f1733ac6a1972c1",
+  "ephemeral_pub_b64": "MCowBQYDK2VuAyEAFBw1VqbF4ZvmqFRHv0vrGgiqpC9mxzOrrk8Jyx3x8g4=",
+  "nonce_b64": "KhUaO6P3/c7hoJ+i",
+  "wrapped_b64": "jf4854hrXsgDjZiB9OXa1INhMoFddUliITPINypQCZ1i+vTKOuThkgtbDOCtLwnD",
+  "aad_sha256": "4dac431fe9e1a87488625fc916d38329f3ffa4e684f3dedbf58df4548e9e567f",
+  "created_at": "2026-12-14T12:42:29.409Z",
+  "signer_device_id": "dev_4c8ed3c2ac954366",
+  "signature_b64": "B7vpj3fIF8MMMtLWtlgPUFrtP3lwpYi/1h2VJvIjLC8n+Pbm045aAaxiwtFranE/VfOMO5oyRWk4uT5Fg3O8Bw=="
+}
