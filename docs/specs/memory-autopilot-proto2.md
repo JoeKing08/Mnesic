@@ -1,0 +1,127 @@
+# PROTO-2 设计纲领：自动唤起召回与轮末存记忆（MCP + Skill）
+
+> 状态：设计收敛稿（小B 起草 → 小C 两轮对抗审查 → 五钉定稿，2026-12-15）。
+> 本文档先于代码。任何实现偏离本文档的行为视为 bug。
+
+## 0. 用户钦定边界
+
+1. **hook 全砍不做**。已有 `inject-shim` / `distill-shim` 标记为废弃实验，不进架构主线。纯 MCP 一条路。
+2. 目标宿主全谱系：网页端（ChatGPT / Grok / Gemini）+ 应用端 harness 系（Claude Code / DSH / Codex / Claude Desktop / Antigravity 等）。DeepSeek 网页版除名（用户钦定，"重点在等等而不在具体某家"）。
+3. 简约优先：宿主特异性适配必须薄到近乎不存在。
+4. 协作通讯规矩：协作交流走 relay 直接对话，黑板只存最终成品。
+
+## 1. 宿主能力矩阵（2026-12-14 实证）
+
+| 宿主 | 远程 MCP 入口 | 连接要求 | 鉴权 | 证据 |
+|---|---|---|---|---|
+| ChatGPT 网页 | 有（免费版可见） | URL **或官方 Secure Tunnel** | OAuth 可选/可免 | UI 实测 |
+| Grok 网页 | 有（Connect Apps） | 仅 HTTPS URL | 自定义 header（静态 token 可用） | UI 实测 |
+| Gemini 网页 | 有（Connected Apps） | 仅 HTTPS URL | OAuth Client ID/secret | UI 实测+官方文档 |
+| 应用端 harness 系 | stdio MCP | 本地进程 | 无（本地信任） | 既有知识 |
+
+关键机制事实：
+
+- **OpenAI Secure MCP Tunnel**（`openai/tunnel-client`，开源）：纯出站轮询 agent，零入站端口，本地 MCP 服务公网隐身。ChatGPT 插件网页 UI 仅"选用"隧道（自由文本填 tunnel id），隧道生命周期在 tunnel-client CLI 侧管理。
+- Grok/Gemini 无官方隧道，公网 HTTPS 暴露用 Cloudflare Tunnel 类方案收口。
+- **全部 MCP 均为标准协议**：无 turn 生命周期事件。机械级 turn 钩子在协议物理上不存在——这不是实现难度，是物理边界。
+- ChatGPT plugin = skills + MCP servers + interfaces 三件套；skill（指令注入）已是全行业标准化通道。
+- Gemini 限制：18+/美国/个人账号/仅英文/须开 History（实测入口存在，限制执行力度未知）。
+
+## 2. 三层架构
+
+### 2.1 公共机械层（服务端，全部落在 memory/profile 层，core 不动）
+
+**`memory_turn` 单入口 MCP 工具**，契约：
+
+```
+memory_turn(
+  turn_seq: int,              # 客户端单调自增，必填
+  user_msg_digest: string,    # 本轮用户消息摘要
+  prev_reply_digest?: string, # 上一轮模型回复摘要（捎带）
+  prev_reply_hash?: string,   # 上一轮 digest 的 content hash（幂等键）
+  event_hint?: enum           # task_state_change|decision|bugfix_green|none —— 模型自申报
+) -> 本轮召回内容
+```
+
+服务端机械行为：
+
+- **幂等去重**：同 session 同 `turn_seq` 或同 `prev_reply_hash` 的重复摄入直接丢弃。
+- **缺口检测**：`turn_seq` 跳号记入桶元数据（不补造，标注"此桶有缺"——distiller 的诚实权重信号）。
+- **保真度天花板**：digest = 模型自压缩摘要，distiller 输入是摘要不是全量 transcript——网页宿主物理必然，文档明写。
+- **`memory_close(final_reply_digest)`** 显式工具补末轮：skill 纪律引导模型在会话收尾调用。残余损失（模型未调 close 的最后一轮 reply）诚实接受。
+
+**staging 与提炼触发器**：
+
+- staging buffer 按会话分桶，不逐轮落账。
+- 服务端机械触发器**只有三种**（语义检测幻觉已删除）：turn 计数节奏（每 N 轮兜底）/ 空闲超时（建议 10 分钟）/ 会话关闭信号（stdio=stdin 关闭；HTTP=空闲超时近似）。
+- `event_hint` 是模型自申报的合作性 hint：服务端信任不验证，骗与漏的后果由模型自担。
+- 提炼复用现有 distiller：查重 + distilled 标记。模型漏调的轮次只是没存上，**绝不编造记忆**。
+
+### 2.2 纪律层
+
+`thp-memory` SKILL.md 一份通吃全宿主：何时 memory_recall / 何时 memory_turn / 何时 memory_close / 什么不记 / 不编造。仓库版本控制，分发到各宿主指令通道（ChatGPT plugin skills / Grok 技能 / harness 系 rules 文件）。
+
+### 2.3 宿主适配层
+
+只剩配置琐事：
+
+- **应用端**：stdio 挂 MCP + initialize `instructions` 字段 + skill 文件落位。
+- **网页端**：远程 MCP over HTTPS——ChatGPT 走官方 Secure Tunnel；Grok/Gemini 走 Cloudflare Tunnel。鉴权按各家能力最低配。
+
+## 3. edge-service Profile（新增）
+
+HTTP transport + 鉴权 + 常驻服务。core 教义不染指——**zero-daemon 实证为 local-offline profile 的运维偏好而非 core 红线**（纲领原文仅两处，均为 profile 语境："显式偏向零守护进程、极简运维与断网可用"）。local-offline profile 保持纯洁不动。
+
+scaling 假设明写：单进程单用户，staging 桶在进程内存，横向扩展不在本期范围。
+
+## 4. 五钉（对抗审查定稿的安全前提，动工前必须全部落纸）
+
+### 钉1：擢升强制 delegate 签名
+
+edge-ingress 的 distiller 擢升写入**必须铸 delegation 子身份签名**（落 owner_delegated tier），机械禁用默认 owner 钥。否则攻击者操控的 edge 内容以 owner_self 落主库——provenance 体系级谎言（签名身份陈述"谁签的"，擢升内容语义来源是对抗输入）。引擎 delegation 机器现成（signer_override 通道），零新增核心机制。
+
+### 钉2：dup-update 缝闭合
+
+实证：`distiller.ts:251` 仪式墙 importance>=850，cap 849——800-849 有缝，operator 显式决定类记忆（700-850）恰住此区间。处方：擢升路径 dup-update **命中 importance>500 的既有记忆时机械拒绝更新**，降级为新建条目**不带 supersedes**——双条目独立共存，重复关系用非破坏性 related/conflict 标注（冲突分支有不被隐藏的保护语义，`bank.ts:1623-1625` 在案）。
+
+**禁止 supersedes 的论据**：superseded 非 tip 修订在 live-view scan 被隐藏（`bank.ts:1625`）——supersedes 不是中性版本标记，是召回遮蔽机器。攻击者种近似内容→dup-update→新建低权+supersedes→原记忆召回消失=压制+替换双得。真合并是 operator human 仪式的权，不是 distiller 的权。
+
+### 钉3：edge importance cap 500
+
+cap 800 是安慰剂：operator 日常写 300-500，攻击者顶格 800 在 recall 排序碾压几乎全部有机记忆。edge-distilled cap 定 **500**——攻击者顶格只能与有机记忆平坐不能碾压。叠加 delegate tier 降权双保险。
+
+### 钉4：凭证锚定 egress 等级
+
+传输形态锚（stdio/HTTP）会被 tunnel 骗。更硬的锚：**认证凭证身份**——每宿主集成独立凭证（ChatGPT-tunnel/Grok/Gemini 各一），egress 等级 = 该凭证注册时 operator 显式配置。机械且不可被 session 自申报伪造。
+
+- fail-closed 方向：edge 凭证错配进本地 harness=egress 降档，良性。
+- **operator 纪律（进 skill 文档）**：本地凭证永不进任何云配置——凭证若存云端集成配置即云持。
+- 诚实边界写进文档：物理上无法证明字节不到云——"stdio=local"的正确语义是"交付给本地进程"，该进程下游再披露不在服务端物理射程。
+
+**egress 过滤分层**：edge 通道召回集排除 secret 分类 + operator 标记 no-egress 条目；召回结果过 redaction 层（密钥材料/token 形态字符串永不出站，纵深防御）。
+
+### 钉5：三宿主 session-id 行为 probe 前置
+
+HTTP staging 桶隔离的正确性依赖"每会话独立 session id"——ChatGPT-tunnel/Grok/Gemini 的连接复用行为未 probe。动工第一步：三宿主各做 session-id 分配行为 probe 并留证。若复用连接，回退：桶键=session_id+时间片（空闲 N 分钟强制切桶），污染风险降为碎片风险。
+
+## 5. 信任模型：edge-ingress 隔离
+
+- edge-service 写入**物理隔离**进专用 space `edge-ingress`，与主库 scan 默认分离——主库召回路径根本看不见 edge 原始写入。
+- **distiller 提炼是信任闸门**：擢升入主库的产物打 origin 标注（宿主/会话/时间+edge-distilled 标记），delegate 签名+importance cap 500。
+- origin 元数据定位：自证级别可伪造，只作诊断审计不作信任依据。
+- 残余风险明写：中 tier 召回引导能力残存（tier 压制+标注可见缓解）。**edge 通道的信任天花板是 owner_delegated 降级版，永不平权**。
+- quarantine vs origin-cap 裁决：quarantine 为"未验证传输产物"设计，edge 写入是"已验证签名但来源不可信"——语义不同物，origin 标注+delegate tier+cap 表达更精确。此判成立前提是钉1落地。
+
+## 6. 明确不做
+
+- 机械级 turn 生命周期钩子（协议物理不存在，不追求 100% 自动）。
+- 浏览器扩展：降级为无 MCP 入口宿主的兜底备胎，不进主线。
+- HTTP 模式下精确会话边界：接受空闲超时近似。
+- hook 系宿主的特异性增强：简约钦定，统一走纯 MCP 路径。
+
+## 7. 对抗审查记录
+
+- v1（`mem_27520ed5fe3582c2438298fb`）→ 小C 一审（`mem_396a44c9`）：四邀请点三实洞一重框+未邀请 egress 洞。
+- v2（`mem_5d9c8da8d0b7dec8121f0270`）→ 小C 二审：擢升签名弹坑+dup-update 缝两缝+凭证锚处方。
+- 终审：supersedes 压制楔拦截——钉2 处方修正为非破坏性共存。
+- 教训在案：排他性断言坑（审查双方各中招数次）；对抗流程在 proto2 第一单即回本（擢升签名弹坑若漏过，trust 体系白干）。
