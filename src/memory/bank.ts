@@ -173,6 +173,22 @@ interface RawMemRecord {
  * adversarial one — an adversarial delegate patches the check out, which is exactly
  * why scan-time derivation can never rely on it.
  */
+function assertDelegationScopeValid(cert: { scope?: { operation_kinds?: string[] } }, operationKind: string): void {
+  // round-14 (xiaob CRITICAL, xiaoc-ratified): a delegation scope that is never enforced
+  // at write time is capability LABELING masquerading as capability ATTENUATION — the
+  // operator tightens operation_kinds precisely to constrain what a compromised or
+  // confused delegate may do, and for destructive operations the tier annotation is
+  // worthless because the effect already executed. Scope checks fail closed exactly
+  // where clock checks do: the commit never happens.
+  const kinds = cert.scope?.operation_kinds;
+  if (!kinds || !kinds.includes(operationKind)) {
+    throw new Error(
+      `delegation certificate scope does not include ${operationKind} — refusing to write. ` +
+        'Capability attenuation is enforcement, not labeling: re-issue the cert with a wider scope if this operation is intended.',
+    );
+  }
+}
+
 function assertDelegationClockValid(cert: { issued_at: string; expires_at: string | null }): void {
   const now = Date.now();
   // garbage timestamps fail CLOSED (round-4): xiaob round-3's NaN-skips fail-open was
@@ -445,6 +461,7 @@ export class MemoryBank {
         );
       }
       assertDelegationClockValid(spec.delegation.cert);
+      assertDelegationScopeValid(spec.delegation.cert, 'mem:write');
       payload.delegation_cert = spec.delegation.cert;
     }
     let res: { txn_id: string };
@@ -517,6 +534,7 @@ export class MemoryBank {
         );
       }
       assertDelegationClockValid(spec.delegation.cert);
+      assertDelegationScopeValid(spec.delegation.cert, 'mem:update');
       payload.delegation_cert = spec.delegation.cert;
     }
     const res = this.commitMemRecords(
@@ -586,6 +604,7 @@ export class MemoryBank {
         );
       }
       assertDelegationClockValid(delegation.cert);
+      assertDelegationScopeValid(delegation.cert, 'mem:forget');
     }
     const payloads: MemForgetPayload[] = [];
     for (const id of targets) {
@@ -655,6 +674,7 @@ export class MemoryBank {
         );
       }
       assertDelegationClockValid(spec.delegation.cert);
+      assertDelegationScopeValid(spec.delegation.cert, 'mem:projection');
       payload.delegation_cert = spec.delegation.cert;
     }
     const res = this.commitMemRecords(
@@ -1727,6 +1747,7 @@ export class MemoryBank {
     // regardless of whether the target memory happens to be conflicted right now
     if (resolution.delegation) {
       assertDelegationClockValid(resolution.delegation.cert);
+      assertDelegationScopeValid(resolution.delegation.cert, 'mem:update');
     }
     const folded = this.fold();
     const dupes = folded.conflicts.get(memoryId);

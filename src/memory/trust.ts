@@ -295,7 +295,11 @@ export function deriveMemoryTrustTier(inputs: {
       ) &&
       ownerEntry !== undefined &&
       dc.scope.namespaces.includes(namespaceId) &&
-      (inputs.operationKind === undefined || dc.scope.operation_kinds.includes(inputs.operationKind)) &&
+      // round-14 xiaoc addendum: undefined operationKind must fail CLOSED (count as
+      // out-of-scope), not skip the check — otherwise a caller omitting the kind
+      // laundering-scopes the evidence into full chain validity. Every in-tree caller
+      // passes the kind; an absent kind is exactly the corruption the check exists for.
+      (inputs.operationKind !== undefined && dc.scope.operation_kinds.includes(inputs.operationKind)) &&
       timeValid &&
       ledgerEntry !== undefined &&
       keyMaterialMatches &&
