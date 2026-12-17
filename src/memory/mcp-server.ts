@@ -362,6 +362,33 @@ export async function rankWithOptionalSemantic(bank: MemoryBank, input: string, 
   };
 }
 
+/**
+ * write-path vector warmup (round-1 xiaoc HIGH-3c): embeddings are otherwise computed lazily
+ * at query time, which means a freshly written memory — often the most recall-worthy fact —
+ * rides the semantic channel naked until the first query batch-fetches it, exactly when the
+ * endpoint may be down. Fire-and-forget: warmup never blocks the write path, and failure is
+ * cost (the lazy path re-fetches), never correctness.
+ */
+export function warmEmbedCache(homeDir: string | undefined, texts: readonly string[]): void {
+  if (!homeDir || !process.env.THP_MEMORY_EMBED_URL || texts.length === 0) return;
+  const model = process.env.THP_MEMORY_EMBED_MODEL ?? 'text-embedding-3-small';
+  void (async () => {
+    try {
+      const cache = loadEmbedCache(homeDir, model);
+      const missing = texts.filter((t) => !cache.vectors[sha256Hex(t)]);
+      if (missing.length === 0) return;
+      const vecs = await embedTexts([...missing]);
+      if (!vecs || vecs.length !== missing.length) return;
+      missing.forEach((t, i) => {
+        cache.vectors[sha256Hex(t)] = vecs[i];
+      });
+      saveEmbedCache(homeDir, cache);
+    } catch {
+      // cost never correctness — the lazy query path owns final responsibility
+    }
+  })();
+}
+
 export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engine?: LocalOfflineEngine, scanSpaces?: readonly string[]) {
   // verification-grade provenance (xiaoc r3 handoff 4): when the operator ran delegate-init,
   // every MCP write signs with the sub-identity — scan-time owner_delegated cap 800. Rationale:
@@ -404,6 +431,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
             source: 'mcp-client',
             ...(delegation ? { delegation } : {}),
           });
+          warmEmbedCache(homeDir, [`${String(args.content ?? '')} ${(Array.isArray(args.tags) ? (args.tags as string[]) : []).join(' ')} ${String(args.category ?? 'general')}`]);
           return textResult(`stored ${result.memory_id} (revision 1, txn ${result.txn_id})`);
         }
         case 'memory_update': {

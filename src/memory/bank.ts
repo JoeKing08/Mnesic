@@ -2029,7 +2029,20 @@ export function scanAcrossBanks(
     const { limit: _limit, ...rest } = filter;
     merged.push(...bank.scan(rest));
   }
-  merged.sort((a, b) =>
+  // cross-space dedup (round-2 HIGH-3): the same memory replicated into a second space
+  // must not double-enter ranking — it would eat double injection budget, double-occupy
+  // rrf ranks, and MMR treats identical content under distinct objects as diverse.
+  // memory_id is content-born identity; the newest revision wins the merge.
+  const byId = new Map<string, MemoryEntry>();
+  for (const entry of merged) {
+    const prior = byId.get(entry.memory_id);
+    if (!prior || prior.recorded_at < entry.recorded_at) byId.set(entry.memory_id, entry);
+  }
+  const deduped = [...byId.values()];
+  // newest-first (round-2 MEDIUM-4 upgraded HIGH): operator intuition for scan order is
+  // recency, and limit must slice the newest — the prior ascending sort silently dropped
+  // the newest entries, undocumented data loss in exactly the federation scenario.
+  deduped.sort((a, b) =>
     a.recorded_at === b.recorded_at
       ? (a.space_id ?? '') === (b.space_id ?? '')
         ? a.memory_id < b.memory_id
@@ -2038,9 +2051,9 @@ export function scanAcrossBanks(
         : (a.space_id ?? '') < (b.space_id ?? '')
           ? -1
           : 1
-      : a.recorded_at < b.recorded_at
+      : a.recorded_at > b.recorded_at
         ? -1
         : 1,
   );
-  return filter.limit !== undefined ? merged.slice(0, filter.limit) : merged;
+  return filter.limit !== undefined ? deduped.slice(0, filter.limit) : deduped;
 }

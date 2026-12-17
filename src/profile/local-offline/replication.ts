@@ -1,4 +1,10 @@
 /**
+ * STATUS: UNWIRED — test-only until shell integration (round-1 xiaoc CRITICAL-1).
+ * This receiver is instantiated nowhere in src/: memory-sync still rides the batch
+ * export/import path, and the activation consumer (inbox -> live bank) does not exist
+ * in spec or code. Every green test here is a training-ground result, zero production
+ * minutes. Do not trust the comments below as describing a live system.
+ *
  * Shard streaming replication (docs/specs/shard-streaming-replication-proto3.md v3).
  *
  * A Sync/TransportPort implementation: byte-range streaming of canonical artifacts

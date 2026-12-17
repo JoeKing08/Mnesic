@@ -391,7 +391,12 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     // entity channel (P4): a canonical entity hit is high-precision relevance evidence —
     // additive, bounded, and applies even when lexical overlap is zero (the entity IS the
     // relevance signal; content need not repeat the name verbatim, e.g. pronoun-shaped facts).
-    if (!scored0.entry.content) return scored0;
+    // round-2 HIGH-2 (xiaoc-ratified): when rrf rank-fusion is active the entity evidence
+    // already enters through the third rank — applying the additive boost too double-counts
+    // the same evidence (dist-verified: 0.75 fusion + 0.25 additive). The additive path
+    // survives ONLY in lexical-only mode where it is the entity channel's sole voice.
+    const entityInFusion = fusion === 'rrf' && options.semanticScorer && (weights.entities ?? 0) > 0;
+    if (!scored0.entry.content || entityInFusion) return scored0;
     const hits = matchEntities(scored0.entry, input.toLowerCase());
     if (hits.length === 0) return scored0;
     const boost = Math.min(ENTITY_BOOST_CAP, hits.length * ENTITY_HIT_BOOST);
