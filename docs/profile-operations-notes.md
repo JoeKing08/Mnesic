@@ -18,3 +18,20 @@ shared-log / online-consensus profile 的以下查询方法目前是**为尚不�
 
 - `exportConsensusArtifacts` 系列对非权威读取 fail-closed（10r2-r8）：quorum 不可用或对象未达到副本阈值时拒绝导出。操作者遇到拒绝时应先愈合复制（恢复成员可达性）而非寻找绕过——绕过的代价是迁移输入静默丢失已提交事务。
 - migration import 路径本身不做 sync package 完整性校验——这是声明的调用方纪律边界：先 `verifyRoundTripArtifacts` / 校验来源再 import。
+
+## R1: 复制接收端的激活消费路径与逐出纪律（proto3 xiaoc d-ruling 落实）
+
+流式复制（`replication.ts`）传输层一期**只负责把字节可靠搬进 `rep-inbox`**，激活（接 import 验证链）是下游消费者的事。在自动接线落地前，操作纪律如下：
+
+### 手动消费路径（一期唯一激活通道）
+
+1. inbox 位于 `<home>/rep-inbox/`，文件名是 `sha256(artifact_path)` 摘要而非明文路径——反查路径需对照接收端报告（`ingest()` 返回的 `ReceiverReport`）或 staging 账本。
+2. 完整性已由传输层保证：进入 inbox 的 artifact 都通过了 declared_len 连续前缀 + SHA-256 digest 验证（born-sealed 件）或字节级 closure 校验。**消费者不需要重新验证字节**，但必须自己做信任判定——传输层不产生信任（spec §0 两层模型）。
+3. 消费后的激活复用现有 import 验证链：cert/manifest 先入，shard 引用按 closure 序补齐——与 sync package 导入同一套仪式。
+
+### 逐出纪律（明文规则）
+
+- **不完整 + 未被引用**的 staging 件是 LRU 逐出候选（配额压力下的合法牺牲品，水位线 tombstone 保证重拉连续性）。
+- **不完整但已被 cert/manifest 引用**（`manifest_referenced`）的件受逐出保护——它们是激活闭包的在途成员。
+- **已完整入 inbox** 的件永不进 quarantine 逐出候选，但也**永不自动清理**：inbox 生命周期属于激活消费者。在自动消费接线前，inbox 是无界增长目录——操作者须手动清理已消费的 artifact（删除即安全，传输层不会重拉已 complete 的件）。
+- **死信风险如实声明**：若闭包永差一片（对端水位线楔死、源离线），pinned 件将永久占据 quarantine 配额。stall 检测（30min）会显式告警，操作者的处置选项是等待源恢复或手动清 staging（清后重拉依赖 tombstone 机制自动重新开始）。

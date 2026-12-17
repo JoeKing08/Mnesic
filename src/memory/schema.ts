@@ -49,6 +49,18 @@ export interface MemWritePayload {
   /** Set on the update that resolves a divergent-revision conflict — explicit reconciliation evidence. */
   resolves_conflict?: boolean;
   /**
+   * Auto-arbitration evidence (docs/specs/conflict-auto-arbitration-proto3.md §4):
+   * metadata NOT content — the winner's verbatim text rides the encrypted body unmarked,
+   * so retrieval tokenization never indexes arbitration bookkeeping. loser refs pin the
+   * defeated branch commits for audit/overturn; rule records which mechanical rule fired.
+   */
+  arbitration_evidence?: {
+    kind: 'auto' | 'human';
+    rule?: 'R1' | 'R2';
+    loser_commit_txn_ids?: string[];
+    cut_at_seq?: number | null;
+  };
+  /**
    * Optional operator confirmation proof (human-authority ceremony). The proof's
    * content_sha256 must bind the PLAINTEXT content hash — the operator confirms what
    * they see. Scan-time tier derivation verifies binding equality + signature.
@@ -171,6 +183,10 @@ function validateWriteShape(type: 'mem:write' | 'mem:update') {
       validateEncryptedBody(payload) &&
       validateMetadata(payload) &&
       (payload.resolves_conflict === undefined || typeof payload.resolves_conflict === 'boolean') &&
+      (payload.arbitration_evidence === undefined ||
+        (typeof payload.arbitration_evidence === 'object' && payload.arbitration_evidence !== null &&
+          ((payload.arbitration_evidence as { kind?: unknown }).kind === 'auto' ||
+            (payload.arbitration_evidence as { kind?: unknown }).kind === 'human'))) &&
       (payload.confirmation_proof === undefined ||
         (typeof payload.confirmation_proof === 'object' && payload.confirmation_proof !== null &&
           typeof (payload.confirmation_proof as { content_sha256?: unknown }).content_sha256 === 'string')) &&

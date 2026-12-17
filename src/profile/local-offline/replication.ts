@@ -1,0 +1,841 @@
+/**
+ * Shard streaming replication (docs/specs/shard-streaming-replication-proto3.md v3).
+ *
+ * A Sync/TransportPort implementation: byte-range streaming of canonical artifacts
+ * (history/journal shards, txn manifests+certs, blobs). Transport creates no trust —
+ * it never validates signatures and never decides admission on trust grounds. What it
+ * DOES know is the artifact dependency closure: activation requires the closure pinned
+ * by finalized manifests, so scheduling prioritizes manifest-referenced artifacts while
+ * wild artifacts get residual quota only and are evicted first (spec §2 third solution:
+ * resource problems are solved with quotas, never disguised as trust problems).
+ *
+ * Crash-consistency write order (spec §2): bytes land in a staging area first, fsync,
+ * THEN the waterline ledger records the fsynced range. The ledger only ever records
+ * fsynced bytes; on restart the ledger is authoritative and anything beyond it on disk
+ * is re-pulled — no false rep_conflict from half-written bytes.
+ *
+ * The waterline ledger is receiver-local optimization state, NEVER trust input
+ * (spec §3 threat model): its hash chain defends bit-rot/crash/implementation bugs,
+ * not adversaries — an attacker who can write the ledger already owns the disk.
+ * Worst case of total ledger loss is retransmission, which is the safe direction.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+// ─── artifact kinds (spec §1: fixed enum, implementations must not extend silently) ──
+export type ArtifactKind =
+  | 'history_shard'
+  | 'journal_shard'
+  | 'txn_manifest'
+  | 'finalization_cert'
+  | 'blob'
+  | 'trust_evidence'
+  | 'sync_reconcile';
+
+export interface RepAnnounce {
+  op: 'REP_ANNOUNCE';
+  space_id: string;
+  device_id: string;
+  artifact_path: string;
+  kind: ArtifactKind;
+  declared_len: number;
+  /** wall-clock send time — NOT an HLC and never consumed for causal ordering (xiaoc MEDIUM-7:
+   *  naming a wall clock "hlc" is a protocol promise future consumers would misread) */
+  sent_at: string;
+  /** scheduling hint only — never an admission verdict (spec §2 causal-inversion ruling) */
+  closure_ref: string | null;
+  sealed: boolean;
+  seal_sha256?: string;
+}
+
+export interface RepBytes {
+  op: 'REP_BYTES';
+  artifact_path: string;
+  offset: number;
+  len: number;
+  bytes_b64: string;
+}
+
+export interface RepSeal {
+  op: 'REP_SEAL';
+  artifact_path: string;
+  final_sha256: string;
+  byte_len: number;
+}
+
+export type RepFrame = RepAnnounce | RepBytes | RepSeal;
+
+export function encodeFrame(frame: RepFrame): string {
+  return `${JSON.stringify(frame)}\n`;
+}
+
+export function decodeFrames(chunk: string): { frames: RepFrame[]; rest: string; errors: string[] } {
+  const frames: RepFrame[] = [];
+  const errors: string[] = [];
+  let rest = chunk;
+  for (;;) {
+    const idx = rest.indexOf('\n');
+    if (idx < 0) break;
+    const line = rest.slice(0, idx);
+    rest = rest.slice(idx + 1);
+    if (line.trim().length === 0) continue;
+    try {
+      frames.push(JSON.parse(line) as RepFrame);
+    } catch {
+      // wire noise (truncation, buffer corruption) is not attack evidence — one malformed
+      // frame must never kill the batch: fail-closed is for fork evidence, not for noise
+      errors.push(line.slice(0, 80));
+    }
+  }
+  return { frames, rest, errors };
+}
+
+function sha256HexBytes(buf: Buffer): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+// ─── artifact discovery ─────────────────────────────────────────────────────
+
+export interface DiscoveredArtifact {
+  artifact_path: string;
+  kind: ArtifactKind;
+  size: number;
+  /** immutable-at-birth artifacts (certs/manifests/blobs) seal immediately */
+  born_sealed: boolean;
+}
+
+export function classifyArtifact(relPath: string): { kind: ArtifactKind; born_sealed: boolean } | null {
+  if (/^history\/committed\/.+\.jsonl$/.test(relPath)) return { kind: 'history_shard', born_sealed: false };
+  if (/^coordination\/journal\/committed\/.+/.test(relPath)) return { kind: 'journal_shard', born_sealed: false };
+  if (/^transactions\/committed\/.+\.finalized\.json$/.test(relPath)) return { kind: 'finalization_cert', born_sealed: true };
+  if (/^transactions\/committed\/.+\.json$/.test(relPath) && !relPath.endsWith('.finalized.json')) {
+    return { kind: 'txn_manifest', born_sealed: true };
+  }
+  if (/^blobs\/objects\/.+/.test(relPath)) return { kind: 'blob', born_sealed: true };
+  return null;
+}
+
+export function scanArtifacts(spaceRootDir: string): DiscoveredArtifact[] {
+  const out: DiscoveredArtifact[] = [];
+  const walk = (dir: string): void => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        walk(p);
+      } else if (e.isFile()) {
+        const rel = path.relative(spaceRootDir, p).split(path.sep).join('/');
+        const cls = classifyArtifact(rel);
+        if (cls) {
+          out.push({
+            artifact_path: rel,
+            kind: cls.kind,
+            size: fs.statSync(p).size,
+            born_sealed: cls.born_sealed,
+          });
+        }
+      }
+    }
+  };
+  walk(spaceRootDir);
+  return out.sort((a, b) => a.artifact_path.localeCompare(b.artifact_path));
+}
+
+// ─── sender ─────────────────────────────────────────────────────────────────
+
+/**
+ * Scan-driven sender (spec §7): the outbox waterline ledger is authoritative;
+ * live append notifications are a latency optimization layered on top of the same
+ * machinery — convergence never depends on them. Scanning IS the catch-up path,
+ * so a sender that only scans still converges correctly after any crash.
+ */
+export class ReplicationSender {
+  constructor(
+    private readonly spaceRootDir: string,
+    private readonly spaceId: string,
+    private readonly deviceId: string,
+    private readonly chunkSize = 64 * 1024,
+  ) {}
+
+  /**
+   * Emit frames for everything beyond `waterlines` (per-artifact confirmed offsets
+   * of the receiving peer — the honest per-artifact RPO vector of spec §6).
+   * Ordering: manifests/certs first (they carry the closure references that give
+   * shard bytes scheduling priority on the receiver), then shards, then blobs.
+   */
+  emitPending(
+    waterlines: ReadonlyMap<string, number>,
+    sealedPaths: ReadonlySet<string>,
+  ): RepFrame[] {
+    const artifacts = scanArtifacts(this.spaceRootDir);
+    const frames: RepFrame[] = [];
+    const prio = (a: DiscoveredArtifact): number =>
+      a.kind === 'finalization_cert' || a.kind === 'txn_manifest' ? 0 : a.kind === 'blob' ? 2 : 1;
+    for (const art of [...artifacts].sort((a, b) => prio(a) - prio(b))) {
+      const water = waterlines.get(art.artifact_path) ?? 0;
+      if (art.size <= water && (!art.born_sealed || sealedPaths.has(art.artifact_path))) continue;
+      const abs = path.join(this.spaceRootDir, ...art.artifact_path.split('/'));
+      const announce: RepAnnounce = {
+        op: 'REP_ANNOUNCE',
+        space_id: this.spaceId,
+        device_id: this.deviceId,
+        artifact_path: art.artifact_path,
+        kind: art.kind,
+        declared_len: art.size,
+        sent_at: new Date().toISOString(),
+        closure_ref: null,
+        sealed: art.born_sealed,
+      };
+      frames.push(announce);
+      if (art.size > water) {
+        const fd = fs.openSync(abs, 'r');
+        try {
+          let offset = water;
+          const buf = Buffer.alloc(this.chunkSize);
+          while (offset < art.size) {
+            const want = Math.min(this.chunkSize, art.size - offset);
+            const got = fs.readSync(fd, buf, 0, want, offset);
+            if (got <= 0) break;
+            frames.push({
+              op: 'REP_BYTES',
+              artifact_path: art.artifact_path,
+              offset,
+              len: got,
+              bytes_b64: buf.subarray(0, got).toString('base64'),
+            });
+            offset += got;
+          }
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+      if (art.born_sealed && !sealedPaths.has(art.artifact_path)) {
+        const digest = sha256HexBytes(fs.readFileSync(abs));
+        announce.seal_sha256 = digest;
+        frames.push({ op: 'REP_SEAL', artifact_path: art.artifact_path, final_sha256: digest, byte_len: art.size });
+      }
+    }
+    return frames;
+  }
+}
+// ─── receiver ───────────────────────────────────────────────────────────────
+
+interface WaterlineEntry {
+  /** ledger format version — chain_hash input domains are versioned semantics: v2 includes
+   *  the tombstone flag in the digest input. A version mismatch is detected as chain
+   *  corruption (total-loss retransmission), which is the deliberate one-time migration
+   *  cost, never silent cross-version misverification */
+  v?: number;
+  artifact_path: string;
+  /** contiguous verified prefix length (spec §2: contiguous_received_bytes — never a
+   *  high-water mark; sparse ranges are receiver-local optimization, the ledger only
+   *  ever tracks the contiguous prefix the sender can safely schedule from) */
+  offset: number;
+  bytes_sha256: string;
+  prev_hash: string;
+  chain_hash: string;
+  at: string;
+  /** eviction tombstone: the artifact's quarantine bytes were dropped (LRU/flood
+   *  pressure) — the contiguous prefix resets to zero and the sender must retransmit
+   *  from scratch. Without this the eviction mechanism itself becomes the weapon:
+   *  flood pressure evicts a legitimate artifact, the stale waterline then makes the
+   *  sender transmit only the delta, and the evicted gap is never refilled (xiaoc C4) */
+  tombstone?: boolean;
+}
+
+export interface ReceiverReport {
+  accepted_artifacts: string[];
+  completed_artifacts: string[];
+  activation_candidates: string[];
+  conflicts: Array<{ artifact_path: string; reason: string }>;
+  evicted: string[];
+  rejected_announces: string[];
+  stalled: string[];
+}
+
+interface ByteRange {
+  start: number;
+  end: number; // exclusive
+}
+
+interface QuarantineState {
+  artifact_path: string;
+  kind: ArtifactKind;
+  device_id: string;
+  declared_len: number;
+  /** sorted merged intervals of bytes actually held — out-of-order delivery is a
+   *  first-class citizen of the spec (§2: 可乱序、可重复), so the receiver tracks a
+   *  sparse range set, never a single write cursor */
+  ranges: ByteRange[];
+  sealed: boolean;
+  seal_sha256: string | null;
+  complete: boolean;
+  last_touch_ms: number;
+  first_seen_ms: number;
+  /** artifact is referenced by a received manifest — scheduling priority class */
+  manifest_referenced: boolean;
+}
+
+function mergeRanges(ranges: ByteRange[], start: number, end: number): ByteRange[] {
+  const out: ByteRange[] = [];
+  let ns = start;
+  let ne = end;
+  for (const r of ranges) {
+    if (r.end < ns || r.start > ne) {
+      out.push(r);
+    } else {
+      ns = Math.min(ns, r.start);
+      ne = Math.max(ne, r.end);
+    }
+  }
+  out.push({ start: ns, end: ne });
+  out.sort((a, b) => a.start - b.start);
+  return out;
+}
+
+function contiguousPrefix(ranges: readonly ByteRange[]): number {
+  if (ranges.length === 0 || ranges[0]!.start !== 0) return 0;
+  return ranges[0]!.end;
+}
+
+function heldBytes(ranges: readonly ByteRange[]): number {
+  return ranges.reduce((n, r) => n + (r.end - r.start), 0);
+}
+
+/**
+ * Quota-bounded quarantining receiver (spec §2/§4). Bytes are never admission-filtered
+ * on trust grounds; they are resource-managed. Out-of-order and duplicated delivery is
+ * the spec's first-class citizen: sparse range tracking + positional 'r+' writes
+ * (O_APPEND silently ignores write positions on Linux — xiaoc C2), completion checks
+ * after EVERY write (SEAL may legally arrive before any bytes — xiaoc C3), and eviction
+ * tombstones the waterline so re-pull restarts honestly (xiaoc C4).
+ */
+export class ReplicationReceiver {
+  private readonly quarantineDir: string;
+  private readonly inboxDir: string;
+  private readonly ledgerPath: string;
+  private readonly state = new Map<string, QuarantineState>();
+  private ledgerTail: string = 'genesis';
+  /** contiguous verified prefix per artifact — the honest per-artifact RPO vector */
+  private waterlines = new Map<string, number>();
+  private failClosed = false;
+  private failReason: string | null = null;
+  /** bytes/seals that arrived before their artifact's ANNOUNCE (legal gossip reordering),
+   *  bounded per artifact — beyond the cap they drop and rely on waterline retransmission */
+  private readonly orphans = new Map<string, RepFrame[]>();
+  private static readonly ORPHAN_CAP_BYTES = 8 * 1024 * 1024;
+  /** global orphan ceiling: per-artifact caps alone are meaningless — orphan bytes need
+   *  no ANNOUNCE at all, so an attacker inventing unlimited artifact paths would turn a
+   *  per-artifact bound into unbounded memory. Beyond the global cap orphans drop and
+   *  rely on waterline-driven retransmission (the correct, already-paid-for fallback) */
+  private static readonly ORPHAN_GLOBAL_CAP_BYTES = 64 * 1024 * 1024;
+
+  constructor(
+    private readonly homeDir: string,
+    private readonly opts: {
+      quotaBytes?: number;
+      maxOpenArtifactsPerDevice?: number;
+      trustedDevices?: ReadonlySet<string>;
+      stallMs?: number;
+    } = {},
+  ) {
+    this.quarantineDir = path.join(homeDir, 'rep-quarantine');
+    this.inboxDir = path.join(homeDir, 'rep-inbox');
+    this.ledgerPath = path.join(homeDir, 'rep-waterline-ledger.jsonl');
+    fs.mkdirSync(this.quarantineDir, { recursive: true });
+    fs.mkdirSync(this.inboxDir, { recursive: true });
+    this.loadLedger();
+  }
+
+  private loadLedger(): void {
+    this.waterlines.clear();
+    // corruption-anywhere invalidates everything: entries commit to live state only
+    // after the ENTIRE ledger parses and chain-verifies clean — total loss is the safe
+    // direction (spec §3: worst case is retransmission, never corruption)
+    const pendingOffsets = new Map<string, number>();
+    let pendingTail = 'genesis';
+    let clean = true;
+    let exists = false;
+    try {
+      const raw = fs.readFileSync(this.ledgerPath, 'utf8');
+      exists = true;
+      const lines = raw.split('\n').filter((l) => l.trim().length > 0);
+      for (const line of lines) {
+        const e = JSON.parse(line) as WaterlineEntry;
+        const expect = crypto
+          .createHash('sha256')
+          .update(`${e.artifact_path}:${e.offset}:${e.bytes_sha256}:${e.prev_hash}:${e.tombstone === true ? 'T' : 'W'}`)
+          .digest('hex');
+        if (expect !== e.chain_hash || e.prev_hash !== pendingTail || e.v !== 2) {
+          clean = false;
+          break;
+        }
+        pendingTail = e.chain_hash;
+        if (e.tombstone === true) {
+          pendingOffsets.delete(e.artifact_path);
+        } else {
+          pendingOffsets.set(e.artifact_path, Math.max(pendingOffsets.get(e.artifact_path) ?? 0, e.offset));
+        }
+      }
+    } catch {
+      clean = !exists; // missing file = genuine cold start; present-but-unparseable = corruption
+    }
+    if (clean) {
+      this.ledgerTail = pendingTail;
+    } else {
+      pendingOffsets.clear();
+      this.ledgerTail = 'genesis';
+    }
+    this.waterlines = pendingOffsets;
+  }
+
+  getWaterlines(): ReadonlyMap<string, number> {
+    return this.waterlines;
+  }
+
+  isFailClosed(): boolean {
+    return this.failClosed;
+  }
+
+  getFailReason(): string | null {
+    return this.failReason;
+  }
+
+  /** collision-proof staging names (xiaoc HIGH-5): charset sanitization collapses
+   *  distinct paths ('a/b' vs a:b) onto the same file — cross-contaminating byte
+   *  streams. The artifact path hashes into the filename; the path itself lives in
+   *  state and the ledger, never in the filename. */
+  private stagingPath(artifactPath: string): string {
+    const digest = crypto.createHash('sha256').update(artifactPath).digest('hex').slice(0, 32);
+    return path.join(this.quarantineDir, `${digest}.staging`);
+  }
+
+  private inboxPath(artifactPath: string): string {
+    const digest = crypto.createHash('sha256').update(artifactPath).digest('hex').slice(0, 32);
+    return path.join(this.inboxDir, digest);
+  }
+
+  private recordWaterline(artifactPath: string, offset: number, bytesSha256: string, tombstone = false): void {
+    const entry: WaterlineEntry = {
+      v: 2,
+      artifact_path: artifactPath,
+      offset,
+      bytes_sha256: bytesSha256,
+      prev_hash: this.ledgerTail,
+      chain_hash: '',
+      at: new Date().toISOString(),
+      ...(tombstone ? { tombstone: true } : {}),
+    };
+    entry.chain_hash = crypto
+      .createHash('sha256')
+      .update(`${entry.artifact_path}:${entry.offset}:${entry.bytes_sha256}:${entry.prev_hash}:${tombstone ? 'T' : 'W'}`)
+      .digest('hex');
+    // crash-consistency order is enforced by the caller: bytes fsynced BEFORE this append
+    fs.appendFileSync(this.ledgerPath, `${JSON.stringify(entry)}\n`);
+    const fd = fs.openSync(this.ledgerPath, 'r+');
+    try {
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    this.ledgerTail = entry.chain_hash;
+    if (tombstone) {
+      this.waterlines.delete(artifactPath);
+    } else {
+      this.waterlines.set(artifactPath, Math.max(this.waterlines.get(artifactPath) ?? 0, offset));
+    }
+  }
+
+  private totalQuarantineBytes(): number {
+    let total = 0;
+    for (const st of this.state.values()) {
+      if (!st.complete) total += heldBytes(st.ranges);
+    }
+    return total;
+  }
+
+  private evictIfNeeded(report: ReceiverReport): void {
+    const quota = this.opts.quotaBytes ?? 256 * 1024 * 1024;
+    while (this.totalQuarantineBytes() > quota) {
+      // wild artifacts evict first, LRU within class; manifest-referenced artifacts are
+      // protected until only they remain — eviction never loses trust, only convergence
+      // speed (spec §4). Activation candidates never enter quarantine eviction at all:
+      // completed artifacts live in the inbox, whose lifecycle belongs to the activation
+      // consumer — documented rule, not implicit leakage (xiaoc d-question)
+      const candidates = [...this.state.values()]
+        .filter((st) => !st.complete)
+        .sort((a, b) => {
+          // empty shells first (xiaoc HIGH-3): announce-storm squatters hold per-device
+          // cap slots with zero bytes invested — cheapest squat in the system. They sort
+          // before every byte-holding artifact regardless of reference class
+          const aShell = a.ranges.length === 0 ? 0 : 1;
+          const bShell = b.ranges.length === 0 ? 0 : 1;
+          if (aShell !== bShell) return aShell - bShell;
+          if (a.manifest_referenced !== b.manifest_referenced) return a.manifest_referenced ? 1 : -1;
+          return a.last_touch_ms - b.last_touch_ms;
+        });
+      const victim = candidates[0];
+      if (!victim) return;
+      try {
+        fs.rmSync(this.stagingPath(victim.artifact_path), { force: true });
+      } catch {
+        // already gone
+      }
+      if (victim.ranges.length === 0) {
+        // shell eviction frees the cap slot entirely — nothing existed but the reservation
+        this.state.delete(victim.artifact_path);
+        report.evicted.push(victim.artifact_path);
+        continue;
+      }
+      victim.ranges = [];
+      // tombstone the waterline (xiaoc C4): without this the sender would resume from the
+      // stale offset and the evicted gap would never refill — flood pressure weaponized
+      // into permanent replication breakage without ever touching content
+      this.recordWaterline(victim.artifact_path, 0, 'evicted', true);
+      report.evicted.push(victim.artifact_path);
+    }
+  }
+
+  /**
+   * Parse a finalized cert/manifest inbox artifact for shard references and mark the
+   * referenced artifacts as scheduling-priority class (spec §2 closure-aware transport).
+   */
+  private markManifestReferences(): void {
+    for (const st of this.state.values()) {
+      if (st.kind !== 'finalization_cert' || !st.complete) continue;
+      try {
+        const cert = JSON.parse(fs.readFileSync(this.inboxPath(st.artifact_path), 'utf8')) as {
+          embedded_manifest?: { shards?: Array<{ relative_path?: string }> };
+        };
+        for (const shard of cert.embedded_manifest?.shards ?? []) {
+          if (shard.relative_path) {
+            const ref = this.state.get(shard.relative_path);
+            if (ref) ref.manifest_referenced = true;
+          }
+        }
+      } catch {
+        // unparseable cert — downstream import verification rejects it; transport only
+        // uses it as a scheduling hint, never as a verdict
+      }
+    }
+  }
+
+  /**
+   * Activation closure detection: a finalized cert is an activation candidate when every
+   * byte range its embedded manifest pins is present in quarantine/inbox AND hash-verified
+   * against the pinned range_sha256. Byte-range precise — stronger than file presence.
+   */
+  private closureCheck(certState: QuarantineState): boolean {
+    let cert: { embedded_manifest?: { shards?: Array<{ relative_path?: string; byte_offset?: number; byte_length?: number; range_sha256?: string }> } };
+    try {
+      cert = JSON.parse(fs.readFileSync(this.inboxPath(certState.artifact_path), 'utf8'));
+    } catch {
+      return false;
+    }
+    const shards = cert.embedded_manifest?.shards ?? [];
+    for (const shard of shards) {
+      if (!shard.relative_path || shard.byte_offset === undefined || shard.byte_length === undefined || !shard.range_sha256) return false;
+      const shardState = this.state.get(shard.relative_path);
+      if (!shardState) return false;
+      const pinEnd = shard.byte_offset + shard.byte_length;
+      // pinned range must be inside a held interval — sparse-aware, not waterline-only
+      const covering = shardState.ranges.find((r) => r.start <= shard.byte_offset! && r.end >= pinEnd);
+      if (!covering) return false;
+      try {
+        const fd = fs.openSync(this.stagingPath(shard.relative_path), 'r');
+        try {
+          const buf = Buffer.alloc(shard.byte_length);
+          const got = fs.readSync(fd, buf, 0, shard.byte_length, shard.byte_offset);
+          if (got !== shard.byte_length) return false;
+          if (sha256HexBytes(buf) !== shard.range_sha256) return false;
+        } finally {
+          fs.closeSync(fd);
+        }
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** completion check runs after EVERY write, not just at SEAL time (xiaoc C3): SEAL
+   *  may legally arrive before any bytes in gossip reordering, and the bytes completing
+   *  the artifact may arrive after it */
+  private checkCompletion(st: QuarantineState, report: ReceiverReport): void {
+    if (!st.sealed || st.seal_sha256 === null || st.complete) return;
+    if (contiguousPrefix(st.ranges) < st.declared_len) return;
+    let digest: string | null = null;
+    try {
+      // contiguous prefix covers the declared length — exactly the bytes the seal attests
+      const fd = fs.openSync(this.stagingPath(st.artifact_path), 'r');
+      try {
+        const buf = Buffer.alloc(st.declared_len);
+        const got = fs.readSync(fd, buf, 0, st.declared_len, 0);
+        if (got !== st.declared_len) return;
+        digest = sha256HexBytes(buf);
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return;
+    }
+    if (digest !== st.seal_sha256) return; // byte-level re-pull is the recovery path
+    fs.copyFileSync(this.stagingPath(st.artifact_path), this.inboxPath(st.artifact_path));
+    // completion migrates the artifact out of quarantine accounting (xiaoc HIGH-6):
+    // staging bytes are redundant once the inbox copy exists — keeping both double-counts
+    // quota forever and leaks disk on every completed artifact
+    fs.rmSync(this.stagingPath(st.artifact_path), { force: true });
+    st.ranges = [];
+    st.complete = true;
+    report.completed_artifacts.push(st.artifact_path);
+  }
+
+  ingest(frames: readonly RepFrame[], nowMs = Date.now()): ReceiverReport {
+    const report: ReceiverReport = {
+      accepted_artifacts: [],
+      completed_artifacts: [],
+      activation_candidates: [],
+      conflicts: [],
+      evicted: [],
+      rejected_announces: [],
+      stalled: [],
+    };
+    if (this.failClosed) return report;
+    const fail = (reason: string): void => {
+      this.failClosed = true;
+      this.failReason = reason;
+    };
+
+    for (const frame of frames) {
+      if (frame.op === 'REP_ANNOUNCE') {
+        // admission gate (spec §4): never waste disk on sources outside the verifiable
+        // device set — transport grants no trust, but it also serves no untrusted source
+        if (this.opts.trustedDevices && !this.opts.trustedDevices.has(frame.device_id)) {
+          report.rejected_announces.push(frame.artifact_path);
+          continue;
+        }
+        const existing = this.state.get(frame.artifact_path);
+        if (existing) {
+          // ANNOUNCE replay is the sender's natural re-advertisement of a growing shard —
+          // declared_len must track the latest knowledge (xiaoc MEDIUM-9)
+          existing.declared_len = Math.max(existing.declared_len, frame.declared_len);
+          existing.last_touch_ms = nowMs;
+          continue;
+        }
+        const open = [...this.state.values()].filter((st) => st.device_id === frame.device_id && !st.complete).length;
+        const cap = this.opts.maxOpenArtifactsPerDevice ?? 64;
+        if (open >= cap) {
+          report.rejected_announces.push(frame.artifact_path);
+          continue;
+        }
+        this.state.set(frame.artifact_path, {
+          artifact_path: frame.artifact_path,
+          kind: frame.kind,
+          device_id: frame.device_id,
+          declared_len: frame.declared_len,
+          ranges: [],
+          sealed: false,
+          seal_sha256: frame.seal_sha256 ?? null,
+          complete: false,
+          last_touch_ms: nowMs,
+          first_seen_ms: nowMs,
+          manifest_referenced: false,
+        });
+        report.accepted_artifacts.push(frame.artifact_path);
+        // flush orphaned frames that preceded this announce (gossip reordering)
+        const orphaned = this.orphans.get(frame.artifact_path) ?? [];
+        this.orphans.delete(frame.artifact_path);
+        if (orphaned.length > 0) {
+          const sub = this.ingest(orphaned, nowMs);
+          report.completed_artifacts.push(...sub.completed_artifacts);
+          report.conflicts.push(...sub.conflicts);
+          report.activation_candidates.push(...sub.activation_candidates);
+          if (this.failClosed) return report;
+        }
+      } else if (frame.op === 'REP_BYTES') {
+        const st = this.state.get(frame.artifact_path);
+        if (!st) {
+          // orphan bytes — buffer bounded per-artifact AND globally, flush on announce
+          const buf = this.orphans.get(frame.artifact_path) ?? [];
+          const buffered = buf.reduce((n, f) => n + (f.op === 'REP_BYTES' ? f.len : 0), 0);
+          let globalBuffered = 0;
+          for (const frames2 of this.orphans.values()) {
+            for (const f of frames2) if (f.op === 'REP_BYTES') globalBuffered += f.len;
+          }
+          if (
+            buffered + frame.len <= ReplicationReceiver.ORPHAN_CAP_BYTES &&
+            globalBuffered + frame.len <= ReplicationReceiver.ORPHAN_GLOBAL_CAP_BYTES
+          ) {
+            buf.push(frame);
+            this.orphans.set(frame.artifact_path, buf);
+          }
+          continue;
+        }
+        const bytes = Buffer.from(frame.bytes_b64, 'base64');
+        if (bytes.length !== frame.len) continue;
+        const frameEnd = frame.offset + frame.len;
+
+        if (st.complete) {
+          // completed artifact: bytes beyond the sealed length are fork evidence
+          // (spec §2); in-range redelivery is benign duplication EXCEPT content mismatch,
+          // which is report-only forensic evidence (xiaoc a-ruling)
+          if (frameEnd > st.declared_len) {
+            report.conflicts.push({ artifact_path: frame.artifact_path, reason: 'bytes_beyond_seal' });
+            fail(`rep_conflict_fail_closed: bytes beyond sealed length on ${frame.artifact_path}`);
+            return report;
+          }
+          try {
+            const fd = fs.openSync(this.inboxPath(frame.artifact_path), 'r');
+            try {
+              const existing = Buffer.alloc(frame.len);
+              const got = fs.readSync(fd, existing, 0, frame.len, frame.offset);
+              if (got === frame.len && !existing.equals(bytes)) {
+                report.conflicts.push({ artifact_path: frame.artifact_path, reason: 'range_mismatch_evidence' });
+              }
+            } finally {
+              fs.closeSync(fd);
+            }
+          } catch {
+            // inbox unreadable — nothing to compare, nothing to learn
+          }
+          continue;
+        }
+
+        // SEAL conflict guard: bytes beyond the sealed byte_len are epoch-violation
+        // evidence regardless of completion state
+        if (st.sealed && st.seal_sha256 !== null && frameEnd > st.declared_len) {
+          report.conflicts.push({ artifact_path: frame.artifact_path, reason: 'bytes_beyond_seal' });
+          fail(`rep_conflict_fail_closed: bytes beyond sealed length on ${frame.artifact_path}`);
+          return report;
+        }
+
+        // overlap verification: bytes overlapping held ranges must match exactly —
+        // same-offset different-content is physically impossible in an honest append-only
+        // world: fork/attack/implementation-bug evidence, fail-closed
+        const staging = this.stagingPath(frame.artifact_path);
+        for (const held of st.ranges) {
+          const os = Math.max(held.start, frame.offset);
+          const oe = Math.min(held.end, frameEnd);
+          if (os >= oe) continue;
+          const overlapLen = oe - os;
+          try {
+            const fd = fs.openSync(staging, 'r');
+            try {
+              const existing = Buffer.alloc(overlapLen);
+              const got = fs.readSync(fd, existing, 0, overlapLen, os);
+              if (got === overlapLen && !existing.equals(bytes.subarray(os - frame.offset, oe - frame.offset))) {
+                report.conflicts.push({ artifact_path: frame.artifact_path, reason: 'overlap_content_mismatch' });
+                fail(`rep_conflict_fail_closed: overlapping bytes differ on ${frame.artifact_path}`);
+                return report;
+              }
+            } finally {
+              fs.closeSync(fd);
+            }
+          } catch {
+            // staging missing despite recorded range — treated as lost, rewrite proceeds
+          }
+        }
+
+        // write ONLY the unheld sub-ranges — positional 'r+' writes (never O_APPEND:
+        // Linux silently ignores write positions under O_APPEND, xiaoc C2). Out-of-order
+        // frames land exactly where they belong regardless of arrival sequence.
+        const subtractions: ByteRange[] = [];
+        let cursor = frame.offset;
+        const sorted = [...st.ranges].sort((a, b) => a.start - b.start);
+        for (const held of sorted) {
+          if (held.end <= cursor) continue;
+          if (held.start > frameEnd) break;
+          if (held.start > cursor) subtractions.push({ start: cursor, end: Math.min(held.start, frameEnd) });
+          cursor = Math.max(cursor, held.end);
+          if (cursor >= frameEnd) break;
+        }
+        if (cursor < frameEnd) subtractions.push({ start: cursor, end: frameEnd });
+
+        if (subtractions.length > 0) {
+          let fd: number;
+          try {
+            fd = fs.openSync(staging, 'r+');
+          } catch {
+            fd = fs.openSync(staging, 'w');
+          }
+          try {
+            for (const sub of subtractions) {
+              fs.writeSync(fd, bytes, sub.start - frame.offset, sub.end - sub.start, sub.start);
+            }
+            // crash-consistency write order (spec §2): bytes fsynced BEFORE the ledger append
+            fs.fsyncSync(fd);
+          } finally {
+            fs.closeSync(fd);
+          }
+          for (const sub of subtractions) {
+            st.ranges = mergeRanges(st.ranges, sub.start, sub.end);
+          }
+        }
+        st.last_touch_ms = nowMs;
+
+        // waterline tracks the CONTIGUOUS prefix (spec §2 contiguous_received_bytes):
+        // sparse held ranges are receiver-local optimization and never leak into the
+        // sender's scheduling view — the gap before them must still be retransmitted
+        const prefix = contiguousPrefix(st.ranges);
+        if (prefix > (this.waterlines.get(frame.artifact_path) ?? 0)) {
+          this.recordWaterline(frame.artifact_path, prefix, sha256HexBytes(bytes));
+        }
+
+        this.checkCompletion(st, report);
+      } else if (frame.op === 'REP_SEAL') {
+        const st = this.state.get(frame.artifact_path);
+        if (!st) {
+          const buf = this.orphans.get(frame.artifact_path) ?? [];
+          buf.push(frame);
+          this.orphans.set(frame.artifact_path, buf);
+          continue;
+        }
+        // second conflicting SEAL on the same path — forked artifact evidence (spec §2)
+        if (st.sealed && st.seal_sha256 !== null && st.seal_sha256 !== frame.final_sha256) {
+          report.conflicts.push({ artifact_path: frame.artifact_path, reason: 'conflicting_seal' });
+          fail(`rep_conflict_fail_closed: conflicting seals on ${frame.artifact_path}`);
+          return report;
+        }
+        st.sealed = true;
+        st.seal_sha256 = frame.final_sha256;
+        st.declared_len = frame.byte_len;
+        st.last_touch_ms = nowMs;
+        // seal-first ordering is legal gossip: completion check runs here too, but the
+        // bytes completing the artifact may arrive later — their writes re-check (C3 fixed)
+        this.checkCompletion(st, report);
+      }
+    }
+
+    this.markManifestReferences();
+    for (const st of this.state.values()) {
+      if (st.kind === 'finalization_cert' && st.complete && this.closureCheck(st)) {
+        report.activation_candidates.push(st.artifact_path);
+      }
+    }
+    // stall detection (spec §3): incomplete closure past the stall window is explicit
+    // operator-visible state — silent deadlock does not exist
+    const stallMs = this.opts.stallMs ?? 30 * 60 * 1000;
+    for (const st of this.state.values()) {
+      if (!st.complete && nowMs - st.first_seen_ms > stallMs) {
+        report.stalled.push(st.artifact_path);
+      }
+    }
+    this.evictIfNeeded(report);
+    return report;
+  }
+
+  /** read a completed artifact's bytes from the inbox (activation handoff input) */
+  readInbox(artifactPath: string): Buffer | null {
+    try {
+      return fs.readFileSync(this.inboxPath(artifactPath));
+    } catch {
+      return null;
+    }
+  }
+}

@@ -199,6 +199,18 @@ const TOOLS = [
     },
   },
   {
+    name: 'memory_arbitrate',
+    description:
+      'Run mechanical conflict auto-arbitration across the bank (proto3 spec: conflict-auto-arbitration). ' +
+      'Decidable wild forks resolve to the winner’s VERBATIM content (never merged) under R1 (owner-verified) ' +
+      'or R2 (trust-tier) rules; same-tier forks escalate to the human queue untouched; forks competing against ' +
+      'a human-arbitrated tip are immune. Returns the deterministic report — losers are never deleted.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
     name: 'memory_inject',
     description: 'Passive injection: given a user message, returns the memory context block that should precede it. Call this on every user input — relevance judgement happens here, not in the model.',
     inputSchema: {
@@ -547,6 +559,20 @@ ${fenced}`,
             ...(delegation ? { delegation } : {}),
           });
           return textResult(`resolved ${result.memory_id} -> revision ${result.revision} (conflict reconciled, txn ${result.txn_id})`);
+        }
+        case 'memory_arbitrate': {
+          const report = bank.arbitrateConflicts();
+          const lines: string[] = [];
+          for (const r of report.auto_resolved) {
+            lines.push(`AUTO ${r.memory_id} -> revision ${r.revision} [rule ${r.rule}, winner txn ${r.winner_commit_txn_id}]`);
+          }
+          for (const r of report.escalated) {
+            lines.push(`ESCALATED ${r.memory_id} [${r.reason}, tiers: ${r.tiers.join('/')}] — needs human judgment via memory_resolve_conflict`);
+          }
+          for (const r of report.immune) {
+            lines.push(`IMMUNE ${r.memory_id} — pinned human-arbitrated tip (txn ${r.pinned_commit_txn_id}), machine does not second-guess the operator`);
+          }
+          return textResult(lines.length > 0 ? lines.join('\n') : 'no conflicts found — bank is consistent');
         }
         case 'memory_inject': {
           const { ranked, retrieval_path, degraded_reason } = await rankWithOptionalSemantic(bank, String(args.input ?? ''), typeof args.top_k === 'number' ? args.top_k : 5, homeDir, scanSpaces, engine);

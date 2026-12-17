@@ -38,6 +38,7 @@ import {
   type MemoryTrustEvidence,
   type MemoryTrustTier,
 } from './trust.js';
+import { arbitrateWildFork } from './arbitration.js';
 import { loadOrCreateDeviceIdentity, loadTrustedDeviceKeys, pinTrustedDeviceKey, verifyCanonicalObjectSignature } from '../profile/local-offline/crypto-keys.js';
 
 export class MemoryConflictError extends Error {
@@ -63,6 +64,14 @@ export interface MemoryEntry {
   quarantined_oversized?: boolean;
   /** Present when the chain's historical maximum tier exceeds this entry's tier (xiaob F2 visibility). */
   downgraded_from?: MemoryTrustTier;
+  /** Commit transaction id of this exact revision — the audit back-reference for
+   *  arbitration evidence lookups (proto3 xiaoc e-ruling: loser references pin commit
+   *  txns, so operators overturning a verdict need the txn-to-revision mapping exposed) */
+  commit_txn_id?: string;
+  /** This revision lost a mechanical arbitration (proto3 spec §4.1): never deleted, never
+   *  hidden — annotated in the live/history view with the rule that defeated it, so the
+   *  human-overturn path always finds the loser exactly where the evidence left it */
+  auto_arbitrated_loser?: 'R1' | 'R2';
   memory_id: string;
   revision: number;
   content?: string;
@@ -488,7 +497,16 @@ export class MemoryBank {
       valid_from: spec.valid_from !== undefined ? spec.valid_from : current.valid_from,
       valid_to: spec.valid_to !== undefined ? spec.valid_to : current.valid_to,
       ...(spec.source ?? current.source ? { source: (spec.source ?? current.source) as string } : {}),
+      ...(spec.confirmation_proof ? { confirmation_proof: spec.confirmation_proof } : {}),
     } as MemWritePayload;
+    if (
+      spec.confirmation_proof &&
+      spec.confirmation_proof.content_sha256 !== sha256Hex(spec.content)
+    ) {
+      throw new Error(
+        'confirmation proof content binding mismatch — the proof must bind the exact plaintext being written (sha256(content)); a ceremony for other content cannot upgrade this update',
+      );
+    }
     if (spec.delegation) {
       if (spec.delegation.cert.delegate_device_id !== spec.delegation.identity.device_id) {
         throw new Error(
@@ -1012,12 +1030,19 @@ export class MemoryBank {
           dupes.push(chain[i].payload.revision);
         }
       }
-      // conflict semantics: a chain is conflicted iff its MAXIMUM revision is duplicated.
-      // A singular later revision causally supersedes both branches and IS the resolution —
-      // the divergent history stays honestly in the chain but no longer conflicts the present.
-      const maxRev = chain[chain.length - 1].payload.revision;
-      const activeDupes = dupes.filter((d) => d === maxRev);
-      if (activeDupes.length > 0) conflicts.set(id, activeDupes);
+      // conflict semantics (proto3 round-2, xiaoc CRITICAL-2 — chain-merge laundering):
+      // a fork at revision R stays OPEN until some downstream revision carries explicit
+      // resolves_conflict evidence. The old doctrine — "a singular later revision causally
+      // supersedes both branches and IS the resolution" — was exploitable: any writer
+      // (including a prompt-injected but legitimate delegate) could write revision R+1
+      // supersedes R over an open fork and the conflict vanished from scan entirely,
+      // read() silently eating the merger's content with no resolution evidence anywhere.
+      // A singular downstream revision without resolution evidence is not a resolution —
+      // it is a laundered merge, and the fork episode remains open underneath it.
+      const openForks = dupes.filter(
+        (r) => !chain.some((n) => n.payload.revision > r && n.payload.resolves_conflict === true),
+      );
+      if (openForks.length > 0) conflicts.set(id, openForks);
     }
     // trust-gated tombstones (round-14 CRITICAL): mem:forget previously applied
     // UNCONDITIONALLY — any forget record in history, from any device at any trust level,
@@ -1070,8 +1095,48 @@ export class MemoryBank {
   read(memoryId: string): MemoryEntry | null {
     if (!/^[A-Za-z0-9_-]+$/.test(memoryId)) return null; // hostile-charset id — quarantined, never readable
     const { revisions, recordedAt, forgotten, projections, conflicts, endorsements } = this.fold();
+    // pin enforcement (proto3 xiaoc CRITICAL-1): when an open fork competes at the head
+    // revision and exactly one competing tip is human-arbitrated (resolves_conflict +
+    // human_authority ceremony), the operator has ALREADY judged this fork — immunity must
+    // mean the machine EXECUTES that judgment, not that the memory becomes permanently
+    // unreadable whenever any writer forks a sibling at the same revision (read DoS).
+    // Enforcement is structural: non-pin competitors at the pinned head revision are
+    // excluded from tip selection. They stay in history as evidence — nothing is hidden.
+    // This is not re-judgment: the machine never evaluates which branch is RIGHT, it only
+    // recognizes the operator's signed resolution and applies it. Forks the pin does not
+    // cover (laundered downstream merges, unpinned head competitions) still throw.
+    let pinEnforcedAt: number | null = null;
     if (conflicts.has(memoryId)) {
-      throw new MemoryConflictError(memoryId, conflicts.get(memoryId) ?? []);
+      const openForks = conflicts.get(memoryId) ?? [];
+      const chainForPin = revisions.get(memoryId) ?? [];
+      const maxRev = chainForPin.length > 0 ? chainForPin[chainForPin.length - 1].payload.revision : -1;
+      if (chainForPin.length > 0 && openForks.includes(maxRev)) {
+        const headTips = chainForPin.filter((n) => n.payload.revision === maxRev);
+        const pinnedTips = headTips.filter((n) => {
+          if (n.payload.resolves_conflict !== true || !n.payload.confirmation_proof) return false;
+          try {
+            if (!this.keys.hasKey(this.spaceId, memoryId)) return false;
+            const key = this.keys.readKey(this.spaceId, memoryId);
+            const c = decryptMemoryContent(key, memoryId, n.payload, [n.payload.type, memoryId, String(n.payload.revision)]);
+            const pinKeys = loadTrustedDeviceKeys(this.engine.homeDir).keys;
+            const ev = this.deriveTrust(n.commit_txn_id, n.payload.confirmation_proof, c, new Map(), pinKeys, {
+              memoryId,
+              operationKind: n.payload.type,
+              committedAt: n.recorded_at,
+              ...(n.payload.delegation_cert ? { delegationCert: n.payload.delegation_cert } : {}),
+            });
+            return ev.tier === 'human_authority';
+          } catch {
+            return false;
+          }
+        });
+        if (pinnedTips.length === 1) {
+          pinEnforcedAt = maxRev;
+        }
+      }
+      if (pinEnforcedAt === null) {
+        throw new MemoryConflictError(memoryId, openForks);
+      }
     }
     if (forgotten.has(memoryId)) return null;
     const stamp = (e: MemoryEntry | null): MemoryEntry | null => {
@@ -1081,8 +1146,17 @@ export class MemoryBank {
     // projections are addressable memories too
     const proj = projections.find((pr) => pr.payload.projection_id === memoryId);
     if (proj) return stamp(this.decryptProjection(proj.payload, proj.recorded_at));
-    const chain = revisions.get(memoryId);
-    if (!chain || chain.length === 0) return null;
+    const rawChain = revisions.get(memoryId);
+    if (!rawChain || rawChain.length === 0) return null;
+    // pin enforcement applies structurally: competitors at the pinned head revision other
+    // than the pin itself are excluded from tip selection (never deleted, never hidden —
+    // visible in include_history scans as fork evidence)
+    const chain = pinEnforcedAt === null
+      ? rawChain
+      : rawChain.filter((n) => {
+          if (n.payload.revision !== pinEnforcedAt) return true;
+          return n.payload.resolves_conflict === true && n.payload.confirmation_proof !== undefined;
+        });
     // trust derivation precedes tip selection (round-16): the gated tip is the newest
     // revision clearing EFFECTIVE_TRUST_TIERS — untrusted trailing revisions are evidence
     // in history, never what read() returns. Fallback to the ungated tip only when NO
@@ -1442,11 +1516,154 @@ export class MemoryBank {
    * The resolution update carries resolves_conflict: true — explicit reconciliation evidence
    * in the immutable record, so future readers can distinguish resolved forks from silent ones.
    */
+  /**
+   * Auto-arbitrate conflicted memories (docs/specs/conflict-auto-arbitration-proto3.md v3).
+   *
+   * Scans for divergent-revision conflicts, gathers per-branch facts (derived trust tier,
+   * owner-verified via confirmation proof, human-arbitrated immunity pins) and applies the
+   * mechanical two-rule matrix through the pure engine in arbitration.ts. Decidable forks
+   * resolve to a new tip carrying the winner's VERBATIM content — the machine never merges,
+   * never edits, never judges truth. Arbitration bookkeeping rides payload metadata, not
+   * the encrypted body, so retrieval tokenization never indexes it (spec §4.1).
+   */
+  arbitrateConflicts(): {
+    auto_resolved: Array<{ memory_id: string; rule: 'R1' | 'R2'; winner_commit_txn_id: string; revision: number }>;
+    escalated: Array<{ memory_id: string; reason: string; tiers: string[] }>;
+    immune: Array<{ memory_id: string; pinned_commit_txn_id: string }>;
+  } {
+    const folded = this.fold();
+    const trustedKeys = loadTrustedDeviceKeys(this.engine.homeDir).keys;
+    const proofCache = new Map<string, ReturnType<typeof loadCommitIntentProof>>();
+    const endorseFacts = this.endorsementFacts(folded.endorsements, proofCache);
+    const report = {
+      auto_resolved: [] as Array<{ memory_id: string; rule: 'R1' | 'R2'; winner_commit_txn_id: string; revision: number }>,
+      escalated: [] as Array<{ memory_id: string; reason: string; tiers: string[] }>,
+      immune: [] as Array<{ memory_id: string; pinned_commit_txn_id: string }>,
+    };
+    for (const [memoryId, openForks] of [...folded.conflicts.entries()].sort()) {
+      const chain = folded.revisions.get(memoryId) ?? [];
+      const maxRev = chain[chain.length - 1]?.payload.revision;
+      if (maxRev === undefined) continue;
+      // laundered merges (proto3 xiaoc CRITICAL-2): the open fork sits BELOW the head —
+      // someone wrote a singular downstream revision over an unresolved fork without
+      // resolution evidence. Mechanical wild-fork arbitration cannot apply: the competitor
+      // set is structurally ambiguous (which branch did the launderer even descend from?).
+      // These escalate loudly, never silently skip — silent skipping is the laundering.
+      if (!openForks.includes(maxRev)) {
+        report.escalated.push({
+          memory_id: memoryId,
+          reason: 'laundered_merge',
+          tiers: [],
+        });
+        continue;
+      }
+      const tips = chain.filter((n) => n.payload.revision === maxRev);
+      if (tips.length < 2) continue;
+      const branches = tips.map((node) => {
+        let content: string | null = null;
+        try {
+          if (this.keys.hasKey(this.spaceId, memoryId)) {
+            const key = this.keys.readKey(this.spaceId, memoryId);
+            content = decryptMemoryContent(key, memoryId, node.payload, [node.payload.type, memoryId, String(node.payload.revision)]);
+          }
+        } catch {
+          content = null;
+        }
+        const ev = this.deriveTrust(node.commit_txn_id, node.payload.confirmation_proof, content, proofCache, trustedKeys, {
+          ...(node.payload.delegation_cert ? { delegationCert: node.payload.delegation_cert } : {}),
+          memoryId,
+          operationKind: node.payload.type,
+          committedAt: node.recorded_at,
+          endorsements: endorseFacts,
+        });
+        return {
+          node,
+          content,
+          facts: {
+            commit_txn_id: node.commit_txn_id,
+            revision: node.payload.revision,
+            tier: ev.tier,
+            owner_verified: ev.tier === 'human_authority',
+            human_arbitrated_tip: node.payload.resolves_conflict === true && ev.tier === 'human_authority',
+            valid_from: node.payload.valid_from,
+            valid_to: node.payload.valid_to,
+          },
+        };
+      });
+      const verdict = arbitrateWildFork(branches.map((b) => b.facts));
+      if (verdict.kind === 'immune') {
+        report.immune.push({ memory_id: memoryId, pinned_commit_txn_id: verdict.pinned_commit_txn_id });
+        continue;
+      }
+      if (verdict.kind === 'escalate') {
+        report.escalated.push({
+          memory_id: memoryId,
+          reason: verdict.reason,
+          tiers: branches.map((b) => b.facts.tier),
+        });
+        continue;
+      }
+      const winner = branches[verdict.winnerIndex]!;
+      if (winner.content === null) {
+        report.escalated.push({ memory_id: memoryId, reason: 'winner_content_undecryptable', tiers: branches.map((b) => b.facts.tier) });
+        continue;
+      }
+      const revision = maxRev + 1;
+      const key = this.keys.getOrCreateKey(this.spaceId, memoryId);
+      assertMemoryContentSize(winner.content);
+      const enc = encryptMemoryContent(key, winner.content, [MEM_UPDATE, memoryId, String(revision)]);
+      const base = winner.node.payload;
+      const payload: MemWritePayload = {
+        type: MEM_UPDATE,
+        memory_id: memoryId,
+        revision,
+        supersedes_revision: maxRev,
+        ...enc,
+        encoding: 'utf8',
+        importance: base.importance,
+        category: base.category,
+        tags: [...base.tags],
+        ...(base.entities ? { entities: [...base.entities] } : {}),
+        valid_from: base.valid_from,
+        valid_to: base.valid_to,
+        resolves_conflict: true,
+        arbitration_evidence: {
+          kind: 'auto',
+          rule: verdict.rule,
+          loser_commit_txn_ids: branches.filter((_, i) => i !== verdict.winnerIndex).map((b) => b.facts.commit_txn_id),
+        },
+      } as MemWritePayload;
+      this.commitMemRecords([payload]);
+      report.auto_resolved.push({
+        memory_id: memoryId,
+        rule: verdict.rule,
+        winner_commit_txn_id: winner.facts.commit_txn_id,
+        revision,
+      });
+    }
+    return report;
+  }
+
   resolveConflict(
     memoryId: string,
     resolution: {
       merge_content: string;
       importance?: number;
+      /**
+       * Operator YES-ceremony proof binding the exact merge plaintext (sha256). When present
+       * the resolution tip derives human_authority — which is precisely what pins the
+       * proto3 immunity rule (arbitration.ts): a fork competing against a human-arbitrated
+       * tip is exempt from mechanical arbitration. Without it a resolution is caller-tiered
+       * (owner_self or delegated) and remains mechanically arbitrable like any other write.
+       */
+      confirmation_proof?: import('../core/types.js').ConfirmationProof;
+      /** caller-decided metadata — REQUIRED when the divergent branches disagree on the
+       *  field (see inheritance strictness below); ignored when they agree */
+      category?: string;
+      tags?: string[];
+      entities?: string[];
+      valid_from?: string | null;
+      valid_to?: string | null;
       delegation?: {
         identity: import('../profile/local-offline/crypto-keys.js').LocalDeviceIdentity;
         cert: import('./trust.js').DelegationCertificate;
@@ -1478,10 +1695,38 @@ export class MemoryBank {
     const key = this.keys.getOrCreateKey(this.spaceId, memoryId);
     assertMemoryContentSize(content);
     const enc = encryptMemoryContent(key, content, [MEM_UPDATE, memoryId, String(revision)]);
-    // inherit metadata from the first max-revision branch (both branches diverged from the
-    // same parent, so metadata is the merge base unless the caller overrides importance)
-    const baseNode = chain.find((n) => n.payload.revision === maxRev) ?? chain[chain.length - 1];
+    // metadata inheritance strictness (proto3 xiaoc HIGH-4): picking "the first max-revision
+    // branch in scan order" is the implementation-detail leak this method's own contract
+    // forbids. Metadata — like content — is part of the reconciliation judgment: fields the
+    // divergent branches agree on inherit safely; fields they DISAGREE on must be explicitly
+    // caller-injected, or this method throws and names the contested fields.
+    const branchNodes = chain.filter((n) => n.payload.revision === maxRev);
+    const baseNode = branchNodes[0] ?? chain[chain.length - 1];
     const base = baseNode.payload;
+    const contested: string[] = [];
+    const fieldEq = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    for (const other of branchNodes.slice(1)) {
+      if (!fieldEq(other.payload.category, base.category)) contested.push('category');
+      if (!fieldEq(other.payload.tags, base.tags)) contested.push('tags');
+      if (!fieldEq(other.payload.entities ?? null, base.entities ?? null)) contested.push('entities');
+      if (!fieldEq(other.payload.valid_from, base.valid_from)) contested.push('valid_from');
+      if (!fieldEq(other.payload.valid_to, base.valid_to)) contested.push('valid_to');
+      if (!fieldEq(other.payload.importance, base.importance) && resolution.importance === undefined) contested.push('importance');
+    }
+    const missing = [...new Set(contested)].filter((f) => (resolution as Record<string, unknown>)[f] === undefined);
+    if (missing.length > 0) {
+      throw new Error(
+        `resolveConflict: divergent branches disagree on ${missing.join(', ')} — reconciliation judgment is caller-injected for contested metadata exactly as it is for content; supply the resolved value(s) explicitly`,
+      );
+    }
+    if (
+      resolution.confirmation_proof &&
+      resolution.confirmation_proof.content_sha256 !== sha256Hex(content)
+    ) {
+      throw new Error(
+        'confirmation proof content binding mismatch — the proof must bind the exact merge plaintext being written (sha256(merge_content)); a ceremony for other content cannot upgrade this resolution',
+      );
+    }
     const payload: MemWritePayload = {
       type: MEM_UPDATE,
       memory_id: memoryId,
@@ -1490,11 +1735,16 @@ export class MemoryBank {
       ...enc,
       encoding: 'utf8',
       importance: resolution.importance ?? base.importance,
-      category: base.category,
-      tags: [...base.tags],
-      valid_from: base.valid_from,
-      valid_to: base.valid_to,
+      category: resolution.category ?? base.category,
+      tags: [...(resolution.tags ?? base.tags)],
+      // entities inheritance (proto3 xiaoc HIGH-3): the manual merge path silently dropped
+      // the entity channel while update() and arbitrateConflicts both inherit it — asymmetric
+      // retrieval degradation on exactly the memories humans cared enough to reconcile
+      ...(resolution.entities ?? base.entities ? { entities: [...(resolution.entities ?? base.entities ?? [])] } : {}),
+      valid_from: resolution.valid_from !== undefined ? resolution.valid_from : base.valid_from,
+      valid_to: resolution.valid_to !== undefined ? resolution.valid_to : base.valid_to,
       resolves_conflict: true,
+      ...(resolution.confirmation_proof ? { confirmation_proof: resolution.confirmation_proof } : {}),
       // delegation must plumb here too (r13 self-catch): a model-driven resolution signed
       // as owner would be a trust-escalation bypass of the entire delegation machinery.
     } as MemWritePayload;
@@ -1562,10 +1812,45 @@ export class MemoryBank {
       liveProjections.push(entry);
     }
 
-    for (const [memoryId, chain] of revisions) {
+    for (const [memoryId, rawChain] of revisions) {
       const isForgotten = forgotten.has(memoryId);
       const conflicted = conflicts.has(memoryId);
-      let latestRev = chain[chain.length - 1].payload.revision;
+      // pin enforcement (mirrors read()): a human-arbitrated tip competing at the head
+      // revision executes the operator's judgment structurally — non-pin competitors are
+      // excluded from tip selection, never from history
+      let tipChain = rawChain;
+      if (conflicted) {
+        const headRev = rawChain[rawChain.length - 1].payload.revision;
+        if ((conflicts.get(memoryId) ?? []).includes(headRev)) {
+          const headTips = rawChain.filter((n) => n.payload.revision === headRev);
+          const pins = headTips.filter((n) => {
+            if (n.payload.resolves_conflict !== true || !n.payload.confirmation_proof) return false;
+            try {
+              if (!this.keys.hasKey(this.spaceId, memoryId)) return false;
+              const key = this.keys.readKey(this.spaceId, memoryId);
+              const c = decryptMemoryContent(key, memoryId, n.payload, [n.payload.type, memoryId, String(n.payload.revision)]);
+              const ev = this.deriveTrust(n.commit_txn_id, n.payload.confirmation_proof, c, proofCache, trustedKeys, {
+                memoryId,
+                operationKind: n.payload.type,
+                committedAt: n.recorded_at,
+                ...(n.payload.delegation_cert ? { delegationCert: n.payload.delegation_cert } : {}),
+                endorsements: endorseFacts,
+              });
+              return ev.tier === 'human_authority';
+            } catch {
+              return false;
+            }
+          });
+          if (pins.length === 1) {
+            tipChain = rawChain.filter((n) => {
+              if (n.payload.revision !== headRev) return true;
+              return n.payload.resolves_conflict === true && n.payload.confirmation_proof !== undefined;
+            });
+          }
+        }
+      }
+      const chain = rawChain;
+      let latestRev = tipChain[tipChain.length - 1].payload.revision;
       // per-revision tier derivation for downgrade visibility (xiaob F2): historical maximum
       // tier vs each entry's own tier — evidence on the surface, not just in history
       const tierOf = new Map<string, MemoryTrustTier>();
@@ -1599,6 +1884,16 @@ export class MemoryBank {
         );
         tierOf.set(node.control_id, ev.tier);
       }
+      // arbitration loser annotations (proto3 spec §4.1): resolution tips carry their
+      // evidence in payload metadata — collect loser refs so defeated branches surface
+      // annotated instead of indistinguishable. Losers are never hidden, never deleted
+      const loserRuleByTxn = new Map<string, 'R1' | 'R2'>();
+      for (const n of chain) {
+        const ae = n.payload.arbitration_evidence;
+        if (ae?.kind === 'auto' && ae.rule && ae.loser_commit_txn_ids) {
+          for (const loserTxn of ae.loser_commit_txn_ids) loserRuleByTxn.set(loserTxn, ae.rule);
+        }
+      }
       const chainMaxStrength = Math.max(...chain.map((n) => strengthOf(tierOf.get(n.control_id))), -1);
       // visibility-gated tip (round-16 — the third form of the trust-blind-effect hole):
       // an unverified/revoked revision may sit in history as evidence but must never
@@ -1608,7 +1903,7 @@ export class MemoryBank {
       // clears the bar: the import-discovery shape (honest foreign chain not yet pinned)
       // keeps the ungated tip — attenuated at cap-300 as before, never invisible.
       {
-        const trustedTip = [...chain].reverse().find((n) => {
+        const trustedTip = [...tipChain].reverse().find((n) => {
           const t = tierOf.get(n.control_id);
           return t !== undefined && EFFECTIVE_TRUST_TIERS.has(t);
         });
@@ -1670,6 +1965,9 @@ export class MemoryBank {
         );
         entry.trust_tier = evidence.tier;
         entry.evidence_kind = evidence.evidence_kind ?? null;
+        entry.commit_txn_id = node.commit_txn_id;
+        const loserRule = loserRuleByTxn.get(node.commit_txn_id);
+        if (loserRule) entry.auto_arbitrated_loser = loserRule;
         const ownStrength = strengthOf(evidence.tier);
         if (chainMaxStrength > ownStrength) {
           // the chain once reached a stronger tier than this entry carries — surface it
