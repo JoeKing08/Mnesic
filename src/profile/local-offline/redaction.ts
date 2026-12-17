@@ -20,6 +20,21 @@ const BUILTIN_PATTERNS: SecretPattern[] = [
   },
   { name: 'bearer_token', regex: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/gi },
   {
+    name: 'uri_userinfo_secret',
+    // round-9 xiaoc HIGH-1: connection-string passwords carry zero signal words —
+    // postgres/mongo/redis/mysql/amqp://user:PASSWORD@host shapes slip every key-name
+    // pattern, and devops transcripts paste them constantly. Scheme + user + colon +
+    // 6+ secret chars + @ is a high-precision low-false-positive shape.
+    regex: /[a-z][a-z0-9+.-]*:\/\/[^:/\s@]+:[^@\s/]{6,}@/gi,
+  },
+  {
+    name: 'jwt_bare',
+    // round-9: bearer_token requires the 'Bearer ' keyword, but transcripts carry JWTs
+    // bare — curl output, logs, json fields. The three-segment eyJ shape is distinctive
+    // (every real JWT starts eyJ: the header is {"alg":...} base64url-encoded).
+    regex: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+  },
+  {
     name: 'kv_secret',
     // s2 round-1: the idempotency lookahead must exempt ONLY the exact marker shape a first
     // pass emits (`[REDACTED:rulename]` immediately closed by the matching quote) — a plain

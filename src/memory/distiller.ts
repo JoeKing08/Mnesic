@@ -20,6 +20,7 @@
 import fs from 'node:fs';
 import { MemoryBank, MemoryEntry } from './bank.js';
 import { rankForInput, tokenize } from './retrieval.js';
+import { SlidingWindowRedactor } from '../profile/local-offline/redaction.js';
 
 /** just below the critical recall floor (850) — batch-inferred importance must never ride it */
 export const DISTILLER_IMPORTANCE_CAP = 849;
@@ -74,6 +75,12 @@ function extractionPrompt(transcript: string, contextMemories: Array<{ memory_id
     'ONLY facts worth persisting long-term about the user or their projects: durable preferences,',
     'stated facts about the user, decisions made, bugs fixed and how, project direction changes.',
     'Do NOT extract: small talk, transient task state, anything already obvious, speculation.',
+    'NEVER extract secrets or credentials in any form — passwords, tokens, api keys, connection',
+    'strings with embedded passwords, private keys, JWTs. A fact like "the database password is X"',
+    'is not a memory, it is a leak: the memory store replicates federated and redaction cannot',
+    'see inside encrypted memory content, so what enters here is invisible to every egress guard.',
+    'If a fact is genuinely memory-worthy, paraphrase it WITHOUT the secret material.',
+
     'Return STRICT JSON array only, no prose: [{"action":"add|update|close","target_id":"(update/close only)","content":"...","category":"...","importance":0-1000,"tags":["..."],"entities":["..."]}]',
     'entities: canonical lowercase names of the people, projects, organizations, products or places the fact is about',
     '(e.g. "threadpass", "alice", "acme corp") — proper-noun grade only, never generic nouns; [] when none.',
@@ -237,6 +244,13 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
   const { status, candidates } = await callExtractionEndpoint(capped, contextMemories);
   result.extraction_status = status;
   result.candidates = candidates.length;
+  // round-9 xiaoc HIGH-2: memory content is encrypted BEFORE commit, so the redaction layer
+  // structurally cannot see inside it — the "secrets never enter the store" red line was pure
+  // prompt discipline with zero mechanism on this path. This is the mechanism: extracted
+  // candidates are scanned with the same pattern set as the egress redactor, and carriers
+  // are rejected audit-visibly. Imperfect (patterns can only know shapes) but the gap is no
+  // longer silent.
+  const secretScan = new SlidingWindowRedactor();
   const scanNow = () => bank.scan({});
   // batch rate gate (round-4 prescription c, xiaoc-ratified as THE primary mechanical wall):
   // legitimate per-session maintenance is 0-2 close/update actions; a massacre shape is
@@ -268,6 +282,13 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
     });
   }
   for (const c of candidates) {
+    if (typeof c.content === 'string' && c.content.length > 0) {
+      const secretHits = secretScan.scanForSecrets(c.content);
+      if (secretHits.length > 0) {
+        result.rejected.push({ content: c.content.slice(0, 60), reason: `secret-pattern carrier (${secretHits.join('/')}) — memory content is encrypted beyond the redactor's reach, so secrets never enter the store through ANY path` });
+        continue;
+      }
+    }
     if ((c.action === 'close' || c.action === 'update') && batchGateTripped) {
       result.rejected.push({ content: (c.target_id ?? c.content).slice(0, 60), reason: 'batch gate tripped — mutation held for human review' });
       continue;
