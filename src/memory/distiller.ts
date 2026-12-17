@@ -245,14 +245,21 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
   // bank even when every individual target passes the per-action walls. Adds are unaffected:
   // they create no destruction and the dedup path already bounds their noise.
   const BATCH_MUTATION_CAP = 3;
-  // only actions with VALID existing targets count toward the cap — hallucinated-id noise is
-  // rejected per-action anyway, and counting it would let an attacker stuff fake closes to
-  // denial-of-service legitimate maintenance (rejection is the safe direction, but a gate
-  // that fires on garbage inputs is a weapon against itself)
-  const mutationCount = candidates.filter((c) => {
+  // only mutations that would ACTUALLY EXECUTE count toward the cap (xiaoc round-4 counting
+  // ruling): hallucinated ids and ceremony-immune targets are rejected per-action anyway —
+  // counting them lets an attacker stuff fake/immune closes to denial-of-service legitimate
+  // maintenance. A gate that fires on garbage inputs is a weapon against itself.
+  const executableMutation = (c: DistilledCandidate): boolean => {
     if (c.action !== 'close' && c.action !== 'update') return false;
-    return c.target_id !== undefined && scanNow().some((e) => e.memory_id === c.target_id && !e.superseded);
-  }).length;
+    if (!c.target_id) return false;
+    const target = scanNow().find((e) => e.memory_id === c.target_id && !e.superseded);
+    if (!target) return false;
+    if (target.importance >= 850) return false;
+    const tierEvidence = target as { trust_tier?: string; downgraded_from?: string };
+    if (tierEvidence.trust_tier === 'human_authority' || tierEvidence.downgraded_from === 'human_authority') return false;
+    return true;
+  };
+  const mutationCount = candidates.filter(executableMutation).length;
   const batchGateTripped = mutationCount > BATCH_MUTATION_CAP;
   if (batchGateTripped) {
     result.rejected.push({
