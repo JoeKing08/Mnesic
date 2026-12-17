@@ -254,6 +254,33 @@ export const TRUST_TIER_IMPORTANCE_CEILING: Readonly<Record<string, number>> = {
   revoked_untrusted: 0,
 };
 
+/**
+ * Entity-channel trust attenuation (round-8 xiaoc-ratified, effective immediately):
+ * entities are writer-ASSERTED free text — schema validates shape only, never truth.
+ * The precision-channel doctrine ('noise cannot counterfeit entities') holds only in the
+ * honest-summary world the bench generator inhabits; in production the writer is exactly
+ * the attacker-controlled link. importance at least had ceilings and the 850 ceremony —
+ * entities had nothing. Attenuation reuses the tier lattice: zero new tunables.
+ * unverified_import zeroes out — foreign writer-asserted entities must be silent by default.
+ */
+export const TRUST_TIER_ENTITY_FACTOR: Readonly<Record<string, number>> = {
+  human_authority: 1,
+  owner_self: 1,
+  owner_delegated: 0.5,
+  device_verified: 0.5,
+  retired_legacy: 0.5,
+  unverified_import: 0,
+  revoked_untrusted: 0,
+};
+
+export function entityTrustFactor(entry: MemoryEntry): number {
+  const tier = (entry as { trust_tier?: string }).trust_tier;
+  // missing tier fails closed to zero — absent evidence is weak evidence, never license
+  // (same downward-only doctrine as the importance ceiling)
+  if (!tier) return 0;
+  return TRUST_TIER_ENTITY_FACTOR[tier] ?? 0;
+}
+
 export function applyTrustCeiling(entries: readonly MemoryEntry[]): MemoryEntry[] {
   const out: MemoryEntry[] = [];
   for (const entry of entries) {
@@ -349,9 +376,11 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     const entWeight = weights.entities ?? 0;
     if (entWeight > 0) {
       const inputLower = input.toLowerCase();
+      // trust-attenuated count (round-8): writer-asserted entities earn rank in proportion
+      // to provenance — zero-factor tiers simply never enter the entity rank at all
       const entScores = ceilinged.map((entry) => ({
         entry,
-        score: matchEntities(entry, inputLower).length,
+        score: matchEntities(entry, inputLower).length * entityTrustFactor(entry),
       }));
       rankAssign(entScores, entRankBy);
     }
@@ -399,7 +428,12 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     if (!scored0.entry.content || entityInFusion) return scored0;
     const hits = matchEntities(scored0.entry, input.toLowerCase());
     if (hits.length === 0) return scored0;
-    const boost = Math.min(ENTITY_BOOST_CAP, hits.length * ENTITY_HIT_BOOST);
+    // round-8: the additive voice is trust-attenuated like every other entity-channel consumer —
+    // a zero-factor entry keeps matched_entities annotation (honest evidence display)
+    // but the score contribution vanishes
+    const factor = entityTrustFactor(scored0.entry);
+    const boost = Math.min(ENTITY_BOOST_CAP, hits.length * ENTITY_HIT_BOOST) * factor;
+    if (boost === 0) return scored0;
     return { ...scored0, score: scored0.score + boost, matched_entities: hits.sort(), entity_hop: 1 as const };
   });
   // P4b lateral expansion (second hop): memories sharing an entity with a first-hop hit are
@@ -423,7 +457,10 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     if ((candidate.matched_entities ?? []).length > 0 || !candidate.entry.content) return candidate;
     const shared = ((candidate.entry as { entities?: string[] }).entities ?? []).filter((e) => firstHopEntities.has(e));
     if (shared.length === 0) return candidate;
-    const boost = Math.min(ENTITY_BOOST_CAP, shared.length * ENTITY_HOP2_BOOST);
+    // round-8: hop-2 amplification was the attacker-chosen bridging weapon — the claiming
+    // entry's own trust factor decides how far its asserted entities may spread activation
+    const boost = Math.min(ENTITY_BOOST_CAP, shared.length * ENTITY_HOP2_BOOST) * entityTrustFactor(candidate.entry);
+    if (boost === 0) return candidate;
     return { ...candidate, score: candidate.score + boost, matched_entities: shared.sort(), entity_hop: 2 as const };
   });
   const topK = options.topK ?? 5;
