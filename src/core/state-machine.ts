@@ -33,6 +33,10 @@ export interface EscrowGrantState {
   revoked_by_event_ids: string[];
   children_grant_ids: string[];
   used_dispatch_ids: string[];
+  /** round-19: every event that consumed quota on this grant, in merge order — used only
+   *  as a collection bag; attribution is always re-sorted canonically before entering
+   *  conflict evidence so the output is merge-order invariant. */
+  consumer_event_ids: string[];
 }
 
 export interface ProjectedJournalState {
@@ -174,6 +178,7 @@ export function projectJournalState(
           revoked_by_event_ids: [],
           children_grant_ids: [],
           used_dispatch_ids: [],
+          consumer_event_ids: [],
         });
       }
     } else if (
@@ -401,14 +406,9 @@ export function projectJournalState(
           });
         }
         parent.remaining_spawns -= data.max_total_spawns;
-        if (parent.remaining_spawns < 0) {
-          conflicts.push({
-            kind: 'grant_quota_exceeded',
-            target_id: parent.grant.grant_id,
-            event_ids: [ev.journal_event_id],
-            detail: `Escrow quota exceeded on grant ${parent.grant.grant_id} during split to ${data.grant_id}`,
-          });
-        }
+        parent.consumer_event_ids.push(ev.journal_event_id);
+        // round-19: quota-exceeded conflict emission moved post-loop — merge-order-dependent
+        // attribution violated this file's own CALM invariant (see below)
       }
     } else if (ev.event_type === 'core:dispatch_committed') {
       const data = ev.data as { dispatch_id: string; grant_id?: string };
@@ -424,15 +424,9 @@ export function projectJournalState(
           continue;
         }
         g.used_dispatch_ids.push(data.dispatch_id);
+        g.consumer_event_ids.push(ev.journal_event_id);
         g.remaining_spawns -= 1;
-        if (g.remaining_spawns < 0) {
-          conflicts.push({
-            kind: 'grant_quota_exceeded',
-            target_id: g.grant.grant_id,
-            event_ids: [ev.journal_event_id],
-            detail: `Escrow quota exhausted on grant ${g.grant.grant_id} by dispatch ${data.dispatch_id}`,
-          });
-        }
+        // round-19: conflict emission moved post-loop for order-invariant attribution
         if (g.revoked) {
           const dispAncestors = computeCausalAncestors(ev.journal_event_id);
           const explicitlyAfterRevIds: string[] = [];
@@ -465,6 +459,27 @@ export function projectJournalState(
         }
       }
     }
+  }
+
+  // round-19 (xiaoc, dist-empiricized): quota-conflict attribution was merge-order-sensitive —
+  // the in-loop push blamed whichever event happened to cross zero in THIS replica's iteration
+  // order, so two replicas projecting the same event set produced divergent conflict evidence
+  // (dist-verified: order [d1,d2,d3] blamed d3, order [d3,d2,d1] blamed d1). Existence was
+  // invariant but attribution was not — violating this file's own CALM invariant. The fix is
+  // canonical-position attribution: sort each grant's consuming events by event id (the only
+  // order every replica can reproduce), and blame exactly those beyond the first
+  // max_total_spawns positions — deterministic, precise, and identical everywhere.
+  for (const g of grants.values()) {
+    if (g.remaining_spawns >= 0) continue;
+    const canonical = sortIds([...new Set(g.consumer_event_ids)]);
+    const excess = canonical.slice(g.grant.max_total_spawns);
+    const blamed = excess.length > 0 ? excess : canonical;
+    conflicts.push({
+      kind: 'grant_quota_exceeded',
+      target_id: g.grant.grant_id,
+      event_ids: blamed,
+      detail: `Escrow quota exhausted on grant ${g.grant.grant_id}: ${canonical.length} consumers against max_total_spawns ${g.grant.max_total_spawns} — canonical-position attribution beyond position ${g.grant.max_total_spawns}`,
+    });
   }
 
   // succession-aware projection: the operative coordinator is the lineage of the causally

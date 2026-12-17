@@ -388,6 +388,21 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
         result.updated.push(u.memory_id);
         continue;
       }
+      // round-18 (xiaob HIGH, xiaoc-ratified): add-volume gate — the last ungated mutation
+      // direction. close/update ride the massacre cap, but bank growth itself was uncapped:
+      // a fact-dense poisoned transcript writes attacker-chosen content at volume, and since
+      // topK is fixed, junk share vs legitimate recall is pure inverse arithmetic — volume IS
+      // the win condition, no mechanism needs defeating. Worse, volume feeds itself: once
+      // junk crowds the dedupe context window, findDuplicate goes blind and accelerates the
+      // flood. Adds are the common legitimate case (unlike close/update), so the cap is
+      // magnitude-separated, not the massacre threshold: 20 new memories per distillation
+      // run is generous for any honest session; beyond it the shape is cultivation, not
+      // distillation, and the overflow degrades to human review audit-visibly.
+      const ADD_VOLUME_CAP = 20;
+      if (result.written.length >= ADD_VOLUME_CAP) {
+        result.rejected.push({ content: c.content.slice(0, 60), reason: `add volume cap ${ADD_VOLUME_CAP}/session exceeded — cultivation shape vs distillation shape is separable by magnitude; overflow held for human review` });
+        continue;
+      }
       const w = bank.write({ content: c.content, category: c.category, importance: c.importance, tags: [...c.tags, 'distilled'], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}) });
       result.written.push(w.memory_id);
     } catch (err) {
