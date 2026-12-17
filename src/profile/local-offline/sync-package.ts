@@ -446,8 +446,48 @@ export function importSyncPackage(
   packageDirInput: string,
   options: { trustedRootAuthorizationRefs?: readonly string[] } = {},
 ): SyncImportReport {
+  // round-5 xiaoc HIGH-1: the isolated staging copy was never cleaned on ANY terminal path —
+  // every import permanently duplicated the package inside homeDir (unbounded cumulative
+  // growth, crash-remnant debris, double-cost amplification for hostile large packages).
+  // The wrapper owns exactly one responsibility: staging never outlives the import.
+  // own-dir cleanup only: sweeping the whole staging root would wipe a concurrent import's
+  // mid-flight copy (CLI and MCP server can import simultaneously). Crash-remnants from
+  // before this fix are swept opportunistically ONLY when empty-ish and ancient — see below.
+  const stagingRoot = path.join(engine.homeDir, 'sync-import-staging');
+  const ownStaging = path.join(stagingRoot, `pkg-${newId('import', 8)}`);
+  try {
+    return importSyncPackageInner(engine, namespaceId, spaceId, packageDirInput, options, ownStaging);
+  } finally {
+    try {
+      fs.rmSync(ownStaging, { recursive: true, force: true });
+    } catch {
+      // cleanup failure is cost (disk), never correctness — the boot sweep or a later import retries
+    }
+    // opportunistic sweep of pre-fix crash remnants: dirs older than a day cannot belong to
+    // any live import — no import takes that long at this system's scale
+    try {
+      if (fs.existsSync(stagingRoot)) {
+        const cutoff = Date.now() - 24 * 3600 * 1000;
+        for (const d of fs.readdirSync(stagingRoot)) {
+          try {
+            const st = fs.statSync(path.join(stagingRoot, d));
+            if (st.isDirectory() && st.mtimeMs < cutoff) fs.rmSync(path.join(stagingRoot, d), { recursive: true, force: true });
+          } catch { /* individual remnant failure is noise-level cost */ }
+        }
+      }
+    } catch { /* sweep failure is cost, never correctness */ }
+  }
+}
+
+function importSyncPackageInner(
+  engine: LocalOfflineEngine,
+  namespaceId: string,
+  spaceId: string,
+  packageDirInput: string,
+  options: { trustedRootAuthorizationRefs?: readonly string[] } = {},
+  stagingPackageDir: string,
+): SyncImportReport {
   const sourcePackageDir = path.resolve(packageDirInput);
-  const stagingPackageDir = path.join(engine.homeDir, 'sync-import-staging', `pkg-${newId('import', 8)}`);
   const errors: string[] = [];
   try {
     copyPackageIntoIsolatedStaging(sourcePackageDir, stagingPackageDir);
@@ -602,14 +642,33 @@ export function importSyncPackage(
       fs.mkdirSync(metaDir, { recursive: true });
       const ledgerPath = path.join(metaDir, 'unattested-observations.jsonl');
       const existingLines: string[] = [];
-      const existing = new Set<string>();
+      const existing = new Map<string, string>(); // record_id -> pinned content_sha256
       if (fs.existsSync(ledgerPath)) {
         for (const line of fs.readFileSync(ledgerPath, 'utf8').split(/\r?\n/)) {
           if (!line.trim()) continue;
           existingLines.push(line);
           try {
-            existing.add((JSON.parse(line) as { record_id?: string }).record_id ?? '');
+            const parsed = JSON.parse(line) as { record_id?: string; content_sha256?: string };
+            existing.set(parsed.record_id ?? '', parsed.content_sha256 ?? '');
           } catch { /* ignore malformed ledger lines */ }
+        }
+      }
+      // round-5 xiaoc MEDIUM-2: first-pin-wins without conflict detection let a hostile source
+      // squat a record_id with a loose annotation and silently bar the honest precise pin forever.
+      // Records are immutable — same record_id MUST carry the same content hash; a mismatch is
+      // corruption or active interference, never a legitimate shape, so the import fails closed.
+      for (const ref of refs) {
+        const pinnedHash = existing.get(ref.record_id);
+        if (pinnedHash !== undefined && pinnedHash !== ref.content_sha256) {
+          return {
+            ...baseReport,
+            package_id: manifest.package_id,
+            status: 'import_invalid',
+            errors: [
+              ...baseReport.errors,
+              `pin conflict on ${ref.record_id}: ledger pins content_sha256 ${pinnedHash.slice(0, 12)} but package pins ${ref.content_sha256.slice(0, 12)} — records are immutable, same id with different content is corruption or interference; refusing the whole import fail-closed`,
+            ],
+          };
         }
       }
       const additions = refs.filter((r) => !existing.has(r.record_id));
