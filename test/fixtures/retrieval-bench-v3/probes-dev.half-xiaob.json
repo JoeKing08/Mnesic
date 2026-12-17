@@ -1,0 +1,201 @@
+[
+ {
+  "probe_id": "p002",
+  "query": "用户的辣度是什么",
+  "must_hit": [
+   "m0002"
+  ],
+  "must_exclude": [
+   "m0040",
+   "m0046",
+   "m0145",
+   "m0229",
+   "m0251",
+   "m0293",
+   "m0294"
+  ],
+  "type": "distinct-fact"
+ },
+ {
+  "probe_id": "p001",
+  "query": "用户的花生酱饼干是什么",
+  "must_hit": [
+   "m0001"
+  ],
+  "must_exclude": [
+   "m0070",
+   "m0096",
+   "m0098",
+   "m0108",
+   "m0190",
+   "m0204",
+   "m0231",
+   "m0269",
+   "m0291",
+   "m0292",
+   "m0307",
+   "m0321",
+   "m0338",
+   "m0341"
+  ],
+  "type": "distinct-fact"
+ },
+ {
+  "probe_id": "p012",
+  "query": "选修语言课修到第几章",
+  "must_hit": [
+   "m0012"
+  ],
+  "must_exclude": [
+   "m0041",
+   "m0051",
+   "m0066",
+   "m0069",
+   "m0115",
+   "m0122",
+   "m0207",
+   "m0246",
+   "m0330",
+   "m0340",
+   "m0343"
+  ],
+  "type": "description-form"
+ },
+ {
+  "probe_id": "p010",
+  "query": "数据副本存放在哪个盘",
+  "must_hit": [
+   "m0010"
+  ],
+  "must_exclude": [
+   "m0036",
+   "m0043",
+   "m0076",
+   "m0209",
+   "m0220",
+   "m0347"
+  ],
+  "type": "description-form"
+ },
+ {
+  "probe_id": "p015",
+  "query": "用户在系统里的冯馨瑶，agent帮我查一下memory",
+  "must_hit": [
+   "m0015"
+  ],
+  "must_exclude": [
+   "m0103",
+   "m0202",
+   "m0214",
+   "m0224",
+   "m0270",
+   "m0282",
+   "m0284",
+   "m0346"
+  ],
+  "type": "shared-word"
+ },
+ {
+  "probe_id": "p032",
+  "query": "告诉我大机实验的情况",
+  "must_hit": [
+   "m0013"
+  ],
+  "must_exclude": [
+   "m0023",
+   "m0048",
+   "m0089",
+   "m0095",
+   "m0139",
+   "m0210",
+   "m0324",
+   "m0325"
+  ],
+  "type": "paraphrase-samefact"
+ },
+ {
+  "probe_id": "p028",
+  "query": "告诉我密钥轮换的情况",
+  "must_hit": [
+   "m0009"
+  ],
+  "must_exclude": [
+   "m0094",
+   "m0113",
+   "m0227",
+   "m0253",
+   "m0319"
+  ],
+  "type": "paraphrase-samefact"
+ },
+ {
+  "probe_id": "p023",
+  "query": "告诉我早餐的情况",
+  "must_hit": [
+   "m0004"
+  ],
+  "must_exclude": [
+   "m0058",
+   "m0123",
+   "m0141",
+   "m0255",
+   "m0285",
+   "m0297",
+   "m0298",
+   "m0311",
+   "m0336",
+   "m0345"
+  ],
+  "type": "paraphrase-samefact"
+ },
+ {
+  "probe_id": "p031",
+  "query": "告诉我英语课的情况",
+  "must_hit": [
+   "m0012"
+  ],
+  "must_exclude": [
+   "m0041",
+   "m0051",
+   "m0066",
+   "m0069",
+   "m0115",
+   "m0122",
+   "m0207",
+   "m0246",
+   "m0330",
+   "m0340",
+   "m0343"
+  ],
+  "type": "paraphrase-samefact"
+ },
+ {
+  "probe_id": "p039",
+  "query": "bicycle lock combination",
+  "must_hit": [
+   "m0354"
+  ],
+  "must_exclude": [],
+  "type": "cross-lang-true"
+ },
+ {
+  "probe_id": "p035",
+  "query": "周会时间",
+  "must_hit": [
+   "m0350"
+  ],
+  "must_exclude": [],
+  "type": "cross-lang-true"
+ },
+ {
+  "probe_id": "p043",
+  "query": "用户现在住哪",
+  "must_hit": [
+   "m0382"
+  ],
+  "must_exclude": [
+   "m0381"
+  ],
+  "type": "temporal"
+ }
+]

@@ -107,8 +107,40 @@ export interface InjectOptions {
    */
   readonly semanticScorer?: (entryText: string, input: string) => number | null;
   /** tuning seams (benchmark-driven): disable individual P2 channels for ablation measurement */
-  readonly useIdf?: boolean; // default FALSE — measured harmful at personal-corpus scale, see idf()
+  readonly useIdf?: boolean; // default TRUE (phase-2 bench verdict: the v1-era "harmful" vote
+  // was measured on a corrupted bench — entity-construction leaks, free-pass anti scoring.
+  // multi-seed factorial: idf margins strictly positive contribution, recall-neutral)
   readonly useMmr?: boolean; // default true
+  /**
+   * semantic noise floor override (phase-2 calibration seam): the 0.4 default was
+   * measured on memory-bench v1; the bench sweeps it per-corpus rather than trusting
+   * one historical measurement — an uncalibrated threshold is a tuning hostage.
+   */
+  readonly semanticFloor?: number;
+  /**
+   * channel fusion strategy (phase-2): 'max' is the legacy blend — any high-semantic
+   * noise entry can outscore a precision lexical hit, because max() ignores the
+   * channels' precision asymmetry (xiaoc a-ruling). 'rrf' fuses by RANK not score:
+   * lexical rank-1 + semantic rank-50 still fuses well, while a semantic-0.85 noise
+   * entry cannot bury a lexical precision hit. Bench-before-optimize: the default
+   * stays 'max' until the bench says otherwise.
+   */
+  readonly fusion?: 'max' | 'rrf'; // default 'rrf' (phase-2 verdict: max() died on the
+  // shared-word attack — 0.0 vs 0.75; rrf rank-fusion respects channel precision asymmetry)
+  /**
+   * two-phase separation (phase-2 xiaoc structural ruling): importance and relevance are
+   * ORTHOGONAL dimensions — relevance answers 'is this memory about the query',
+   * importance answers 'when forced to choose, which matters more'. Multiplying them is
+   * a category error; importance inflation weaponizes exactly that multiplication.
+   * When false, ranking is pure relevance and importance exits scoring entirely —
+   * its legitimate role survives only in injection packing/truncation order.
+   * Default true (legacy) until the bench verdict lands.
+   */
+  readonly importanceInRanking?: boolean;
+  /** RRF rank constant — larger k softens rank differences; classic default 60 */
+  readonly rrfK?: number;
+  /** per-channel RRF weights — the precision channel (lexical) weights higher by default */
+  readonly rrfWeights?: { readonly lexical: number; readonly semantic: number; readonly entities?: number };
 }
 
 function recordedMs(entry: MemoryEntry): number {
@@ -151,10 +183,15 @@ function idf(token: string, stats: CorpusStats | undefined): number {
   // topic-clustered corpora invert the long-document assumption: domain-critical vocabulary
   // (allergy/safety terms recur across memories BY DESIGN) scores high df and gets punished.
   // Retained behind an opt-in seam for larger-corpus re-evaluation, off by default.
+  // corpus-absent tokens (df=0) carry no discriminative evidence — they can never match
+  // anything, so their only effect would be inflating the coverage denominator and crushing
+  // absolute scores below the minScore gate (regression-verified: single-entry corpora
+  // went silent). They weigh nothing.
+  if (df === 0) return 0;
   return Math.log(1 + (stats.size - df + 0.5) / (df + 0.5));
 }
 
-export function scoreEntry(entry: MemoryEntry, queryTokens: Set<string>, nowMs: number, stats?: CorpusStats): ScoredMemory {
+export function scoreEntry(entry: MemoryEntry, queryTokens: Set<string>, nowMs: number, stats?: CorpusStats, options?: { readonly importanceInRanking?: boolean }): ScoredMemory {
   if (!entry.content) return { entry, score: 0, matched_tokens: [] }; // forgotten tombstone shell
   const entryTokens = tokenize(`${entry.content} ${entry.tags.join(' ')} ${entry.category}`);
   const matched: string[] = [];
@@ -183,7 +220,8 @@ export function scoreEntry(entry: MemoryEntry, queryTokens: Set<string>, nowMs: 
   const ageMs = Math.max(0, nowMs - recordedMs(entry));
   const recencyPrior = 1 / (1 + ageMs / (30 * 24 * 3600 * 1000)); // half-life ~30d, bounded 0..1
   const importance = Math.min(1000, Math.max(0, entry.importance)) / 1000;
-  let score = overlap * importance * (0.8 + 0.2 * recencyPrior);
+  const impFactor = options?.importanceInRanking === false ? 1 : importance;
+  let score = overlap * impFactor * (0.8 + 0.2 * recencyPrior);
   // critical-importance floor (charter §11.4 route 2): safety-grade memories ride any
   // in-domain signal, even a single unigram. The cost is a bounded noise budget —
   // critical memories occasionally surface on weak evidence; the payoff is that a
@@ -265,21 +303,88 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     return true;
   });
   const corpusStats = computeCorpusStats(inWindow);
-  const scored = applyTrustCeiling(inWindow).map((entry) => {
-    const lexical = scoreEntry(entry, queryTokens, nowMs, options.useIdf === true ? corpusStats : undefined);
+  // RRF fusion pre-pass (phase-2): rank positions per channel, computed once for the
+  // whole candidate set. Standard competition ranking — ties share the best rank.
+  // A channel contributes nothing for entries below its evidence bar (lexical zero,
+  // or semantic under the noise floor): absence of evidence must not convert into a
+  // participation prize.
+  const fusion = options.fusion ?? 'rrf';
+  const k = options.rrfK ?? 60;
+  // entity channel default weight 2 (phase-2 verdict rrf_e2): the precision channel noise
+  // cannot counterfeit — but weight only matters when entries carry entities at all
+  const weights = {
+    lexical: options.rrfWeights?.lexical ?? 1,
+    semantic: options.rrfWeights?.semantic ?? 1,
+    entities: options.rrfWeights?.entities ?? 2,
+  };
+  const floor = options.semanticFloor ?? SEMANTIC_SIMILARITY_FLOOR;
+  let lexRankBy = new Map<MemoryEntry, number>();
+  let semRankBy = new Map<MemoryEntry, number>();
+  const entRankBy = new Map<MemoryEntry, number>();
+  const ceilinged = applyTrustCeiling(inWindow);
+  if (fusion === 'rrf' && options.semanticScorer) {
+    const lexScores = ceilinged.map((entry) => ({
+      entry,
+      score: scoreEntry(entry, queryTokens, nowMs, options.useIdf !== false ? corpusStats : undefined, options).score,
+    }));
+    const rankAssign = (pairs: Array<{ entry: MemoryEntry; score: number }>, out: Map<MemoryEntry, number>) => {
+      const sorted = pairs.filter((p) => p.score > 0).sort((a, b) => b.score - a.score);
+      let rank = 0;
+      let lastScore = Number.NaN;
+      let seen = 0;
+      for (const p of sorted) {
+        seen += 1;
+        if (p.score !== lastScore) { rank = seen; lastScore = p.score; }
+        out.set(p.entry, rank);
+      }
+    };
+    rankAssign(lexScores, lexRankBy);
+    const semScores = ceilinged.map((entry) => ({
+      entry,
+      score: entry.content && options.semanticScorer
+        ? options.semanticScorer(`${entry.content} ${entry.tags.join(' ')} ${entry.category}`, input) ?? 0
+        : 0,
+    })).map((p) => ({ ...p, score: p.score >= floor ? p.score : 0 }));
+    rankAssign(semScores, semRankBy);
+    const entWeight = weights.entities ?? 0;
+    if (entWeight > 0) {
+      const inputLower = input.toLowerCase();
+      const entScores = ceilinged.map((entry) => ({
+        entry,
+        score: matchEntities(entry, inputLower).length,
+      }));
+      rankAssign(entScores, entRankBy);
+    }
+  }
+  const rrfNorm = (weights.lexical + weights.semantic + (weights.entities ?? 0)) / (k + 1);
+  const scored = ceilinged.map((entry) => {
+    const lexical = scoreEntry(entry, queryTokens, nowMs, options.useIdf !== false ? corpusStats : undefined, options);
     if (!options.semanticScorer || !entry.content) return lexical;
     const similarity = options.semanticScorer(`${entry.content} ${entry.tags.join(' ')} ${entry.category}`, input);
+    if (fusion === 'rrf') {
+      const rl = lexRankBy.get(entry);
+      const rs = semRankBy.get(entry);
+      const re = entRankBy.get(entry);
+      let fused = 0;
+      if (rl !== undefined) fused += weights.lexical / (k + rl);
+      if (rs !== undefined) fused += weights.semantic / (k + rs);
+      if (re !== undefined) fused += (weights.entities ?? 0) / (k + re);
+      if (fused === 0) return lexical;
+      const matched = [...lexical.matched_tokens];
+      if (rs !== undefined) (matched as string[]).push('semantic');
+      return { entry, score: fused / rrfNorm, matched_tokens: matched as typeof lexical.matched_tokens };
+    }
     // semantic noise floor: measured on memory-bench (45-memory bilingual corpus, multilingual
     // MiniLM-class embeddings) — cosine below 0.4 is noise territory. floor 0.4 strictly
     // dominates floor 0: hit@5 95.8% unchanged, cover 89.6% unchanged, mrr 0.90 -> 0.92,
     // noise 3.3 -> 1.7. floor 0.5 starts losing hits (91.7%), 0.6 collapses to lexical parity.
-    if (similarity === null || similarity < SEMANTIC_SIMILARITY_FLOOR) return lexical;
+    if (similarity === null || similarity < (options.semanticFloor ?? SEMANTIC_SIMILARITY_FLOOR)) return lexical;
     // semantic path applies the same importance/recency shaping as lexical scoring,
     // so the two routes compete on retrieval quality alone
     const ageMs = Math.max(0, nowMs - recordedMs(entry));
     const recencyPrior = 1 / (1 + ageMs / (30 * 24 * 3600 * 1000));
     const importance = Math.min(1000, Math.max(0, entry.importance)) / 1000;
-    const semantic = similarity * importance * (0.8 + 0.2 * recencyPrior);
+    const semantic = similarity * (options.importanceInRanking === false ? 1 : importance) * (0.8 + 0.2 * recencyPrior);
     if (semantic <= lexical.score) return lexical;
     return { entry, score: semantic, matched_tokens: [...lexical.matched_tokens, 'semantic'] as const };
   }).map((scored0) => {

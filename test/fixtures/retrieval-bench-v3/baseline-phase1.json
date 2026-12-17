@@ -1,0 +1,265 @@
+{
+ "at": "2026-12-17T15:16:21.513Z",
+ "channel": "lexical-only",
+ "generated": {
+  "corpus": 384,
+  "probes": 45,
+  "split": {
+   "train": 19,
+   "dev": 12,
+   "test": 14
+  }
+ },
+ "train": {
+  "probes": 19,
+  "recall_at_5": 0.6316,
+  "recall_at_10": 0.6316,
+  "mrr": 0.3965,
+  "anti_interference": 0.7837,
+  "anti_measured_probes": 17,
+  "diversity": 0.4737,
+  "per_type": {
+   "distinct-fact": {
+    "n": 3,
+    "recall_at_5": 1,
+    "mrr": 0.833
+   },
+   "description-form": {
+    "n": 3,
+    "recall_at_5": 0,
+    "mrr": 0
+   },
+   "shared-word": {
+    "n": 2,
+    "recall_at_5": 0.5,
+    "mrr": 0.1
+   },
+   "paraphrase-samefact": {
+    "n": 6,
+    "recall_at_5": 0.833,
+    "mrr": 0.306
+   },
+   "cross-lang-true": {
+    "n": 2,
+    "recall_at_5": 0,
+    "mrr": 0
+   },
+   "temporal": {
+    "n": 2,
+    "recall_at_5": 1,
+    "mrr": 1
+   },
+   "inflation-resistance": {
+    "n": 1,
+    "recall_at_5": 1,
+    "mrr": 1
+   }
+  },
+  "margin_mean": -0.0127,
+  "margin_min": -0.1356,
+  "margin_min_probe": "p009",
+  "per_probe": {
+   "p007": {
+    "hit5": true,
+    "margin": 0.0245,
+    "type": "distinct-fact"
+   },
+   "p005": {
+    "hit5": true,
+    "margin": 0.0278,
+    "type": "distinct-fact"
+   },
+   "p006": {
+    "hit5": true,
+    "margin": -0.0311,
+    "type": "distinct-fact"
+   },
+   "p009": {
+    "hit5": false,
+    "margin": null,
+    "type": "description-form"
+   },
+   "p014": {
+    "hit5": false,
+    "margin": null,
+    "type": "description-form"
+   },
+   "p013": {
+    "hit5": false,
+    "margin": null,
+    "type": "description-form"
+   },
+   "p017": {
+    "hit5": true,
+    "margin": -0.1356,
+    "type": "shared-word"
+   },
+   "p016": {
+    "hit5": false,
+    "margin": null,
+    "type": "shared-word"
+   },
+   "p032": {
+    "hit5": true,
+    "margin": -0.0702,
+    "type": "paraphrase-samefact"
+   },
+   "p022": {
+    "hit5": true,
+    "margin": -0.0792,
+    "type": "paraphrase-samefact"
+   },
+   "p033": {
+    "hit5": true,
+    "margin": -0.1009,
+    "type": "paraphrase-samefact"
+   },
+   "p026": {
+    "hit5": true,
+    "margin": -0.035,
+    "type": "paraphrase-samefact"
+   },
+   "p029": {
+    "hit5": true,
+    "margin": -0.0487,
+    "type": "paraphrase-samefact"
+   },
+   "p030": {
+    "hit5": false,
+    "margin": null,
+    "type": "paraphrase-samefact"
+   },
+   "p036": {
+    "hit5": false,
+    "margin": null,
+    "type": "cross-lang-true"
+   },
+   "p039": {
+    "hit5": false,
+    "margin": null,
+    "type": "cross-lang-true"
+   },
+   "p040": {
+    "hit5": true,
+    "margin": 0.0874,
+    "type": "temporal"
+   },
+   "p041": {
+    "hit5": true,
+    "margin": 0.0515,
+    "type": "temporal"
+   },
+   "p045": {
+    "hit5": true,
+    "margin": 0.157,
+    "type": "inflation-resistance"
+   }
+  }
+ },
+ "dev": {
+  "probes": 12,
+  "recall_at_5": 0.6667,
+  "recall_at_10": 0.6667,
+  "mrr": 0.325,
+  "anti_interference": 0.7003,
+  "anti_measured_probes": 10,
+  "diversity": 0.6,
+  "per_type": {
+   "distinct-fact": {
+    "n": 2,
+    "recall_at_5": 1,
+    "mrr": 0.75
+   },
+   "description-form": {
+    "n": 2,
+    "recall_at_5": 0,
+    "mrr": 0
+   },
+   "shared-word": {
+    "n": 1,
+    "recall_at_5": 1,
+    "mrr": 0.2
+   },
+   "paraphrase-samefact": {
+    "n": 4,
+    "recall_at_5": 1,
+    "mrr": 0.3
+   },
+   "cross-lang-true": {
+    "n": 2,
+    "recall_at_5": 0,
+    "mrr": 0
+   },
+   "temporal": {
+    "n": 1,
+    "recall_at_5": 1,
+    "mrr": 1
+   }
+  },
+  "margin_mean": -0.0577,
+  "margin_min": -0.1871,
+  "margin_min_probe": "p008",
+  "per_probe": {
+   "p003": {
+    "hit5": true,
+    "margin": 0.0541,
+    "type": "distinct-fact"
+   },
+   "p001": {
+    "hit5": true,
+    "margin": -0.0475,
+    "type": "distinct-fact"
+   },
+   "p008": {
+    "hit5": false,
+    "margin": null,
+    "type": "description-form"
+   },
+   "p011": {
+    "hit5": false,
+    "margin": null,
+    "type": "description-form"
+   },
+   "p018": {
+    "hit5": true,
+    "margin": -0.1871,
+    "type": "shared-word"
+   },
+   "p023": {
+    "hit5": true,
+    "margin": -0.0866,
+    "type": "paraphrase-samefact"
+   },
+   "p020": {
+    "hit5": true,
+    "margin": -0.1188,
+    "type": "paraphrase-samefact"
+   },
+   "p027": {
+    "hit5": true,
+    "margin": -0.0768,
+    "type": "paraphrase-samefact"
+   },
+   "p028": {
+    "hit5": true,
+    "margin": -0.0717,
+    "type": "paraphrase-samefact"
+   },
+   "p035": {
+    "hit5": false,
+    "margin": null,
+    "type": "cross-lang-true"
+   },
+   "p034": {
+    "hit5": false,
+    "margin": null,
+    "type": "cross-lang-true"
+   },
+   "p042": {
+    "hit5": true,
+    "margin": 0.0731,
+    "type": "temporal"
+   }
+  }
+ }
+}

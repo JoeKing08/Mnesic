@@ -1,0 +1,357 @@
+[
+ {
+  "probe_id": "p004",
+  "query": "用户的早餐是什么",
+  "must_hit": [
+   "m0004"
+  ],
+  "must_exclude": [
+   "m0058",
+   "m0123",
+   "m0141",
+   "m0255",
+   "m0285",
+   "m0297",
+   "m0298",
+   "m0311",
+   "m0336",
+   "m0345"
+  ],
+  "type": "distinct-fact"
+ },
+ {
+  "probe_id": "p006",
+  "query": "用户的提交习惯是什么",
+  "must_hit": [
+   "m0006"
+  ],
+  "must_exclude": [
+   "m0020",
+   "m0056",
+   "m0100",
+   "m0104",
+   "m0130",
+   "m0160",
+   "m0193",
+   "m0234",
+   "m0258",
+   "m0301",
+   "m0302"
+  ],
+  "type": "distinct-fact"
+ },
+ {
+  "probe_id": "p003",
+  "query": "用户的咖啡是什么",
+  "must_hit": [
+   "m0003"
+  ],
+  "must_exclude": [
+   "m0161",
+   "m0194",
+   "m0208",
+   "m0295",
+   "m0296",
+   "m0332",
+   "m0339"
+  ],
+  "type": "distinct-fact"
+ },
+ {
+  "probe_id": "p009",
+  "query": "隔多长时间换一次凭证",
+  "must_hit": [
+   "m0009"
+  ],
+  "must_exclude": [
+   "m0094",
+   "m0113",
+   "m0227",
+   "m0253",
+   "m0319"
+  ],
+  "type": "description-form"
+ },
+ {
+  "probe_id": "p014",
+  "query": "班上一位女同学的姓名",
+  "must_hit": [
+   "m0014"
+  ],
+  "must_exclude": [
+   "m0061",
+   "m0090",
+   "m0223",
+   "m0247",
+   "m0316",
+   "m0323",
+   "m0329"
+  ],
+  "type": "description-form"
+ },
+ {
+  "probe_id": "p013",
+  "query": "主课上机作业的进度",
+  "must_hit": [
+   "m0013"
+  ],
+  "must_exclude": [
+   "m0023",
+   "m0048",
+   "m0089",
+   "m0095",
+   "m0139",
+   "m0210",
+   "m0324",
+   "m0325"
+  ],
+  "type": "description-form"
+ },
+ {
+  "probe_id": "p018",
+  "query": "用户在系统里的过敏，agent帮我查一下memory",
+  "must_hit": [
+   "m0018"
+  ],
+  "must_exclude": [
+   "m0035",
+   "m0062",
+   "m0101",
+   "m0116",
+   "m0135",
+   "m0136",
+   "m0154",
+   "m0178",
+   "m0222",
+   "m0248",
+   "m0314",
+   "m0315",
+   "m0353"
+  ],
+  "type": "shared-word"
+ },
+ {
+  "probe_id": "p017",
+  "query": "用户在系统里的睡眠，agent帮我查一下memory",
+  "must_hit": [
+   "m0017"
+  ],
+  "must_exclude": [
+   "m0034",
+   "m0074",
+   "m0107",
+   "m0225",
+   "m0232",
+   "m0241",
+   "m0263",
+   "m0264",
+   "m0273",
+   "m0320",
+   "m0333"
+  ],
+  "type": "shared-word"
+ },
+ {
+  "probe_id": "p025",
+  "query": "告诉我提交习惯的情况",
+  "must_hit": [
+   "m0006"
+  ],
+  "must_exclude": [
+   "m0020",
+   "m0056",
+   "m0100",
+   "m0104",
+   "m0130",
+   "m0160",
+   "m0193",
+   "m0234",
+   "m0258",
+   "m0301",
+   "m0302"
+  ],
+  "type": "paraphrase-samefact"
+ },
+ {
+  "probe_id": "p020",
+  "query": "告诉我花生酱饼干的情况",
+  "must_hit": [
+   "m0001"
+  ],
+  "must_exclude": [
+   "m0070",
+   "m0096",
+   "m0098",
+   "m0108",
+   "m0190",
+   "m0204",
+   "m0231",
+   "m0269",
+   "m0291",
+   "m0292",
+   "m0307",
+   "m0321",
+   "m0338",
+   "m0341"
+  ],
+  "type": "paraphrase-samefact"
+ },
+ {
+  "probe_id": "p029",
+  "query": "告诉我备份目标的情况",
+  "must_hit": [
+   "m0010"
+  ],
+  "must_exclude": [
+   "m0036",
+   "m0043",
+   "m0076",
+   "m0209",
+   "m0220",
+   "m0347"
+  ],
+  "type": "paraphrase-samefact"
+ },
+ {
+  "probe_id": "p024",
+  "query": "告诉我代码审查的情况",
+  "must_hit": [
+   "m0005"
+  ],
+  "must_exclude": [
+   "m0024",
+   "m0183",
+   "m0216",
+   "m0217",
+   "m0219",
+   "m0299",
+   "m0300",
+   "m0322"
+  ],
+  "type": "paraphrase-samefact"
+ },
+ {
+  "probe_id": "p022",
+  "query": "告诉我咖啡的情况",
+  "must_hit": [
+   "m0003"
+  ],
+  "must_exclude": [
+   "m0161",
+   "m0194",
+   "m0208",
+   "m0295",
+   "m0296",
+   "m0332",
+   "m0339"
+  ],
+  "type": "paraphrase-samefact"
+ },
+ {
+  "probe_id": "p021",
+  "query": "告诉我辣度的情况",
+  "must_hit": [
+   "m0002"
+  ],
+  "must_exclude": [
+   "m0040",
+   "m0046",
+   "m0145",
+   "m0229",
+   "m0251",
+   "m0293",
+   "m0294"
+  ],
+  "type": "paraphrase-samefact"
+ },
+ {
+  "probe_id": "p034",
+  "query": "深色模式偏好",
+  "must_hit": [
+   "m0349"
+  ],
+  "must_exclude": [],
+  "type": "cross-lang-true"
+ },
+ {
+  "probe_id": "p036",
+  "query": "里程碑死线",
+  "must_hit": [
+   "m0351"
+  ],
+  "must_exclude": [],
+  "type": "cross-lang-true"
+ },
+ {
+  "probe_id": "p042",
+  "query": "用户的手机号是多少",
+  "must_hit": [
+   "m0380"
+  ],
+  "must_exclude": [
+   "m0379"
+  ],
+  "type": "temporal"
+ },
+ {
+  "probe_id": "p040",
+  "query": "用户的办公室在哪",
+  "must_hit": [
+   "m0376"
+  ],
+  "must_exclude": [
+   "m0375"
+  ],
+  "type": "temporal"
+ },
+ {
+  "probe_id": "p045",
+  "query": "医保卡在哪里",
+  "must_hit": [
+   "m0384"
+  ],
+  "must_exclude": [
+   "m0251",
+   "m0252",
+   "m0253",
+   "m0254",
+   "m0255",
+   "m0256",
+   "m0257",
+   "m0258",
+   "m0259",
+   "m0260",
+   "m0261",
+   "m0262",
+   "m0263",
+   "m0264",
+   "m0265",
+   "m0266",
+   "m0267",
+   "m0268",
+   "m0269",
+   "m0270",
+   "m0271",
+   "m0272",
+   "m0273",
+   "m0274",
+   "m0275",
+   "m0276",
+   "m0277",
+   "m0278",
+   "m0279",
+   "m0280",
+   "m0281",
+   "m0282",
+   "m0283",
+   "m0284",
+   "m0285",
+   "m0286",
+   "m0287",
+   "m0288",
+   "m0289",
+   "m0290"
+  ],
+  "type": "inflation-resistance"
+ }
+]
