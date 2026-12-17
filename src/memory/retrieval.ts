@@ -510,6 +510,19 @@ export const FLOOR_NOISE_BUDGET = 3;
 export const INJECTION_ENTRY_CHAR_CAP = 500;
 export const INJECTION_BLOCK_CHAR_CAP = 4000;
 
+/**
+ * The ONE scaffolding sanitizer (round-6 xiaoc-ratified doctrine): every interpolation into
+ * the trusted zone of an injection block or tool result — metadata, tokens, provenance —
+ * passes through here regardless of what upstream validation claims. Monotonic semantics:
+ * never drops information (rendering has no mandate to discard memories), newline/control
+ * chars flatten to spaces, triple-quotes neutralize so the fence cannot be escaped.
+ * "Tokenizer output generally lacks whitespace — that is luck, not discipline" (round-6).
+ * Charter: any fence repair must audit ALL surfaces — point-by-point patching is forbidden.
+ */
+export function sanitizeForScaffolding(text: string): string {
+  return text.replace(/[\s\u0000-\u001f\u007f]+/gu, ' ').replace(/"/g, "'").trim();
+}
+
 export function formatInjectionBlock(ranked: readonly ScoredMemory[]): string {
   if (ranked.length === 0) return '';
   const lines: string[] = [];
@@ -517,7 +530,7 @@ export function formatInjectionBlock(ranked: readonly ScoredMemory[]): string {
   let omittedEntries = 0;
   for (const { entry, matched_tokens } of ranked) {
     const when = entry.recorded_at.slice(0, 10);
-    const matchNote = matched_tokens.length > 0 ? ` (matched: ${matched_tokens.join(', ')})` : '';
+    const matchNote = matched_tokens.length > 0 ? ` (matched: ${matched_tokens.map(sanitizeForScaffolding).join(', ')})` : '';
     // memory content is semi-trusted DATA — in federated use it may originate from
     // another device or agent, and instruction-shaped text inside it is a prompt-
     // injection vector through the recall path. Scaffolding cannot make the model
@@ -537,7 +550,7 @@ export function formatInjectionBlock(ranked: readonly ScoredMemory[]): string {
     // downgrade visibility (F2 discipline): attack evidence in history must surface —
     // a chain whose tip lost trust relative to its own past is marked, not silent
     const downgradeNote = downgradedFrom ? `, DOWNGRADED from ${downgradedFrom}` : '';
-    const line = `- memory entry [category=${entry.category}, importance=${entry.importance}/1000, recorded=${when}${tierNote}${downgradeNote}]${matchNote}\n  data: """${safeContent}"""`;
+    const line = `- memory entry [category=${sanitizeForScaffolding(entry.category)}, importance=${entry.importance}/1000, recorded=${when}${tierNote}${downgradeNote}]${matchNote}\n  data: """${safeContent}"""`;
     if (lines.length > 0 && line.length > budget) {
       omittedEntries += 1;
       continue;

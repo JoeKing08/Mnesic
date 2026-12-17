@@ -22,6 +22,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as crypto from 'node:crypto';
 import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
 import { exportSyncPackage, importSyncPackage } from '../profile/local-offline/sync-package.js';
 import { memoryRegistry } from './schema.js';
@@ -90,6 +91,10 @@ function main(): void {
         wrapCount++;
       }
     }
+    if (wrapCount > 0) {
+      // round-7: the wrap files are live key copies — transport discipline is operator-visible
+      console.error('WARNING: wrap files in ' + out + '-wraps are KEY COPIES — after the recipient imports them they are destroyed there automatically, but THIS export copy remains your responsibility: delete the directory once transport completes. Leaving it in backups makes forget reversible.');
+    }
     console.log(JSON.stringify({ ...report, wrapped_keys: wrapCount }, null, 2));
     return;
   }
@@ -108,7 +113,40 @@ function main(): void {
       }
     }
     const keyReport = wraps.length > 0 ? bank.importWrappedKeys(wraps) : null;
-    console.log(JSON.stringify({ ...report, key_import: keyReport, forget_erasure_shredded: shreddedKeys }, null, 2));
+    // round-7 xiaoc HIGH-1: the wrap transport artifact IS a key copy — immutable ciphertext
+    // lives forever by doctrine and the recipient device key is never shredded, so any wrap
+    // left on disk makes forget mathematically reversible on this device. A wrap whose key is
+    // now resident (imported) or already present (identical) has zero residual utility and
+    // total residual risk: overwrite+unlink with the same discipline as shredKey. Files whose
+    // unwrap failed or conflicted SURVIVE for operator diagnosis — destroying evidence of a
+    // failed import would be worse than the residue window.
+    let wrapsDestroyed = 0;
+    if (keyReport && fs.existsSync(wrapDir)) {
+      const consumed = new Set([...keyReport.imported, ...keyReport.identical]);
+      for (const f of fs.readdirSync(wrapDir)) {
+        if (!f.endsWith('.wrap.json')) continue;
+        const memoryId = f.split('.')[0];
+        if (!consumed.has(memoryId)) continue;
+        const fp = path.join(wrapDir, f);
+        try {
+          const len = fs.statSync(fp).size;
+          if (len > 0) {
+            const fd = fs.openSync(fp, 'r+');
+            try {
+              fs.writeSync(fd, crypto.randomBytes(len), 0, len, 0);
+              fs.fsyncSync(fd);
+            } finally {
+              fs.closeSync(fd);
+            }
+          }
+          fs.unlinkSync(fp);
+          wrapsDestroyed++;
+        } catch {
+          // best-effort: a locked remnant is residue, never a wedge — same doctrine as keytree shred
+        }
+      }
+    }
+    console.log(JSON.stringify({ ...report, key_import: keyReport, forget_erasure_shredded: shreddedKeys, wraps_destroyed: wrapsDestroyed }, null, 2));
     return;
   }
 

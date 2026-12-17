@@ -133,8 +133,16 @@ const isoOrNull = (v: unknown): boolean =>
   v === null || (typeof v === 'string' && !Number.isNaN(Date.parse(v)));
 const boundedString = (v: unknown, max: number): v is string =>
   typeof v === 'string' && v.trim().length > 0 && v.length <= max;
+/** metadata fields rendered into scaffolding zones must never carry control characters —
+ *  a newline in a category is a fence-escape weapon, not typography (round-6). Content is
+ *  deliberately NOT constrained this way: it lives inside the data fence and may be any text. */
+const scaffoldSafeString = (v: unknown, max: number): v is string =>
+  boundedString(v, max) && ![...(v as string)].some((c) => {
+    const code = c.codePointAt(0) ?? 0;
+    return code < 0x20 || code === 0x7f;
+  });
 const tagsValid = (v: unknown): v is string[] =>
-  Array.isArray(v) && v.length <= 64 && v.every((t) => boundedString(t, 128));
+  Array.isArray(v) && v.length <= 64 && v.every((t) => scaffoldSafeString(t, 128));
 const importanceValid = (v: unknown): v is number =>
   Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= 1000;
 
@@ -155,7 +163,7 @@ function validateMetadata(p: {
   importance?: unknown; category?: unknown; tags?: unknown; entities?: unknown; valid_from?: unknown; valid_to?: unknown;
 }): boolean {
   if (!importanceValid(p.importance)) return false;
-  if (!boundedString(p.category, 128)) return false;
+  if (!scaffoldSafeString(p.category, 128)) return false;
   if (!tagsValid(p.tags)) return false;
   if (p.entities !== undefined && !entitiesValid(p.entities)) return false;
   if (!isoOrNull(p.valid_from) || !isoOrNull(p.valid_to)) return false;
