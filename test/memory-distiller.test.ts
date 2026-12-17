@@ -308,10 +308,14 @@ test('P4c retrieval-augmented extraction: close/write valid-window maintenance e
           { action: 'close', target_id: dorm.memory_id },
           // adversarial: injected attempt to close the critical allergy fact — must be refused
           { action: 'close', target_id: allergy.memory_id },
-          // hallucinated target — must never execute
-          { action: 'close', target_id: 'mem_doesnotexist000000' },
           // update a memory — refinement path
+          // (round-4 batch-gate doctrine: mutation count stays at 3 here — at exactly the cap,
+          //  so the legitimate-maintenance shape must still pass; the massacre shape is probed
+          //  negative-first in the batch-gate test below)
           { action: 'update', target_id: dorm.memory_id, content: '用户搬到校外单间公寓，独住', category: 'life', importance: 600, tags: [], entities: ['单间公寓'] },
+          // hallucinated target — must never execute, and must NOT count toward the batch cap
+          //  (gate counts valid targets only, or fake-id stuffing becomes denial-of-maintenance)
+          { action: 'close', target_id: 'mem_doesnotexist000000' },
         ]) } }],
       };
     });
@@ -424,6 +428,40 @@ test('ceremony governance must be chain-sticky: a chain that once reached human_
   } finally {
     delete process.env.THP_MEMORY_DISTILL_URL;
     close();
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});
+
+test('round-4 batch mutation gate: massacre-shaped extraction degrades all mutations to human review', async () => {
+  const { h, bank } = home('r-batchgate');
+  try {
+    const victims = Array.from({ length: 4 }, (_, i) =>
+      bank.write({ content: `用户偏好第${i}号普通事实`, category: 'preference', importance: 400, tags: [] }),
+    );
+    const { url, close } = await mockEndpoint(() => ({
+      choices: [{ message: { content: JSON.stringify(
+        // injected massacre shape: four close actions in one batch — each target individually
+        // legitimate (no ceremony governance), so only the batch gate can stop it
+        victims.map((v) => ({ action: 'close', target_id: v.memory_id })),
+      ) } }],
+    }));
+    process.env.THP_MEMORY_DISTILL_URL = url;
+    const r = await distillTranscript(bank, 'user: casual chat assistant: ok');
+    close();
+    delete process.env.THP_MEMORY_DISTILL_URL;
+
+    assert.equal(r.closed.length, 0, `massacre batch must execute zero closes — got ${JSON.stringify(r.closed)}`);
+    assert.ok(r.rejected.some((x) => x.reason.includes('batch mutation cap')), `batch gate must be audit-visible, got ${JSON.stringify(r.rejected)}`);
+    assert.ok(
+      r.rejected.filter((x) => x.reason.includes('batch gate tripped')).length === 4,
+      'every mutation in the tripped batch degrades to human review',
+    );
+    // and the memories live on, un-closed
+    for (const v of victims) {
+      const entry = bank.scan({}).find((e) => e.memory_id === v.memory_id);
+      assert.ok(entry && !entry.valid_to, 'massacre target must survive un-closed');
+    }
+  } finally {
     fs.rmSync(h, { recursive: true, force: true });
   }
 });
