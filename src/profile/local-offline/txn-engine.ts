@@ -1149,6 +1149,13 @@ export function processStartTicks(pid: number): string | null {
  * a live pid whose starttime diverges from the lease token is a RECYCLED pid — the true
  * owner is dead and the lease must not wedge the stream. Legacy tokens (no embedding) and
  * unreadable /proc fall back to bare pid liveness — never weaker than the pre-fix behavior.
+ *
+ * PLATFORM HONESTY (round-15 xiaoc MEDIUM-2): startticks evidence depends on /proc/<pid>/stat,
+ * which exists ONLY on Linux. On Windows/macOS processStartTicks returns null, owner tokens
+ * degrade to bare-pid semantics, and the pid-recycle defense this machinery exists for IS INERT
+ * — including on the primary development platform of this system. The availability failure mode
+ * (a wedged stream after pid recycling) remains possible there. Cross-platform start-time
+ * evidence is proto3.1 backlog; until then this note replaces the false impression of coverage.
  */
 export function isLeaseOwnerAlive(pid: number, ownerToken: string): boolean {
   if (!isPidAlive(pid)) return false;
@@ -2043,6 +2050,14 @@ export class LocalOfflineEngine {
 
   /**
    * Renews an active or unknown lease iff SQLite CAS confirms owner_token & fencing_epoch still hold.
+   *
+   * UNWIRED (round-15 xiaoc HIGH-1, 2026-12): zero call sites in src — the renewal channel
+   * this method offers does not exist in practice, which makes the default 30s TTL a death
+   * sentence rather than a lease for any transaction whose staging work outlasts it. Correctness
+   * is preserved (fencing CAS catches takeover conflicts), but concurrent honest processes can
+   * starvation-loop each other's long transactions. Wiring automatic renewal at stage transitions
+   * is proto3.1 design work (core-semantics-adjacent, requires adversarial review) — until then
+   * this banner is the honest status, per the round-1 doctrine: banner or wire, never naked.
    */
   renewLease(
     store: StateStore,
