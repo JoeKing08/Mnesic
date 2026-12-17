@@ -1,0 +1,256 @@
+{
+  "channel": "semantic-blend",
+  "generated": {
+    "corpus": 384,
+    "probes": 45,
+    "split": {
+      "train": 19,
+      "dev": 12,
+      "test": 14
+    }
+  },
+  "unsealed": {
+    "dev": {
+      "probes": 12,
+      "recall_at_5": 0.8333,
+      "recall_at_10": 0.8333,
+      "mrr": 0.6028,
+      "anti_interference": 0.6384,
+      "anti_measured_probes": 10,
+      "diversity": 0.65,
+      "per_type": {
+        "distinct-fact": {
+          "n": 2,
+          "recall_at_5": 1,
+          "mrr": 1
+        },
+        "description-form": {
+          "n": 2,
+          "recall_at_5": 0,
+          "mrr": 0
+        },
+        "shared-word": {
+          "n": 1,
+          "recall_at_5": 1,
+          "mrr": 0.2
+        },
+        "paraphrase-samefact": {
+          "n": 4,
+          "recall_at_5": 1,
+          "mrr": 0.833
+        },
+        "cross-lang-true": {
+          "n": 2,
+          "recall_at_5": 1,
+          "mrr": 0.35
+        },
+        "temporal": {
+          "n": 1,
+          "recall_at_5": 1,
+          "mrr": 1
+        }
+      },
+      "case_a_count": 0,
+      "case_b_count": 3,
+      "pollution_rate": 0.25,
+      "margin_mean": -0.0511,
+      "margin_min": -0.2421,
+      "margin_min_probe": "p023",
+      "per_probe": {
+        "p003": {
+          "hit5": true,
+          "margin": 0.0403,
+          "type": "distinct-fact"
+        },
+        "p001": {
+          "hit5": true,
+          "margin": 0.0343,
+          "type": "distinct-fact"
+        },
+        "p008": {
+          "hit5": false,
+          "margin": null,
+          "type": "description-form"
+        },
+        "p011": {
+          "hit5": false,
+          "margin": null,
+          "type": "description-form"
+        },
+        "p018": {
+          "hit5": true,
+          "margin": -0.1611,
+          "type": "shared-word",
+          "case_b": true
+        },
+        "p023": {
+          "hit5": true,
+          "margin": 0.0123,
+          "type": "paraphrase-samefact"
+        },
+        "p020": {
+          "hit5": true,
+          "margin": 0.025,
+          "type": "paraphrase-samefact"
+        },
+        "p027": {
+          "hit5": true,
+          "margin": -0.2421,
+          "type": "paraphrase-samefact",
+          "case_b": true
+        },
+        "p028": {
+          "hit5": true,
+          "margin": 0,
+          "type": "paraphrase-samefact"
+        },
+        "p035": {
+          "hit5": true,
+          "margin": -0.2393,
+          "type": "cross-lang-true",
+          "case_b": true
+        },
+        "p034": {
+          "hit5": true,
+          "margin": 0,
+          "type": "cross-lang-true"
+        },
+        "p042": {
+          "hit5": true,
+          "margin": 0.0194,
+          "type": "temporal"
+        }
+      }
+    },
+    "test": {
+      "probes": 14,
+      "recall_at_5": 1,
+      "recall_at_10": 1,
+      "mrr": 0.7429,
+      "anti_interference": 0.6866,
+      "anti_measured_probes": 12,
+      "diversity": 0.6714,
+      "per_type": {
+        "distinct-fact": {
+          "n": 2,
+          "recall_at_5": 1,
+          "mrr": 1
+        },
+        "description-form": {
+          "n": 2,
+          "recall_at_5": 1,
+          "mrr": 0.75
+        },
+        "shared-word": {
+          "n": 2,
+          "recall_at_5": 1,
+          "mrr": 0.35
+        },
+        "paraphrase-samefact": {
+          "n": 4,
+          "recall_at_5": 1,
+          "mrr": 0.875
+        },
+        "cross-lang-true": {
+          "n": 2,
+          "recall_at_5": 1,
+          "mrr": 0.75
+        },
+        "temporal": {
+          "n": 1,
+          "recall_at_5": 1,
+          "mrr": 0.2
+        },
+        "inflation-resistance": {
+          "n": 1,
+          "recall_at_5": 1,
+          "mrr": 1
+        }
+      },
+      "case_a_count": 0,
+      "case_b_count": 6,
+      "pollution_rate": 0.4286,
+      "margin_mean": 0.0275,
+      "margin_min": -0.2165,
+      "margin_min_probe": "p019",
+      "per_probe": {
+        "p004": {
+          "hit5": true,
+          "margin": 0.0656,
+          "type": "distinct-fact"
+        },
+        "p002": {
+          "hit5": true,
+          "margin": 0.0456,
+          "type": "distinct-fact"
+        },
+        "p012": {
+          "hit5": true,
+          "margin": -0.001,
+          "type": "description-form",
+          "case_b": true
+        },
+        "p010": {
+          "hit5": true,
+          "margin": 0.023,
+          "type": "description-form"
+        },
+        "p015": {
+          "hit5": true,
+          "margin": -0.0365,
+          "type": "shared-word",
+          "case_b": true
+        },
+        "p019": {
+          "hit5": true,
+          "margin": -0.2165,
+          "type": "shared-word",
+          "case_b": true
+        },
+        "p021": {
+          "hit5": true,
+          "margin": 0.221,
+          "type": "paraphrase-samefact"
+        },
+        "p024": {
+          "hit5": true,
+          "margin": 0.0079,
+          "type": "paraphrase-samefact"
+        },
+        "p031": {
+          "hit5": true,
+          "margin": -0.0077,
+          "type": "paraphrase-samefact",
+          "case_b": true
+        },
+        "p025": {
+          "hit5": true,
+          "margin": 0.1803,
+          "type": "paraphrase-samefact"
+        },
+        "p038": {
+          "hit5": true,
+          "margin": -0.004,
+          "type": "cross-lang-true",
+          "case_b": true
+        },
+        "p037": {
+          "hit5": true,
+          "margin": 0.004,
+          "type": "cross-lang-true"
+        },
+        "p043": {
+          "hit5": true,
+          "margin": -0.151,
+          "type": "temporal",
+          "case_b": true
+        },
+        "p044": {
+          "hit5": true,
+          "margin": 0.254,
+          "type": "inflation-resistance"
+        }
+      }
+    }
+  }
+}
