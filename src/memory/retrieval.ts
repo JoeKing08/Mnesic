@@ -622,6 +622,8 @@ export interface CoordinationEntryLike {
   valid_to?: string | null;
   conflicted?: boolean;
   trust_tier?: string;
+  /** Scan-derived signer evidence (round-10) — the per-signer survival quota keys on this. */
+  signer_device_id?: string | null;
 }
 
 // Tiers whose coordination claims may surface deterministically. revoked_untrusted is
@@ -707,7 +709,36 @@ export function selectCoordinationEntries(
     if (ta !== tb) return tb - ta; // newest first for survival priority
     return a.memory_id < b.memory_id ? -1 : 1;
   });
-  const survivors = [...conflicted, ...rest].slice(0, COORDINATION_ENTRY_CAP);
+  // round-10 flood defense (xiaob attack, xiaoc-ratified): newest-first survival fixed
+  // staleness squatting but created flood squatting — 20 honestly-timestamped spam writes
+  // evict ALL legitimate coordination state (dist-verified 20/20 capture). The fix is a
+  // survival quota, not a trust decision: no single signer may occupy more than half the
+  // non-conflicted slots, so flooding costs the attacker their own earlier entries but
+  // can never blind the channel for other signers. Unattributed entries share one quota
+  // bucket — missing signer evidence must not become the escape hatch. Conflicted entries
+  // stay exempt: a quota on conflict visibility would let floods hide real conflicts.
+  // refinement during regression repair: the quota must only bite when signers actually
+  // CONTEND. A single-signer world (the overwhelming common case — one user, one device,
+  // honestly writing many coordination entries over time) has no 'other' to protect, and
+  // capping it at half the slots would blind the honest user's own entries 11-20 for zero
+  // defensive gain. The flood scenario the quota exists for is multi-signer by definition
+  // (attacker device vs victim device); same-signer flooding is the write-rate audit's
+  // domain, not the survival quota's.
+  const distinctSignerKeys = new Set(
+    rest.map((e) => (typeof e.signer_device_id === 'string' && e.signer_device_id.length > 0 ? e.signer_device_id : '(unattributed)')),
+  );
+  const quotaActive = distinctSignerKeys.size > 1;
+  const PER_SIGNER_SLOT_CAP = Math.floor(COORDINATION_ENTRY_CAP / 2);
+  const signerCount = new Map<string, number>();
+  const quotaFiltered: CoordinationEntryLike[] = [];
+  for (const e of rest) {
+    const key = typeof e.signer_device_id === 'string' && e.signer_device_id.length > 0 ? e.signer_device_id : '(unattributed)';
+    const n = signerCount.get(key) ?? 0;
+    if (quotaActive && n >= PER_SIGNER_SLOT_CAP) continue;
+    signerCount.set(key, n + 1);
+    quotaFiltered.push(e);
+  }
+  const survivors = [...conflicted, ...quotaFiltered].slice(0, COORDINATION_ENTRY_CAP);
   const rank = (c: string) => (COORDINATION_CATEGORIES as readonly string[]).indexOf(c);
   survivors.sort((a, b) => {
     const r = rank(a.category) - rank(b.category);

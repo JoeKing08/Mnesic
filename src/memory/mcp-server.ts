@@ -221,6 +221,23 @@ const TOOLS = [
   },
 ];
 
+// round-13: session-local forget burst accounting (see memory_forget case)
+const forgetCounter = (() => {
+  let stamps: number[] = [];
+  return {
+    pruneOneHour() {
+      const cutoff = Date.now() - 3600_000;
+      stamps = stamps.filter((t) => t >= cutoff);
+    },
+    count() {
+      return stamps.length;
+    },
+    record() {
+      stamps.push(Date.now());
+    },
+  };
+})();
+
 function textResult(text: string, isError = false): { content: Array<{ type: 'text'; text: string }>; isError?: boolean } {
   return isError ? { content: [{ type: 'text', text }], isError: true } : { content: [{ type: 'text', text }] };
 }
@@ -432,7 +449,34 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
             ...(delegation ? { delegation } : {}),
           });
           warmEmbedCache(homeDir, [`${String(args.content ?? '')} ${(Array.isArray(args.tags) ? (args.tags as string[]) : []).join(' ')} ${String(args.category ?? 'general')}`]);
-          return textResult(`stored ${result.memory_id} (revision 1, txn ${result.txn_id})`);
+          // round-10 write-rate audit (xiaoc refinement): the selection-side per-signer quota
+          // cannot discriminate in a single-signer world — attacker and victim share the
+          // delegated identity. The remaining discriminating signal is RATE: coordination
+          // writes are rare by nature (a direction reversal, a claim, a blocker — a handful
+          // per session), so a burst IS the attack shape. Detection surfaces in the tool
+          // response — model-visible and operator-visible in the transcript — because the
+          // guaranteed channel's integrity is exactly what the operator cannot see being
+          // lost. Thresholds are category-graded: decision is the irreversible coordination
+          // fact and trips earliest. Writes are never blocked — lossless doctrine forbids
+          // the channel eating evidence; audit is visibility, not censorship.
+          let rateWarning = '';
+          const cat = String(args.category ?? 'general');
+          if (cat === 'task-state' || cat === 'claim' || cat === 'decision') {
+            const windowMs = 60 * 60 * 1000;
+            const nowMs = Date.now();
+            const recent = bank.scan().filter((e) => {
+              if (e.category !== cat || e.superseded || e.forgotten) return false;
+              const t = Date.parse(e.recorded_at);
+              return !Number.isNaN(t) && nowMs - t < windowMs;
+            }).length;
+            const threshold = cat === 'decision' ? 2 : 5;
+            if (recent >= threshold) {
+              rateWarning = ` — WARNING: ${recent} '${cat}' coordination writes within the last hour (threshold ${threshold}). ` +
+                'Coordination writes are rare by nature; this burst shape is what a guaranteed-channel flood looks like. ' +
+                'If this is legitimate high-frequency coordination ignore this notice; otherwise surface it to the operator.';
+            }
+          }
+          return textResult(`stored ${result.memory_id} (revision 1, txn ${result.txn_id})${rateWarning}`);
         }
         case 'memory_update': {
           // revision governance (round-17 — symmetric with round-9 forget gate): updating a
@@ -487,6 +531,30 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           return textResult(`updated ${result.memory_id} -> revision ${result.revision}`);
         }
         case 'memory_forget': {
+          // round-13 (xiaoc HIGH-1): batch destruction gate. The single-target ceremony
+          // covers high-value memories only — everything below the floor forgets with zero
+          // confirmation BY DESIGN (usability), which left the mass-casualty shape open:
+          // an injection chain walking the model through memory_forget in a loop shreds
+          // the entire sub-critical store irreversibly. close is retrieval death (valid_to
+          // is revisable); forget is physical destruction — yet destruction was the only
+          // mutation family with no batch concept. The batch itself is the signal,
+          // independent of any single target's value: forgetting is rare, so a burst is
+          // evidence. Session-scoped trailing-hour counting matches the attack surface —
+          // the injected model drives THIS session's tool calls. Forgetting remains
+          // possible (compliance erasure must never deadlock): it escalates to per-item
+          // YES confirmation once the burst threshold trips.
+          forgetCounter.pruneOneHour();
+          const FORGET_BURST_THRESHOLD = 3;
+          if (forgetCounter.count() >= FORGET_BURST_THRESHOLD && args.confirmation !== 'YES') {
+            return textResult(
+              `refused — ${forgetCounter.count()} forget operations within the last hour (threshold ${FORGET_BURST_THRESHOLD}). ` +
+                'Forgetting is irreversible crypto-shredding and batch destruction is the attack shape, independent of the value of any single memory. ' +
+                'If the user explicitly confirmed THIS erasure campaign, re-call with confirmation exactly uppercase YES per memory. Anything else means NO. ' +
+                'Compliance erasure is unaffected: the operator confirms, or uses the CLI directly.',
+              true,
+            );
+          }
+
           // destruction governance (round-9): forgetting is irreversible crypto-shredding,
           // yet the model-driven path previously shredded ANY memory with zero ceremony —
           // a confused or hostile model could erase critical/operator-confirmed memories
@@ -528,6 +596,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           // evidence as every other model-mediated write — owner-signed forgets were
           // provenance fraud indistinguishable from operator-initiated erasure.
           const result = bank.forget(mid, String(args.reason ?? 'requested'), delegation);
+          if (!result.already_forgotten) forgetCounter.record();
           if (result.already_forgotten) return textResult('already forgotten — no-op (idempotent)');
           return textResult(`forgotten — key shredded, content unrecoverable (txn ${result.txn_id})`);
         }

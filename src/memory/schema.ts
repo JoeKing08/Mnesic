@@ -59,6 +59,13 @@ export interface MemWritePayload {
     rule?: 'R1' | 'R2';
     loser_commit_txn_ids?: string[];
     cut_at_seq?: number | null;
+    /** round-12: ceremony evidence transferred across a verbatim-content resolution.
+     *  Carried HERE, not in confirmation_proof, because the engine's nonce guard rightly
+     *  consumes single-use proofs — and the proof's original use already consumed it.
+     *  Scan-side derivation treats this as the confirmationProof input and re-verifies
+     *  every cryptographic condition (signer equality, content binding, signature) —
+     *  so nothing here can fabricate tier, it can only honestly preserve it. */
+    transferred_confirmation_proof?: import('../core/types.js').ConfirmationProof;
   };
   /**
    * Optional operator confirmation proof (human-authority ceremony). The proof's

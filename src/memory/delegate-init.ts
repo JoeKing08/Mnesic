@@ -163,11 +163,12 @@ if (invokedDirectly) {
   const homeIdx = process.argv.indexOf('--home');
   const home = homeIdx >= 0 ? process.argv[homeIdx + 1] : path.join(process.env.HOME ?? process.env.USERPROFILE ?? '.', '.thp-memory');
   const daysIdx = process.argv.indexOf('--days');
+  const neverExpires = process.argv.includes('--never-expires');
   const days = daysIdx >= 0 ? Number(process.argv[daysIdx + 1]) : 90;
   const ceilIdx = process.argv.indexOf('--ceiling');
   const ceiling = ceilIdx >= 0 ? process.argv[ceilIdx + 1] as MemoryTrustTier : undefined;
   try {
-    const r = initDelegate(home, { days, ...(ceiling ? { ceiling } : {}) });
+    const r = initDelegate(home, { ...(neverExpires ? { never_expires: true } : { days }), ...(ceiling ? { ceiling } : {}) });
     process.stdout.write(`delegate ${r.delegate_device_id} initialized, cert ${r.cert_id}, expires ${r.expires_at ?? 'never'}\n`);
   } catch (err) {
     process.stderr.write(`delegate-init failed: ${err instanceof Error ? err.message : String(err)}\n`);

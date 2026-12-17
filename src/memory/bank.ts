@@ -64,6 +64,9 @@ export interface MemoryEntry {
   quarantined_oversized?: boolean;
   /** Present when the chain's historical maximum tier exceeds this entry's tier (xiaob F2 visibility). */
   downgraded_from?: MemoryTrustTier;
+  /** Scan-derived signer device identity (round-10) — evidence from the commit intent
+   *  proof, never a payload self-claim. Null when the proof is unavailable. */
+  signer_device_id?: string | null;
   /** Commit transaction id of this exact revision — the audit back-reference for
    *  arbitration evidence lookups (proto3 xiaoc e-ruling: loser references pin commit
    *  txns, so operators overturning a verdict need the txn-to-revision mapping exposed) */
@@ -1480,6 +1483,10 @@ export class MemoryBank {
   runCompression(
     policy: CompressionPolicy,
     summarize: (entries: MemoryEntry[]) => string,
+    delegation?: {
+      identity: import('../profile/local-offline/crypto-keys.js').LocalDeviceIdentity;
+      cert: import('./trust.js').DelegationCertificate;
+    },
   ): { compressed_groups: number; projected_ids: string[]; skipped_groups: string[] } {
     const groups = this.planCompression(policy);
     const projectedIds: string[] = [];
@@ -1501,6 +1508,12 @@ export class MemoryBank {
         memory_ids: entries.map((e) => e.memory_id),
         summary_content: summary,
         tags: ['auto-compression', group.category],
+        // round-11 (xiaoc): the automated pipeline must not launder trust — a caller-supplied
+        // model summary committed without delegation signs owner_self and replaces owner_self
+        // originals in the projected view at full tier. Plumb the delegation through exactly
+        // as the manual memory_project path does; callers without a cert stay owner_self
+        // honestly (they ARE the owner), callers with one stop impersonating it.
+        ...(delegation ? { delegation } : {}),
       });
       projectedIds.push(proj.projection_id);
     }
@@ -1609,6 +1622,32 @@ export class MemoryBank {
         continue;
       }
       const revision = maxRev + 1;
+      // round-12 (xiaob attack, xiaoc-ratified a+b): verbatim content copy without evidence
+      // transfer made auto-arbitration a ceremony-evidence destruction machine — the YES
+      // binds CONTENT (sha256 of plaintext, revision-independent by design: 'reuse on
+      // identical content is semantically the same act'), so on the device that minted the
+      // proof the evidence is honestly transferable, and NOT transferring it downgraded
+      // every arbitration of a confirmed memory off the critical floor and out of immunity
+      // eligibility — the trust ratchet only ever ratcheted down.
+      const winnerCp = winner.node.payload.confirmation_proof;
+      const localIdentity = loadOrCreateDeviceIdentity(this.engine.homeDir);
+      const proofTransferable =
+        winnerCp !== undefined &&
+        winnerCp.signer_device_id === localIdentity.device_id &&
+        winnerCp.content_sha256 === sha256Hex(winner.content);
+      if (winner.facts.tier === 'human_authority' && !proofTransferable) {
+        // (b) a replica may not destroy evidence it cannot rebuild: the winner carries
+        // ceremony proof this device's signature cannot honestly re-assert (signer
+        // mismatch would fail derivation anyway). Mechanical resolution here is trust
+        // destruction, not arbitration — escalate to the owner device, which is the only
+        // place the evidence can survive the transfer.
+        report.escalated.push({
+          memory_id: memoryId,
+          reason: 'human_authority_winner_requires_owner_device_resolution',
+          tiers: branches.map((b) => b.facts.tier),
+        });
+        continue;
+      }
       const key = this.keys.getOrCreateKey(this.spaceId, memoryId);
       assertMemoryContentSize(winner.content);
       const enc = encryptMemoryContent(key, winner.content, [MEM_UPDATE, memoryId, String(revision)]);
@@ -1631,6 +1670,12 @@ export class MemoryBank {
           kind: 'auto',
           rule: verdict.rule,
           loser_commit_txn_ids: branches.filter((_, i) => i !== verdict.winnerIndex).map((b) => b.facts.commit_txn_id),
+          // (a) evidence follows content, not revision — transferred only when every
+          // cryptographic condition of honest re-assertion holds (same signer device,
+          // byte-identical plaintext). Carried inside arbitration_evidence because the
+          // nonce guard correctly refuses re-consumption at the confirmation_proof slot;
+          // scan derivation re-verifies the full condition chain before granting tier.
+          ...(proofTransferable ? { transferred_confirmation_proof: winnerCp } : {}),
         },
       } as MemWritePayload;
       this.commitMemRecords([payload]);
@@ -1763,6 +1808,13 @@ export class MemoryBank {
     return { memory_id: memoryId, revision, txn_id: res.txn_id };
   }
 
+  /** round-12: the proof input for tier derivation — a direct ceremony proof, or one
+   *  honestly transferred by verbatim-content auto-arbitration. Derivation re-verifies
+   *  every cryptographic condition either way; this helper only decides what to examine. */
+  private static effectiveConfirmationProof(p: MemWritePayload): import('../core/types.js').ConfirmationProof | undefined {
+    return p.confirmation_proof ?? p.arbitration_evidence?.transferred_confirmation_proof;
+  }
+
   scan(filter: MemoryScanFilter = {}): MemoryEntry[] {
     const { revisions, recordedAt, forgotten, projections, conflicts, endorsements, quarantined } = this.fold();
     // round-4: erasure is a continuously-enforced invariant, not an event local to the
@@ -1870,7 +1922,7 @@ export class MemoryBank {
         // tier strength, killing downgrade evidence (probe-caught)
         const ev = this.deriveTrust(
           node.commit_txn_id,
-          node.payload.confirmation_proof,
+          MemoryBank.effectiveConfirmationProof(node.payload),
           decryptNode(node),
           proofCache,
           trustedKeys,
@@ -1951,7 +2003,7 @@ export class MemoryBank {
         // plaintext-binding check (Q1) can pass for real ceremonies
         const evidence = this.deriveTrust(
           node.commit_txn_id,
-          p.confirmation_proof,
+          MemoryBank.effectiveConfirmationProof(p),
           entry.content ?? null,
           proofCache,
           trustedKeys,
@@ -1966,6 +2018,10 @@ export class MemoryBank {
         entry.trust_tier = evidence.tier;
         entry.evidence_kind = evidence.evidence_kind ?? null;
         entry.commit_txn_id = node.commit_txn_id;
+        // round-10 wiring (xiaoc prescription c): signer attribution for the coordination
+        // channel's per-signer survival quota — the proof is already in cache from the
+        // trust derivation above, zero additional IO
+        entry.signer_device_id = proofCache.get(node.commit_txn_id)?.signer_device_id ?? null;
         const loserRule = loserRuleByTxn.get(node.commit_txn_id);
         if (loserRule) entry.auto_arbitrated_loser = loserRule;
         const ownStrength = strengthOf(evidence.tier);
