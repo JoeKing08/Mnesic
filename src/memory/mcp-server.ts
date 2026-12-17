@@ -335,6 +335,21 @@ export async function rankWithOptionalSemantic(bank: MemoryBank, input: string, 
   const entryTexts = entries.map((e) => `${e.content ?? ''} ${e.tags.join(' ')} ${e.category}`);
   const cache = homeDir ? loadEmbedCache(homeDir, model) : null;
   const hashOf = (t: string) => sha256Hex(t);
+  // round-16 (c): live-set sweep — the cache is content-hash keyed, so entries for
+  // forgotten/superseded memory text linger as an inversion-readable semantic shadow
+  // of content the store itself no longer holds. Anything not in the current scan is
+  // evicted; false eviction costs one re-fetch, never correctness (it is a cache).
+  if (cache) {
+    const liveHashes = new Set(entryTexts.map(hashOf));
+    let swept = 0;
+    for (const k of Object.keys(cache.vectors)) {
+      if (!liveHashes.has(k)) {
+        delete cache.vectors[k];
+        swept++;
+      }
+    }
+    if (swept > 0) saveEmbedCache(homeDir as string, cache);
+  }
   const cachedVectors: Array<number[] | null> = entryTexts.map((t) => (cache ? (cache.vectors[hashOf(t)] ?? null) : null));
   const missIndexes = entryTexts.map((_, i) => i).filter((i) => cachedVectors[i] === null);
   // input text is embedded fresh every call (it is unique per prompt — caching it is noise);
@@ -596,7 +611,26 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           // evidence as every other model-mediated write — owner-signed forgets were
           // provenance fraud indistinguishable from operator-initiated erasure.
           const result = bank.forget(mid, String(args.reason ?? 'requested'), delegation);
-          if (!result.already_forgotten) forgetCounter.record();
+          if (!result.already_forgotten) {
+            forgetCounter.record();
+            // round-16 (b): forget-linked vector destruction — crypto-shredding's promise is
+            // content unrecoverability, and a semantic projection of that content surviving
+            // in the cache is the promise broken in plaintext. Best-effort: cache failure is
+            // cost never correctness, and the live-set sweep is the sweeping net regardless.
+            try {
+              if (target?.content && homeDir) {
+                const model = process.env.THP_MEMORY_EMBED_MODEL ?? 'text-embedding-3-small';
+                const cache = loadEmbedCache(homeDir, model);
+                const key = sha256Hex(`${target.content} ${(target.tags ?? []).join(' ')} ${target.category}`);
+                if (cache.vectors[key]) {
+                  delete cache.vectors[key];
+                  saveEmbedCache(homeDir, cache);
+                }
+              }
+            } catch {
+              // cache hygiene failure never blocks erasure — the sweep catches residue
+            }
+          }
           if (result.already_forgotten) return textResult('already forgotten — no-op (idempotent)');
           return textResult(`forgotten — key shredded, content unrecoverable (txn ${result.txn_id})`);
         }

@@ -480,6 +480,10 @@ export type ProofVerification =
   | { ok: false; reason: string };
 
 /** Verifies a proof blob against the claimed checkpoint fact. Unknown algorithms fail closed. */
+/** SHALLOW verification — cheap first-pass screening only. NOT sufficient for release
+ *  decisions (round-17): it does not rebind leaves to plaintext transitions nor validate
+ *  coverage consistency. Any consumer deciding what may be treated as recoverable fact
+ *  must run verifyProofBlobDeep as well — see releaseBarrierCheck for the correct pairing. */
 export function verifyBatchProofBlob(blobBytes: Uint8Array, expected: {
   trust_domain_id: string;
   resource_scope: string;
@@ -539,5 +543,14 @@ export function releaseBarrierCheck(params: {
     state_root_sha256: params.state_root_sha256,
   });
   if (!verification.ok) return { release: false, reason: verification.reason };
+  // round-17 (xiaoc HIGH): the release barrier previously stopped at the shallow check —
+  // a forged blob with a self-consistent merkle root over garbage leaves, fabricated
+  // plaintext transitions and inflated coverage sailed through the one gate whose entire
+  // purpose is deciding what cross-domain consumers may treat as recoverable fact. The
+  // deep verifier existed on the shelf next to the gate: leaf-content rebinding, merkle
+  // node faithfulness, inclusion-proof folding, coverage-union consistency. O(n) hashing
+  // on a low-frequency high-value path is zero excuse — defense built must be defense wired.
+  const deep = verifyProofBlobDeep(params.proof_blob_bytes);
+  if (!deep.ok) return { release: false, reason: `deep verification failed: ${deep.reason ?? 'unknown'}` };
   return { release: true };
 }
