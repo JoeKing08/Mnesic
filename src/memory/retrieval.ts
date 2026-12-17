@@ -703,6 +703,15 @@ export function selectCoordinationEntries(
   // clock-integrity gate — a fabricated-timestamp conflict is still fabricated evidence
   const conflicted = conflictedAll.filter(parseableHonest);
   const rest = restAll.filter(parseableHonest);
+  // round-20 ordering discipline (xiaoc addendum): conflicted entries need a deterministic
+  // survival order too — newest-first, same as rest — because the quota below must not
+  // reintroduce an input-order dependency when conflict volume exceeds a signer's slots.
+  conflicted.sort((a, b) => {
+    const ta = Date.parse(a.recorded_at);
+    const tb = Date.parse(b.recorded_at);
+    if (ta !== tb) return tb - ta;
+    return a.memory_id < b.memory_id ? -1 : 1;
+  });
   rest.sort((a, b) => {
     const ta = Date.parse(a.recorded_at);
     const tb = Date.parse(b.recorded_at);
@@ -725,7 +734,7 @@ export function selectCoordinationEntries(
   // (attacker device vs victim device); same-signer flooding is the write-rate audit's
   // domain, not the survival quota's.
   const distinctSignerKeys = new Set(
-    rest.map((e) => (typeof e.signer_device_id === 'string' && e.signer_device_id.length > 0 ? e.signer_device_id : '(unattributed)')),
+    [...conflicted, ...rest].map((e) => (typeof e.signer_device_id === 'string' && e.signer_device_id.length > 0 ? e.signer_device_id : '(unattributed)')),
   );
   const quotaActive = distinctSignerKeys.size > 1;
   const PER_SIGNER_SLOT_CAP = Math.floor(COORDINATION_ENTRY_CAP / 2);
@@ -738,7 +747,25 @@ export function selectCoordinationEntries(
     signerCount.set(key, n + 1);
     quotaFiltered.push(e);
   }
-  const survivors = [...conflicted, ...quotaFiltered].slice(0, COORDINATION_ENTRY_CAP);
+  // round-20 (xiaob attack, xiaoc-ratified a): the conflicted exemption was a strictly
+  // stronger flooding weapon — manufactured self-forks rode the guaranteed channel immune
+  // to BOTH eviction and the signer quota (dist-verified 20/20 capture by 25 forged
+  // conflicts). Divergence visibility stays the highest survival priority — conflicted
+  // still fill their slots BEFORE rest — but no signer may use manufactured divergence to
+  // occupy more than the same per-signer quota. Same contention gate as rest: a single-
+  // signer world's honest conflicts are never capped.
+  const quotaFilteredConflicted: CoordinationEntryLike[] = [];
+  {
+    const cCount = new Map<string, number>();
+    for (const e of conflicted) {
+      const key = typeof e.signer_device_id === 'string' && e.signer_device_id.length > 0 ? e.signer_device_id : '(unattributed)';
+      const n = cCount.get(key) ?? 0;
+      if (quotaActive && n >= PER_SIGNER_SLOT_CAP) continue;
+      cCount.set(key, n + 1);
+      quotaFilteredConflicted.push(e);
+    }
+  }
+  const survivors = [...quotaFilteredConflicted, ...quotaFiltered].slice(0, COORDINATION_ENTRY_CAP);
   const rank = (c: string) => (COORDINATION_CATEGORIES as readonly string[]).indexOf(c);
   survivors.sort((a, b) => {
     const r = rank(a.category) - rank(b.category);

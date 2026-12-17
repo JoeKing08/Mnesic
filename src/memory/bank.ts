@@ -301,6 +301,34 @@ export class MemoryBank {
     opts?: { signer_override?: import('../profile/local-offline/crypto-keys.js').LocalDeviceIdentity },
   ): { txn_id: string } {
     if (payloads.length === 0) throw new Error('commitMemRecords requires at least one payload');
+    // round-20 (b) (xiaob attack, xiaoc-ratified): same-ledger self-fork rejection. A fork
+    // is legitimate only as the product of CONCURRENT ignorance — device B writing revision
+    // N unaware of device A's revision N. When this ledger already contains revision N for
+    // the memory, any new write at the same revision is fork creation WITH knowledge, which
+    // no honest path produces: bank.write/update derive revisions from the local chain
+    // maximum, so the shape is either a crafted payload (a compromised device manufacturing
+    // conflict-guaranteed channel squatting — round-20 attack) or corruption. Multi-device
+    // merge-side forks are unaffected: the check only sees what THIS ledger already knows.
+    // Divergent content is the trigger — byte-identical retransmission is a no-op elsewhere.
+    {
+      const foldedNow = this.fold();
+      for (const pl of payloads) {
+        if (pl.type !== MEM_WRITE && pl.type !== MEM_UPDATE) continue;
+        const wp = pl as MemWritePayload;
+        const chain = foldedNow.revisions.get(wp.memory_id) ?? [];
+        for (const node of chain) {
+          if (node.payload.revision !== wp.revision) continue;
+          const existingCipher = (node.payload as { content_ciphertext_b64?: string }).content_ciphertext_b64;
+          const newCipher = (wp as { content_ciphertext_b64?: string }).content_ciphertext_b64;
+          if (existingCipher !== undefined && newCipher !== undefined && existingCipher !== newCipher) {
+            throw new Error(
+              `refusing to commit self-fork: ${wp.memory_id} revision ${wp.revision} already exists in this ledger with divergent content. ` +
+                'Forks are legitimate only as products of concurrent ignorance across devices — same-ledger revision collision with divergent content is manufactured conflict, and manufactured conflict is a guaranteed-channel squatting weapon (round-20).',
+            );
+          }
+        }
+      }
+    }
     // CAS retry loop: independent memory facts carry no causal dependency on the current
     // head, so a lost race against a concurrent writer (distiller hook process vs main
     // agent — the third write path makes this shape production-normal) is retried with a
