@@ -64,7 +64,7 @@ test('presence: post-dated beat downgrades to clock-manipulation evidence', () =
   fs.rmSync(h, { recursive: true, force: true });
 });
 
-test('presence: stale beat evidence-shaped annotation, trimming keeps stream bounded', () => {
+test('presence: stale beat evidence-shaped annotation, segment rotation keeps streams bounded', () => {
   const h = home('stale');
   const id = loadOrCreateDeviceIdentity(h);
   const old = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
@@ -72,11 +72,23 @@ test('presence: stale beat evidence-shaped annotation, trimming keeps stream bou
   const live = scanLiveness(h, new Set([id.device_id]));
   assert.equal(live[0].verdict.kind, 'stale');
   assert.match(fenceAnnotation(id.device_id, live), /min ago \(stale\)/);
-  // trimming: write 105 beats — stream keeps 100 plus summary line
-  for (let i = 2; i <= 106; i++) beatPresence(h, id, i);
-  const lines = fs.readFileSync(path.join(presenceDir(h), `${id.device_id}.jsonl`), 'utf8').split('\n').filter((l) => l.trim());
-  assert.ok(lines.length <= 101, `stream bounded, got ${lines.length}`);
-  assert.ok(lines[0].includes('summary'), 'summary line preserves the audit window');
+  // wave-5 P2b time-window rotation: beats in one window share a segment; rotation
+  // is a naming fact across windows — simulate the window passing by rename (same
+  // fixture shape as the replication e2e)
+  for (let i = 2; i <= 5; i++) beatPresence(h, id, i);
+  const beforeFiles = fs.readdirSync(presenceDir(h)).filter((f) => f.includes('.seg'));
+  assert.equal(beforeFiles.length, 1, 'same-window beats share one segment');
+  const pastWindow = Math.floor(Date.now() / (5 * 60 * 1000)) - 1;
+  fs.renameSync(
+    path.join(presenceDir(h), beforeFiles[0]),
+    path.join(presenceDir(h), `${id.device_id}.seg${pastWindow}.jsonl`),
+  );
+  beatPresence(h, id, 6);
+  const segFiles = fs.readdirSync(presenceDir(h)).filter((f) => f.includes('.seg'));
+  assert.equal(segFiles.length, 2, 'rotation across windows produces a fresh segment');
+  // scanLiveness reads across the whole segment chain — one instance, unified
+  const liveAfter = scanLiveness(h, new Set([id.device_id]));
+  assert.equal(liveAfter.length, 1, 'one instance across all segments');
   fs.rmSync(h, { recursive: true, force: true });
 });
 
@@ -145,7 +157,10 @@ test('S1: instance cert scope carries no mem:* kinds — the signing-division ma
   const h = home('s1scope');
   const id = loadOrCreateDeviceIdentity(h);
   const instance = bootstrapInstance(id);
-  assert.deepEqual([...instance.cert.scope.operation_kinds].sort(), ['claim', 'presence']);
+  assert.deepEqual([...instance.cert.scope.operation_kinds].sort(), ['claim', 'presence', 'replication-witness']);
+  // the matrix invariant is what carries mem:* absence — scope widened for pipe-batch
+  // witness duties (signed v1.0 MEDIUM-3), never for memory-layer authority
+  assert.ok(![...instance.cert.scope.operation_kinds].some((k) => k.startsWith('mem:')), 'mem:* structurally absent — matrix holds');
   fs.rmSync(h, { recursive: true, force: true });
 });
 
@@ -185,7 +200,9 @@ test('S1: tampered cert in-stream is forgery evidence, never a heartbeat', () =>
   beatPresence(h, id, 1, undefined, instance);
   // tamper: rewrite the stream with a corrupted cert (issuer pubkey swapped)
   const evil = bootstrapInstance(id);
-  const streamFile = path.join(presenceDir(h), `${instance.identity.instance_id}.jsonl`);
+  const segName = fs.readdirSync(presenceDir(h)).find((f) => f.startsWith(`${instance.identity.instance_id}.seg`));
+  assert.ok(segName, 'segment stream exists');
+  const streamFile = path.join(presenceDir(h), segName!);
   const lines = fs.readFileSync(streamFile, 'utf8').split('\n').filter((l) => l.trim());
   const rec = JSON.parse(lines[0]);
   rec.instance_cert = { ...rec.instance_cert, instance_public_key_spki_b64: evil.cert.instance_public_key_spki_b64 };

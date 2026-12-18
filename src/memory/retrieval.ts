@@ -241,6 +241,10 @@ export interface InjectOptions {
   /** weakest-chain demotion factor override — PROVISIONAL default 0.5 pending sensitivity sweep */
   weakestChainDemotion?: number;
   readonly topK?: number; // default 5
+  /** historical-query admission: superseded entries may surface (annotated in injection) —
+   *  time is first-class, and "what did I believe last week" must not answer with the
+   *  present truth (signed quality-bench v1.0 C-1b) */
+  readonly includeSuperseded?: boolean;
   readonly minScore?: number; // default 0.05 — below this, silence beats noise
   readonly nowMs?: number; // testability seam
   /**
@@ -539,7 +543,22 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     }
     return true;
   });
-  const corpusStats = computeCorpusStats(inWindow);
+  // decay correctness (signed retrieval-quality-bench v1.0, C-rulings): memory life
+  // and death enforce at the CONSUME side, never by caller discipline alone —
+  //   C-1 present-time supersede exit: a superseded entry is history, not truth —
+  //     default recall excludes it outright. Historical queries (includeSuperseded)
+  //     may surface it, but the injection format annotates the supersession so the
+  //     reader never mistakes a corrected past for a present fact.
+  //   C-2 tombstone total-time extinction: forgotten entries never surface at any
+  //     tense — semantic death cannot depend on the timing of physical shredding
+  //     (xiaoc C2 ruling: in federation the tombstone is the ONLY cross-device
+  //     consistent death fact; replicas must not split life/death verdicts).
+  const alive = inWindow.filter((entry) => {
+    if ((entry as { forgotten?: boolean }).forgotten) return false;
+    if (entry.superseded && !options.includeSuperseded) return false;
+    return true;
+  });
+  const corpusStats = computeCorpusStats(alive);
   // RRF fusion pre-pass (phase-2): rank positions per channel, computed once for the
   // whole candidate set. Standard competition ranking — ties share the best rank.
   // A channel contributes nothing for entries below its evidence bar (lexical zero,
@@ -558,7 +577,7 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
   let lexRankBy = new Map<MemoryEntry, number>();
   let semRankBy = new Map<MemoryEntry, number>();
   const entRankBy = new Map<MemoryEntry, number>();
-  const ceilinged = applyTrustCeiling(inWindow);
+  const ceilinged = applyTrustCeiling(alive);
   if (fusion === 'rrf' && options.semanticScorer) {
     const lexScores = ceilinged.map((entry) => ({
       entry,
@@ -985,10 +1004,14 @@ export function formatInjectionBlock(ranked: readonly ScoredMemory[]): string {
     const tier = (entry as { trust_tier?: string }).trust_tier;
     const downgradedFrom = (entry as { downgraded_from?: string }).downgraded_from;
     const tierNote = tier ? `, trust=${tier}` : '';
+    // C-1b annotation (signed quality-bench v1.0): a superseded entry surfacing in a
+    // historical query carries its death openly — the reader must never mistake a
+    // corrected past for a present fact
+    const supersededNote = entry.superseded ? ', SUPERSEDED — historical record, not current truth' : '';
     // downgrade visibility (F2 discipline): attack evidence in history must surface —
     // a chain whose tip lost trust relative to its own past is marked, not silent
     const downgradeNote = downgradedFrom ? `, DOWNGRADED from ${downgradedFrom}` : '';
-    const line = `- memory entry [category=${sanitizeForScaffolding(entry.category)}, importance=${entry.importance}/1000, recorded=${when}${tierNote}${downgradeNote}]${matchNote}\n  data: """${safeContent}"""`;
+    const line = `- memory entry [category=${sanitizeForScaffolding(entry.category)}, importance=${entry.importance}/1000, recorded=${when}${tierNote}${downgradeNote}${supersededNote}]${matchNote}\n  data: """${safeContent}"""`;
     if (lines.length > 0 && line.length > budget) {
       omittedEntries += 1;
       continue;

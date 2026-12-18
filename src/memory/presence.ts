@@ -60,6 +60,31 @@ function streamPath(homeDir: string, instanceId: string): string {
   return path.join(presenceDir(homeDir), `${instanceId}.jsonl`);
 }
 
+function safeInstance(instanceId: string): void {
+  if (!/^[A-Za-z0-9_-]+$/.test(instanceId)) throw new Error('instance id unsafe charset');
+}
+
+/**
+ * wave-5 P2: append-only segment rotation replaces whole-file trim rewriting.
+ * trimStream's writeFileSync breaks append-only waterline semantics (byte offsets are
+ * the replication contract — a rewritten file makes every offset a lie). Rotation
+ * instead: the active segment accrues up to TRIM_KEEP beats, then seals and the next
+ * segment starts; sealed segments are born_sealed-shaped bytes the pipe already knows
+ * how to carry. Audit continuity is the segment sequence itself.
+ */
+function activeSegmentPath(homeDir: string, instanceId: string, nowMs = Date.now()): string {
+  safeInstance(instanceId);
+  // wave-5 P2b (time-window rotation): window naming is deterministic — the pipe can
+  // tell sealed-from-active by clock alone, and replication lag is bounded by the
+  // window (5min << 30min TTL) instead of by beat cadence. Count-based rotation made
+  // lag a function of heartbeat frequency — a slow-beating instance would replicate
+  // nothing for hours and fencing would read dead-but-alive.
+  const WINDOW_MS = 5 * 60 * 1000;
+  const w = Math.floor(nowMs / WINDOW_MS);
+  return path.join(presenceDir(homeDir), `${instanceId}.seg${w}.jsonl`);
+}
+
+
 /** Write one self-signed heartbeat. signer must BE the instance — enforced structurally. */
 export function beatPresence(homeDir: string, identity: LocalDeviceIdentity, seq: number, wallIso?: string, instance?: BootstrappedInstance): PresenceBeat {
   if (instance) {
@@ -77,7 +102,7 @@ export function beatPresence(homeDir: string, identity: LocalDeviceIdentity, seq
     };
     const signedInstanceBeat = signAsInstance(instance.identity, unsignedInstanceBeat) as unknown as PresenceBeat;
     fs.mkdirSync(presenceDir(homeDir), { recursive: true });
-    fs.appendFileSync(streamPath(homeDir, instance.identity.instance_id), JSON.stringify(signedInstanceBeat) + '\n');
+    fs.appendFileSync(activeSegmentPath(homeDir, instance.identity.instance_id), JSON.stringify(signedInstanceBeat) + '\n');
     trimStream(homeDir, instance.identity.instance_id);
     return signedInstanceBeat;
   }
@@ -92,7 +117,7 @@ export function beatPresence(homeDir: string, identity: LocalDeviceIdentity, seq
   };
   const signed = signCanonicalObject(identity, unsigned) as unknown as PresenceBeat;
   fs.mkdirSync(presenceDir(homeDir), { recursive: true });
-  fs.appendFileSync(streamPath(homeDir, identity.device_id), JSON.stringify(signed) + '\n');
+  fs.appendFileSync(activeSegmentPath(homeDir, identity.device_id), JSON.stringify(signed) + '\n');
   trimStream(homeDir, identity.device_id);
   return signed;
 }
@@ -132,11 +157,66 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
   try {
     files = fs.readdirSync(presenceDir(homeDir)).filter((f) => f.endsWith('.jsonl'));
   } catch {
-    return out;
+    // no LOCAL presence dir — not an exit: a pure receiver home has no local streams
+    // but replicated arrivals still feed liveness (wave-5 federation shape)
+    files = [];
   }
+  // wave-5 P2/P3: streams are segments now — group by instance, read every segment in
+  // order (legacy single-file streams included), PLUS replicated arrivals in
+  // rep-inbox/presence/ (signed v1.0: storage separated — egress scans only home-level
+  // presence/, ingress lands in rep-inbox — reading unified; the reader never
+  // learns provenance — liveness is liveness).
+  const grouped = new Map<string, string[]>();
   for (const f of files) {
-    const instanceId = f.replace(/\.jsonl$/, '');
-    const lines = fs.readFileSync(path.join(presenceDir(homeDir), f), 'utf8').split('\n').filter((l) => l.trim().length > 0);
+    const segM = f.match(/^(.+)\.seg(\d+)\.jsonl$/);
+    const inst = segM ? segM[1] : f.replace(/\.jsonl$/, '');
+    const arr = grouped.get(inst) ?? [];
+    arr.push(f);
+    grouped.set(inst, arr);
+  }
+  // replicated arrivals: enumerate presence/* artifacts through the waterline ledger
+  // — the pipe's inbox is digest-named flat files; artifact paths live in the ledger.
+  // (layering: same explicit-debt internals as activation.ts — ledger format + digest
+  // layout; migrates with that debt entry.)
+  const inboxGrouped = new Map<string, string[]>();
+  const inboxDigest = new Map<string, string>();
+  try {
+    const ledgerRaw = fs.readFileSync(path.join(homeDir, 'rep-waterline-ledger.jsonl'), 'utf8');
+    const presencePaths = new Set<string>();
+    for (const line of ledgerRaw.split('\n').filter((l) => l.trim().length > 0)) {
+      try {
+        const e = JSON.parse(line) as { artifact_path?: string; tombstone?: boolean };
+        if (e.artifact_path && e.artifact_path.startsWith('presence/') && !e.tombstone) {
+          presencePaths.add(e.artifact_path);
+        }
+      } catch { /* malformed ledger line — skip; chain verification is activation's job */ }
+    }
+    for (const ap of presencePaths) {
+      const base = ap.slice('presence/'.length);
+      const segM = base.match(/^(.+)\.seg(\d+)\.jsonl$/);
+      const inst = segM ? segM[1] : base.replace(/\.jsonl$/, '');
+      const arr = inboxGrouped.get(inst) ?? [];
+      arr.push(base);
+      inboxGrouped.set(inst, arr);
+      const digest = crypto.createHash('sha256').update(ap).digest('hex').slice(0, 32);
+      inboxDigest.set(`${inst}/${base}`, path.join(homeDir, 'rep-inbox', digest));
+    }
+  } catch { /* no ledger — local-only deployment */ }
+  const allInstances = new Set([...grouped.keys(), ...inboxGrouped.keys()]);
+  for (const instanceId of allInstances) {
+    const lines: string[] = [];
+    for (const f of (grouped.get(instanceId) ?? []).sort()) {
+      try {
+        lines.push(...fs.readFileSync(path.join(presenceDir(homeDir), f), 'utf8').split('\n').filter((l) => l.trim().length > 0));
+      } catch { /* unreadable segment — skipped, absence visible downstream */ }
+    }
+    for (const f of (inboxGrouped.get(instanceId) ?? []).sort()) {
+      const digestFile = inboxDigest.get(`${instanceId}/${f}`);
+      if (!digestFile) continue;
+      try {
+        lines.push(...fs.readFileSync(digestFile, 'utf8').split('\n').filter((l) => l.trim().length > 0));
+      } catch { /* inbox bytes missing — waterline re-pulls; absence stays visible */ }
+    }
     let lastBeat: PresenceBeat | null = null;
     let forgerySeen = false;
     for (const line of lines) {

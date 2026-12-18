@@ -82,7 +82,7 @@ export function bootstrapInstance(deviceIdentity: LocalDeviceIdentity, opts: { t
     issuer_public_key_spki_b64: deviceIdentity.public_key_spki_b64,
     issued_at: nowIso,
     ...(opts.ttlHours ? { not_after: new Date(Date.parse(nowIso) + opts.ttlHours * 3600000).toISOString() } : {}),
-    scope: { operation_kinds: ['presence', 'claim'] as const },
+    scope: { operation_kinds: ['presence', 'claim', 'replication-witness'] as const },
   };
   const cert = signCanonicalObject(deviceIdentity, unsigned) as unknown as InstanceCertificate;
   return { identity, cert };
@@ -101,7 +101,7 @@ export function validInstanceCertShape(cert: unknown): cert is InstanceCertifica
     && typeof c.issued_at === 'string'
     && typeof c.signature_b64 === 'string'
     && Array.isArray(c.scope?.operation_kinds)
-    && c.scope.operation_kinds.every((k) => k === 'presence' || k === 'claim');
+    && c.scope.operation_kinds.every((k) => k === 'presence' || k === 'claim' || k === 'replication-witness');
 }
 
 export type InstanceCertVerdict =

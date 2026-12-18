@@ -37,6 +37,7 @@ export type ArtifactKind =
   | 'finalization_cert'
   | 'blob'
   | 'trust_evidence'
+  | 'presence_stream'
   | 'sync_reconcile';
 
 export interface RepAnnounce {
@@ -70,7 +71,28 @@ export interface RepSeal {
   byte_len: number;
 }
 
-export type RepFrame = RepAnnounce | RepBytes | RepSeal;
+/**
+ * pipe-batch Q1 (signed v1.0): waterline receipt frame — the receiver's monotone
+ * confirmation "I have bytes through confirmed_offset". Signed with an instance cert
+ * (scope replication-witness), never the device key: acks are transient witness
+ * evidence consumed at receipt time (monotone absorption), so a dead instance's
+ * historical acks never need re-verification. Repudiation/fork detection is
+ * fail-closed: a receiver contradicting its own confirmed offsets is evidence.
+ */
+export interface RepAck {
+  op: 'REP_ACK';
+  artifact_path: string;
+  receiver_device_id: string;
+  confirmed_offset: number;
+  bytes_sha256: string;
+  at: string;
+  /** instance-cert chain witness signature over the ack payload (S1 shape reuse) */
+  instance_cert?: unknown;
+  signer_instance_id?: string;
+  signature_b64?: string;
+}
+
+export type RepFrame = RepAnnounce | RepBytes | RepSeal | RepAck;
 
 export function encodeFrame(frame: RepFrame): string {
   return `${JSON.stringify(frame)}\n`;
@@ -125,6 +147,13 @@ export function classifyArtifact(relPath: string): { kind: ArtifactKind; born_se
   // evidence deserves to travel). Immutable-at-birth, content-verified downstream by
   // admitTrustEvidence — tampering fails closed into quarantine, never adoption.
   if (/^trust-evidence-mirror\/.+\.json$/.test(relPath)) return { kind: 'trust_evidence', born_sealed: true };
+  // wave-5 presence replication (v1.0 signed): presence/ is a PIPE-RESERVED prefix
+  // (xiaoc MEDIUM-3) — a same-named path inside a space would forge CHANNEL identity,
+  // an attack surface below the signature layer. Streams living at home level classify
+  // as presence_stream (append-only flow, incremental like journal); the same prefix
+  // inside the space scan root is refused classification — visible rejection, never
+  // silent carriage.
+  if (/^presence\/.+\.jsonl$/.test(relPath)) return { kind: 'presence_stream', born_sealed: false };
   return null;
 }
 
@@ -164,7 +193,195 @@ export function mirrorTrustEvidence(homeDir: string, spaceRootDir: string): numb
   return mirrored;
 }
 
-export function scanArtifacts(spaceRootDir: string): DiscoveredArtifact[] {
+/**
+ * Clock-rollback armor (xiaoc signing condition on the time-window rotation ruling):
+ * sealing is a MONOTONE fact — once a window has been treated as sealed, no wall-clock
+ * rollback may reopen it, because re-sealing means re-writing means waterline offsets
+ * become lies. The floor is max(wall clock, highest window ever observed) persisted
+ * in a tiny sidecar; memory-only state would die with the process and a post-restart
+ * rollback would quietly reopen history. Worst-case cost of a far-future beat: the
+ * floor ratchets forward and windows seal early — fail-safe direction (evidence
+ * replicates sooner, never later).
+ */
+// ─── pipe-batch Q3: classified QoS buckets × device matrix ───────────────────────
+
+/**
+ * signed v1.0: transport priority mirrors evidence asymmetry — evidence > records >
+ * liveness. Evidence starvation is the attacker's upgrade path from liveness flooding,
+ * so the buckets are HARD-ISOLATED (no lending — lending converts a self-flood into
+ * borrowed evidence capacity), and within every bucket capacity divides per-device:
+ * sybil doctrine "blast radius caps at device tier" must hold in the bandwidth
+ * dimension too — an attacker can only evict their own share.
+ */
+export type QosBucket = 'evidence' | 'record' | 'perishable';
+export function qosBucket(kind: ArtifactKind): QosBucket {
+  switch (kind) {
+    case 'trust_evidence':
+    case 'finalization_cert':
+    case 'txn_manifest':
+      return 'evidence';
+    case 'history_shard':
+    case 'journal_shard':
+    case 'blob':
+    case 'sync_reconcile':
+      return 'record';
+    case 'presence_stream':
+      return 'perishable';
+  }
+}
+
+/** default bucket shares of the total quota: evidence largest, perishable smallest */
+export const QOS_BUCKET_SHARES: Record<QosBucket, number> = { evidence: 0.5, record: 0.35, perishable: 0.15 };
+
+// ─── pipe-batch Q1: ack ledger (sender side) ─────────────────────────────────────
+
+export interface AckLedgerEntry {
+  v: 1;
+  receiver_device_id: string;
+  artifact_path: string;
+  confirmed_offset: number;
+  bytes_sha256: string;
+  at: string;
+  prev_hash: string;
+  chain_hash: string;
+}
+
+/**
+ * Monotone absorption of waterline receipts: confirmed offsets only advance; a
+ * regression is receiver self-contradiction — recorded as fork evidence, never
+ * adopted (fail-closed). The ledger is hash-chained because waterline data IS
+ * evidence: deletion authorization derives from it, so a lying ledger is a
+ * data-loss weapon.
+ */
+/**
+ * pipe-batch Q1 wiring: attach an instance-cert witness signature to ack frames.
+ * canonical-shape follows signAsInstance — cert travels with the frame (S1 precedent).
+ */
+export function signAcks<T extends { op: 'REP_ACK' }>(acks: readonly T[], instance: {
+  identity: { instance_id: string };
+  cert: unknown;
+  sign: (payload: unknown) => string;
+}): Array<T & { instance_cert: unknown; signer_instance_id: string; signature_b64: string }> {
+  return acks.map((a) => {
+    const { ...payload } = a as Record<string, unknown>;
+    delete payload.instance_cert;
+    delete payload.signer_instance_id;
+    delete payload.signature_b64;
+    return {
+      ...a,
+      instance_cert: instance.cert,
+      signer_instance_id: instance.identity.instance_id,
+      signature_b64: instance.sign(payload),
+    } as T & { instance_cert: unknown; signer_instance_id: string; signature_b64: string };
+  });
+}
+
+export function ingestAcks(
+  homeDir: string,
+  acks: readonly RepAck[],
+  opts: { verifyWitness?: (ack: RepAck) => boolean } = {},
+): { adopted: number; fork_evidence: string[] } {
+  const ledgerPath = path.join(homeDir, 'rep-ack-ledger.jsonl');
+  const state = loadAckLedger(homeDir);
+  let adopted = 0;
+  const fork_evidence: string[] = [];
+  for (const ack of acks) {
+    // xiaoc transition discipline: an ack without a verifiable witness signature is
+    // INERT — rejected outright, never even ledgered. A poisoned entry would be
+    // permanent contamination (deletion authority derives from this ledger), and
+    // record-now-verify-later is irreversible-by-construction. Half-mechanisms are
+    // more dangerous than absent mechanisms.
+    if (!ack.signature_b64 || !ack.instance_cert) {
+      fork_evidence.push(`${ack.receiver_device_id}|${ack.artifact_path}: unsigned ack rejected (inert by transition discipline)`);
+      continue;
+    }
+    if (!opts.verifyWitness || !opts.verifyWitness(ack)) {
+      fork_evidence.push(`${ack.receiver_device_id}|${ack.artifact_path}: witness verification failed or unavailable — inert`);
+      continue;
+    }
+    const key = `${ack.receiver_device_id}|${ack.artifact_path}`;
+    const cur = state.latest.get(key) ?? 0;
+    if (ack.confirmed_offset < cur) {
+      fork_evidence.push(`${key}: offset regression ${cur} -> ${ack.confirmed_offset}`);
+      continue;
+    }
+    if (ack.confirmed_offset === cur) continue;
+    state.latest.set(key, ack.confirmed_offset);
+    const entry: AckLedgerEntry = {
+      v: 1,
+      receiver_device_id: ack.receiver_device_id,
+      artifact_path: ack.artifact_path,
+      confirmed_offset: ack.confirmed_offset,
+      bytes_sha256: ack.bytes_sha256,
+      at: ack.at,
+      prev_hash: state.tail,
+      chain_hash: '',
+    };
+    entry.chain_hash = crypto.createHash('sha256')
+      .update(`${key}:${ack.confirmed_offset}:${ack.bytes_sha256}:${entry.prev_hash}`)
+      .digest('hex');
+    state.tail = entry.chain_hash;
+    fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+    fs.appendFileSync(ledgerPath, JSON.stringify(entry) + '\n');
+    adopted++;
+  }
+  return { adopted, fork_evidence };
+}
+
+export function loadAckLedger(homeDir: string): { latest: Map<string, number>; tail: string } {
+  const latest = new Map<string, number>();
+  let tail = 'genesis';
+  try {
+    const raw = fs.readFileSync(path.join(homeDir, 'rep-ack-ledger.jsonl'), 'utf8');
+    for (const line of raw.split('\n').filter((l) => l.trim().length > 0)) {
+      const e = JSON.parse(line) as AckLedgerEntry;
+      latest.set(`${e.receiver_device_id}|${e.artifact_path}`, e.confirmed_offset);
+      tail = e.chain_hash;
+    }
+  } catch { /* no ledger yet */ }
+  return { latest, tail };
+}
+
+/**
+ * Quorum test (signed v1.0 HIGH-1): deletion authorization requires EVERY registered
+ * receiver acked through `len` — the obligation object is the full registered set,
+ * never any single one. Presence-class perishables carry the documented exemption
+ * (a TTL-dead segment is worthless to an absent receiver anyway); the exemption is
+ * per-kind, never silently generalized.
+ */
+export function quorumAcked(
+  homeDir: string,
+  artifactPath: string,
+  len: number,
+  registeredReceivers: readonly string[],
+  opts: { perishableExempt?: boolean } = {},
+): boolean {
+  if (opts.perishableExempt) return true;
+  if (registeredReceivers.length === 0) return false; // no federation → deletion never authorized (current accumulation honestly bounded by note)
+  const { latest } = loadAckLedger(homeDir);
+  for (const r of registeredReceivers) {
+    if ((latest.get(`${r}|${artifactPath}`) ?? 0) < len) return false;
+  }
+  return true;
+}
+
+function monotoneWindowFloor(homeDir: string, wallWindow: number): number {
+  const statePath = path.join(homeDir, 'presence', '.window-high-water');
+  let high = 0;
+  try {
+    high = parseInt(fs.readFileSync(statePath, 'utf8').trim(), 10) || 0;
+  } catch { /* first scan — no floor yet */ }
+  const floor = Math.max(wallWindow, high);
+  if (floor > high) {
+    try {
+      fs.mkdirSync(path.dirname(statePath), { recursive: true });
+      fs.writeFileSync(statePath, String(floor));
+    } catch { /* persistence failure degrades to memory-only monotonicity — scan continues */ }
+  }
+  return floor;
+}
+
+export function scanArtifacts(spaceRootDir: string, homeDir?: string): DiscoveredArtifact[] {
   const out: DiscoveredArtifact[] = [];
   const walk = (dir: string): void => {
     let entries: fs.Dirent[];
@@ -192,6 +409,36 @@ export function scanArtifacts(spaceRootDir: string): DiscoveredArtifact[] {
     }
   };
   walk(spaceRootDir);
+  // wave-5 presence replication (v1.0 signed, direction-b ruling): the pipe's scan domain
+  // was the mistake, never the heartbeat residence — heartbeats are device-global and
+  // rightly live at home level; the pipe grows a second walk root instead of evicting
+  // them. Egress isolation (HIGH-1): ONLY locally-originated streams are scanned here —
+  // replicated arrivals land in presence-inbox/ and never re-enter this scan, so loops
+  // are constructively impossible (the export directory never contains imports).
+  if (homeDir) {
+    const presenceRoot = path.join(homeDir, 'presence');
+    const walkPresence = (dir: string): void => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        const p = path.join(dir, ent.name);
+        if (ent.isDirectory()) { walkPresence(p); continue; }
+        if (!ent.name.endsWith('.jsonl')) continue;
+        const rel = `presence/${path.relative(presenceRoot, p).split(path.sep).join('/')}`;
+        try {
+          const wm = ent.name.match(/\.seg(\d+)\.jsonl$/);
+          const currentWindow = Math.floor(Date.now() / (5 * 60 * 1000));
+          const sealedByClock = wm ? parseInt(wm[1], 10) < monotoneWindowFloor(homeDir, currentWindow) : false;
+          out.push({ artifact_path: rel, kind: 'presence_stream', size: fs.statSync(p).size, born_sealed: sealedByClock });
+        } catch { /* file vanished mid-scan — next pass picks it up */ }
+      }
+    };
+    walkPresence(presenceRoot);
+  }
   return out.sort((a, b) => a.artifact_path.localeCompare(b.artifact_path));
 }
 
@@ -225,14 +472,18 @@ export class ReplicationSender {
     sealedPaths: ReadonlySet<string>,
   ): RepFrame[] {
     if (this.trustEvidenceHomeDir) mirrorTrustEvidence(this.trustEvidenceHomeDir, this.spaceRootDir);
-    const artifacts = scanArtifacts(this.spaceRootDir);
+    const artifacts = scanArtifacts(this.spaceRootDir, this.trustEvidenceHomeDir);
     const frames: RepFrame[] = [];
     const prio = (a: DiscoveredArtifact): number =>
       a.kind === 'finalization_cert' || a.kind === 'txn_manifest' ? 0 : a.kind === 'blob' ? 2 : 1;
     for (const art of [...artifacts].sort((a, b) => prio(a) - prio(b))) {
       const water = waterlines.get(art.artifact_path) ?? 0;
       if (art.size <= water && (!art.born_sealed || sealedPaths.has(art.artifact_path))) continue;
-      const abs = path.join(this.spaceRootDir, ...art.artifact_path.split('/'));
+      // presence artifacts resolve against homeDir, not the space root — the second
+      // walk root scans where heartbeats actually live (wave-5 direction-b)
+      const abs = art.kind === 'presence_stream' && this.trustEvidenceHomeDir
+        ? path.join(this.trustEvidenceHomeDir, ...art.artifact_path.split('/'))
+        : path.join(this.spaceRootDir, ...art.artifact_path.split('/'));
       const announce: RepAnnounce = {
         op: 'REP_ANNOUNCE',
         space_id: this.spaceId,
@@ -513,26 +764,59 @@ export class ReplicationReceiver {
   }
 
   private evictIfNeeded(report: ReceiverReport): void {
+    // pipe-batch Q3 (signed v1.0): bucket×device matrix. Hard isolation across buckets —
+    // a flooding presence stream can never touch evidence capacity — and per-device fair
+    // shares within each bucket, so even a validly-signed evidence-flood evicts only the
+    // attacker's own share. Eviction never loses trust, only convergence speed.
     const quota = this.opts.quotaBytes ?? 256 * 1024 * 1024;
-    while (this.totalQuarantineBytes() > quota) {
-      // wild artifacts evict first, LRU within class; manifest-referenced artifacts are
-      // protected until only they remain — eviction never loses trust, only convergence
-      // speed (spec §4). Activation candidates never enter quarantine eviction at all:
-      // completed artifacts live in the inbox, whose lifecycle belongs to the activation
-      // consumer — documented rule, not implicit leakage (xiaoc d-question)
-      const candidates = [...this.state.values()]
-        .filter((st) => !st.complete)
-        .sort((a, b) => {
-          // empty shells first (xiaoc HIGH-3): announce-storm squatters hold per-device
-          // cap slots with zero bytes invested — cheapest squat in the system. They sort
-          // before every byte-holding artifact regardless of reference class
+    const bucketBytes = (bucket: QosBucket): number =>
+      [...this.state.values()].filter((st) => !st.complete && qosBucket(st.kind) === bucket)
+        .reduce((n, st) => n + heldBytes(st.ranges), 0);
+    const pickVictim = (): QuarantineState | null => {
+      // find the most over-quota bucket; within it, the most over-share device; within
+      // that, shells first then non-manifest LRU — cheapest squat dies first
+      const buckets: QosBucket[] = ['perishable', 'record', 'evidence'];
+      let worstBucket: QosBucket | null = null;
+      let worstOver = 0;
+      for (const b of buckets) {
+        const over = bucketBytes(b) - quota * QOS_BUCKET_SHARES[b];
+        if (over > worstOver) { worstOver = over; worstBucket = b; }
+      }
+      const pool = [...this.state.values()].filter((st) => !st.complete && (worstBucket === null || qosBucket(st.kind) === worstBucket));
+      if (pool.length === 0) return null;
+      if (worstBucket !== null) {
+        // per-device fair share within the bucket: attackers eat only their own portion
+        const devices = new Set(pool.map((st) => st.device_id));
+        const share = (quota * QOS_BUCKET_SHARES[worstBucket]) / Math.max(devices.size, 1);
+        const devBytes = new Map<string, number>();
+        for (const st of pool) devBytes.set(st.device_id, (devBytes.get(st.device_id) ?? 0) + heldBytes(st.ranges));
+        const overDevices = [...devBytes.entries()].filter(([, n]) => n > share).sort((a, b) => b[1] - a[1]);
+        const target = overDevices.length > 0 ? overDevices[0][0] : null;
+        const scoped = target ? pool.filter((st) => st.device_id === target) : pool;
+        scoped.sort((a, b) => {
           const aShell = a.ranges.length === 0 ? 0 : 1;
           const bShell = b.ranges.length === 0 ? 0 : 1;
           if (aShell !== bShell) return aShell - bShell;
           if (a.manifest_referenced !== b.manifest_referenced) return a.manifest_referenced ? 1 : -1;
           return a.last_touch_ms - b.last_touch_ms;
         });
-      const victim = candidates[0];
+        return scoped[0] ?? null;
+      }
+      pool.sort((a, b) => {
+        const aShell = a.ranges.length === 0 ? 0 : 1;
+        const bShell = b.ranges.length === 0 ? 0 : 1;
+        if (aShell !== bShell) return aShell - bShell;
+        if (a.manifest_referenced !== b.manifest_referenced) return a.manifest_referenced ? 1 : -1;
+        return a.last_touch_ms - b.last_touch_ms;
+      });
+      return pool[0] ?? null;
+    };
+    const pressure = (): boolean => {
+      const over = (['evidence', 'record', 'perishable'] as QosBucket[]).some((b) => bucketBytes(b) > quota * QOS_BUCKET_SHARES[b]);
+      return over || this.totalQuarantineBytes() > quota;
+    };
+    while (pressure()) {
+      const victim = pickVictim();
       if (!victim) return;
       try {
         fs.rmSync(this.stagingPath(victim.artifact_path), { force: true });
@@ -540,7 +824,6 @@ export class ReplicationReceiver {
         // already gone
       }
       if (victim.ranges.length === 0) {
-        // shell eviction frees the cap slot entirely — nothing existed but the reservation
         this.state.delete(victim.artifact_path);
         report.evicted.push(victim.artifact_path);
         continue;
@@ -880,6 +1163,37 @@ export class ReplicationReceiver {
     }
     this.evictIfNeeded(report);
     return report;
+  }
+
+  /**
+   * pipe-batch Q1: emit waterline receipts for everything this receiver has confirmed.
+   * Frames are monotone by construction (they mirror the waterline vector which only
+   * advances); signing is the caller's job when an instance identity is in play —
+   * emitAcks produces the payload, signAcks attaches the witness chain.
+   */
+  emitAcks(): RepAck[] {
+    const out: RepAck[] = [];
+    for (const [artifactPath, offset] of this.waterlines) {
+      if (offset <= 0) continue;
+      let sha = '';
+      try {
+        const buf = this.readInbox(artifactPath);
+        if (buf) sha = crypto.createHash('sha256').update(buf.subarray(0, offset)).digest('hex');
+      } catch { /* bytes unreadable — offset confirmation still honest without digest */ }
+      out.push({
+        op: 'REP_ACK',
+        artifact_path: artifactPath,
+        receiver_device_id: this.optsDeviceId(),
+        confirmed_offset: offset,
+        bytes_sha256: sha,
+        at: new Date().toISOString(),
+      });
+    }
+    return out;
+  }
+
+  private optsDeviceId(): string {
+    return (this.opts as { deviceId?: string }).deviceId ?? 'unknown-receiver';
   }
 
   /** read a completed artifact's bytes from the inbox (activation handoff input) */

@@ -32,3 +32,18 @@
 - ChatGPT：自定义指令或 GPTs instructions（字符限制内需精简）
 - Gemini：Gem 自定义指令
 纪律全文在 skill 文件里，hosts 侧只需粘贴——远程 MCP 工具描述本身已携带关键操作规程（两级 critical 路径/lease 语义），skill 补的是纪律层。
+
+## device key 暴露面收窄（wave-5 deployment 红利，S1 v1.0 签署裁定）
+
+instance cert 链落地后 device key 签名频率从"每条记录"降到"每次进程启动"。
+**不是离线化**——instance cert 会话级短命，每次进程启动都要 device key 当场签发，
+离线 key=instance 无法自举=系统死。真实红利是暴露面收窄：
+
+1. device key 保持在线可及，但**只用两种工具触碰它**：`memory-sync init`/`delegate-init`/
+   instance bootstrap——不要把 device 私钥复制进任何 agent 的 prompt 上下文或环境变量
+2. 签名次数锐减的运维含义：key 使用审计可读——`trust-evidence/` 下的签发记录
+   应当稀疏（进程启动频率量级）。发现密集签发=异常进程行为或 cert 滥用，立案
+3. instance 私钥内存 only 是构造事实不是纪律：进程死亡=instance 死亡。
+   不要试图持久化 instance key——它活着的意义就是会死
+4. 轮替节奏建议：device key 按季度 rotate（retired 非 revoked——rotation 是
+   正常路径，retroactive 一刀切是教义自杀）
