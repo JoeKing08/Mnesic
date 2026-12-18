@@ -10,6 +10,7 @@ import { HIGHEST_TIERS, type OperationPolicy } from '../core/types.js';
 export const MEM_WRITE = 'mem:write';
 export const MEM_UPDATE = 'mem:update';
 export const MEM_FORGET = 'mem:forget';
+export const MEM_PENDING_ERASURE = 'mem:pending-erasure';
 export const MEM_PROJECTION = 'mem:projection';
 export const MEM_ENDORSE = 'mem:endorse';
 
@@ -23,6 +24,7 @@ export const MEM_CONTROL_POLICIES = {
   [MEM_WRITE]: monotonic,
   [MEM_UPDATE]: monotonic,
   [MEM_FORGET]: monotonic,
+  [MEM_PENDING_ERASURE]: monotonic,
   [MEM_PROJECTION]: monotonic,
   [MEM_ENDORSE]: monotonic,
 } as const satisfies Record<string, OperationPolicy>;
@@ -68,6 +70,15 @@ export interface MemWritePayload {
     transferred_confirmation_proof?: import('../core/types.js').ConfirmationProof;
   };
   /**
+   * wave-2 W2-5: permanent annotation that the plaintext matched builtin secret patterns
+   * at write time. Lossless doctrine means the content stores VERBATIM — this marker is
+   * the honest disclosure surface. WARNING (signpost effect, operator-disclosed): the
+   * marker travels with replication to every replica, so an attacker reading scan output
+   * can use it to locate which memories hold secrets. Honesty over concealment —
+   * disclosed in usage docs. Remediation channel: owner-tier forget shreds immediately.
+   */
+  secret_pattern_warning?: boolean;
+  /**
    * Optional operator confirmation proof (human-authority ceremony). The proof's
    * content_sha256 must bind the PLAINTEXT content hash — the operator confirms what
    * they see. Scan-time tier derivation verifies binding equality + signature.
@@ -91,6 +102,22 @@ export interface MemForgetPayload {
    * signed with the OWNER key — provenance fraud indistinguishable from operator-initiated
    * erasure. The cert rides the tombstone exactly as it rides writes/projections.
    */
+  delegation_cert?: import('./trust.js').DelegationCertificate;
+}
+
+/**
+ * Delegated erasure REQUEST (wave-2 W2-1, xiaoc seam-2 option-b): a delegate-tier forget
+ * never becomes a tombstone — pending erasure is a first-class REQUEST record type, not a
+ * tombstone variant, so no fold anywhere can mistake it for destruction. It replicates as
+ * what it is (a request) on every replica: the memory stays alive and honestly annotated
+ * everywhere until an owner-tier device commits the real mem:forget. Never carrying key
+ * material or content, the request is cheap audit noise in the worst case.
+ */
+export interface MemPendingErasurePayload {
+  type: 'mem:pending-erasure';
+  memory_id: string;
+  requested_up_to_revision: number;
+  reason: string;
   delegation_cert?: import('./trust.js').DelegationCertificate;
 }
 
@@ -133,7 +160,7 @@ export interface MemEndorsePayload {
   endorsed_at: string;
 }
 
-export type MemControlPayload = MemWritePayload | MemUpdatePayload | MemForgetPayload | MemProjectionPayload | MemEndorsePayload;
+export type MemControlPayload = MemWritePayload | MemUpdatePayload | MemForgetPayload | MemProjectionPayload | MemEndorsePayload | MemPendingErasurePayload;
 
 const hex64 = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 const isoOrNull = (v: unknown): boolean =>
@@ -198,6 +225,7 @@ function validateWriteShape(type: 'mem:write' | 'mem:update') {
       validateEncryptedBody(payload) &&
       validateMetadata(payload) &&
       (payload.resolves_conflict === undefined || typeof payload.resolves_conflict === 'boolean') &&
+      (payload.secret_pattern_warning === undefined || typeof payload.secret_pattern_warning === 'boolean') &&
       (payload.arbitration_evidence === undefined ||
         (typeof payload.arbitration_evidence === 'object' && payload.arbitration_evidence !== null &&
           ((payload.arbitration_evidence as { kind?: unknown }).kind === 'auto' ||
@@ -258,6 +286,19 @@ export const MEMORY_RECORD_TYPES: readonly RecordTypeDefinition[] = [
           boundedString((payload.delegation_cert as { delegate_device_id?: unknown }).delegate_device_id, 128) &&
           typeof (payload.delegation_cert as { signature_b64?: unknown }).signature_b64 === 'string'));
     if (!ok) throw new Error('mem:forget requires a structurally valid forget payload');
+  }) as never),
+  memControl<MemPendingErasurePayload>(MEM_PENDING_ERASURE, ((payload: MemPendingErasurePayload): void => {
+    const ok =
+      payload.type === MEM_PENDING_ERASURE &&
+      boundedString(payload.memory_id, 128) &&
+      /^[A-Za-z0-9_-]+$/.test(payload.memory_id) &&
+      Number.isSafeInteger(payload.requested_up_to_revision) && payload.requested_up_to_revision >= 1 &&
+      boundedString(payload.reason, 512) &&
+      (payload.delegation_cert === undefined ||
+        (typeof payload.delegation_cert === 'object' && payload.delegation_cert !== null &&
+          boundedString((payload.delegation_cert as { delegate_device_id?: unknown }).delegate_device_id, 128) &&
+          typeof (payload.delegation_cert as { signature_b64?: unknown }).signature_b64 === 'string'));
+    if (!ok) throw new Error('mem:pending-erasure requires a structurally valid payload');
   }) as never),
   memControl<MemProjectionPayload>(MEM_PROJECTION, ((payload: MemProjectionPayload): void => {
     const ok =

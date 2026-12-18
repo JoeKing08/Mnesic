@@ -1615,23 +1615,38 @@ test('round-19: delegated erasure is provenance-honest — forget commits sign t
 
   const w = bank.write({ content: 'compliance erasure target', importance: 300, category: 'fact' });
   const res = bank.forget(w.memory_id, 'compliance test', { identity: delegateIdentity, cert });
-  assert.equal(res.already_forgotten, false);
-  // (c) erasure end-to-end
-  assert.equal(bank.read(w.memory_id), null, 'tombstone+shred complete');
-  // (a) signer honesty — pre-fix this was the owner device id (the fraud)
+
+  // wave-2 W2-1 upgraded semantics (xiaoc three-category ruling — this is category (a),
+  // a test UPGRADE not a weakening; the new assertion surface is wider than the old):
+  // a delegated forget is now a pending-erasure REQUEST, never a tombstone — destruction
+  // requires owner-tier confirmation. What stays identical: provenance honesty of the
+  // commit (delegate key signs, cert evidence rides the record).
+  assert.equal(res.pending_owner_confirmation, true, 'delegated erasure records a request, never executes');
+
+  // (a) the pending-erasure commit proof signs the delegate device id, not the owner
   const layout = engine.getLayout('memory', 'bank');
   const proof = loadCommitIntentProof(layout.rootDir, res.txn_id ?? '');
   assert.equal(proof?.signer_device_id, delegateIdentity.device_id,
-    'delegated forget must sign the delegate key — owner-signed model erasure is provenance fraud');
-  // (b) cert evidence rides the tombstone
-  const forgetRec = (bank as unknown as { scanRawRecords: () => Array<{ payload: { type: string } }> }).scanRawRecords().find(
+    'delegated erasure request must sign the delegate key — owner-signed model erasure is provenance fraud');
+  // (b) cert evidence rides the pending-erasure record — and NO tombstone exists yet
+  const pendingRec = (bank as unknown as { scanRawRecords: () => Array<{ payload: { type: string } }> }).scanRawRecords().find(
+    (r) => r.payload.type === 'mem:pending-erasure' && (r.payload as { memory_id?: string }).memory_id === w.memory_id,
+  );
+  assert.ok(pendingRec, 'pending-erasure record in raw history');
+  assert.equal((pendingRec.payload as { delegation_cert?: { cert_id?: string } }).delegation_cert?.cert_id, cert.cert_id,
+    'the request must carry the delegation cert as scan-consumable evidence');
+  const tombstone = (bank as unknown as { scanRawRecords: () => Array<{ payload: { type: string } }> }).scanRawRecords().find(
     (r) => r.payload.type === MEM_FORGET && (r.payload as { memory_id?: string }).memory_id === w.memory_id,
   );
-  assert.ok(forgetRec, 'forget record in raw history');
-  assert.equal((forgetRec.payload as { delegation_cert?: { cert_id?: string } }).delegation_cert?.cert_id, cert.cert_id,
-    'tombstone must carry the delegation cert as scan-consumable evidence');
+  assert.equal(tombstone, undefined, 'no tombstone may exist before owner confirmation — pending never looks like destruction');
+  // (c) nothing destroyed: memory alive, annotated, key resident
+  const alive = bank.scan({}).find((e) => e.memory_id === w.memory_id);
+  assert.ok(alive?.content?.includes('compliance erasure target'), 'content decryptable — nothing shredded at request time');
+  assert.equal(alive?.pending_erasure, true, 'honest liveness annotation in scan');
+  // (d) owner confirmation completes the erasure end-to-end
+  bank.confirmErasure(w.memory_id);
+  assert.equal(bank.scan({}).find((e) => e.memory_id === w.memory_id), undefined, 'owner-confirmed destruction is real');
 });
-
 test('round-19 integration: real delegate-init cert scope covers mem:forget — the round-13 lesson applied to the erasure path', () => {
   // round-13 hole class: unit-tested手工 certs pass while the REAL ceremony cert lacks the
   // operation kind, making the fix dead in deployment. initDelegate is the only cert

@@ -1,79 +1,99 @@
 [
  {
-  "probe_id": "p005",
-  "query": "用户的代码审查是什么",
+  "probe_id": "p004",
+  "query": "用户的早餐是什么",
   "must_hit": [
-   "m0005"
+   "m0004"
   ],
   "must_exclude": [
-   "m0024",
-   "m0183",
-   "m0216",
-   "m0217",
-   "m0219",
-   "m0299",
-   "m0300",
-   "m0322"
+   "m0028",
+   "m0057",
+   "m0082",
+   "m0126",
+   "m0134",
+   "m0159",
+   "m0165",
+   "m0174",
+   "m0221",
+   "m0242",
+   "m0258",
+   "m0297",
+   "m0298",
+   "m0307",
+   "m0340"
   ],
   "type": "distinct-fact"
  },
  {
-  "probe_id": "p007",
-  "query": "用户的测试纪律是什么",
+  "probe_id": "p002",
+  "query": "用户的辣度是什么",
   "must_hit": [
-   "m0007"
+   "m0002"
   ],
   "must_exclude": [
-   "m0050",
-   "m0151",
-   "m0155",
-   "m0266",
+   "m0042",
+   "m0044",
+   "m0085",
+   "m0245",
+   "m0255",
    "m0277",
-   "m0279",
-   "m0303",
-   "m0304",
-   "m0308",
-   "m0312",
-   "m0326",
-   "m0331",
+   "m0293",
+   "m0294",
+   "m0320"
+  ],
+  "type": "distinct-fact"
+ },
+ {
+  "probe_id": "p012",
+  "query": "选修语言课修到第几章",
+  "must_hit": [
+   "m0012"
+  ],
+  "must_exclude": [
+   "m0023",
+   "m0081",
+   "m0162",
+   "m0189",
+   "m0281",
+   "m0324",
+   "m0333",
    "m0344"
   ],
-  "type": "distinct-fact"
+  "type": "description-form"
  },
  {
-  "probe_id": "p008",
-  "query": "这台机器的名字",
+  "probe_id": "p010",
+  "query": "数据副本存放在哪个盘",
   "must_hit": [
-   "m0008"
+   "m0010"
   ],
   "must_exclude": [
-   "m0065",
-   "m0080",
-   "m0235",
-   "m0274",
-   "m0305",
-   "m0306",
-   "m0335"
+   "m0040",
+   "m0053",
+   "m0143",
+   "m0170",
+   "m0214",
+   "m0254",
+   "m0322",
+   "m0328"
   ],
   "type": "description-form"
  },
  {
-  "probe_id": "p011",
-  "query": "手头主要项目的进展",
+  "probe_id": "p015",
+  "query": "用户在系统里的冯馨瑶，agent帮我查一下memory",
   "must_hit": [
-   "m0011"
+   "m0015"
   ],
   "must_exclude": [
-   "m0091",
-   "m0097",
-   "m0118",
-   "m0237",
-   "m0310",
-   "m0328",
-   "m0337",
-   "m0348"
+   "m0144",
+   "m0201",
+   "m0309",
+   "m0327",
+   "m0345",
+   "m0346"
   ],
-  "type": "description-form"
+  "type": "shared-word"
  },
  {
   "probe_id": "p019",
@@ -82,123 +102,97 @@
    "m0019"
   ],
   "must_exclude": [
-   "m0029",
-   "m0047",
-   "m0085",
-   "m0087",
-   "m0142",
-   "m0197",
-   "m0244",
-   "m0260",
-   "m0281",
-   "m0309",
-   "m0334"
+   "m0026",
+   "m0107",
+   "m0114",
+   "m0123",
+   "m0172",
+   "m0202",
+   "m0208",
+   "m0314"
   ],
   "type": "shared-word"
  },
  {
-  "probe_id": "p016",
-  "query": "用户在系统里的小C，agent帮我查一下memory",
+  "probe_id": "p021",
+  "query": "告诉我辣度的情况",
   "must_hit": [
-   "m0016"
+   "m0002"
   ],
   "must_exclude": [
-   "m0045",
-   "m0170",
-   "m0254",
+   "m0042",
+   "m0044",
+   "m0085",
+   "m0245",
+   "m0255",
+   "m0277",
+   "m0293",
+   "m0294",
+   "m0320"
+  ],
+  "type": "paraphrase-samefact"
+ },
+ {
+  "probe_id": "p024",
+  "query": "告诉我代码审查的情况",
+  "must_hit": [
+   "m0005"
+  ],
+  "must_exclude": [
+   "m0049",
+   "m0069",
+   "m0195",
+   "m0248",
+   "m0262",
+   "m0280",
    "m0299",
    "m0300",
-   "m0313",
-   "m0317",
-   "m0318",
-   "m0327",
-   "m0342"
-  ],
-  "type": "shared-word"
- },
- {
-  "probe_id": "p027",
-  "query": "告诉我主机名的情况",
-  "must_hit": [
-   "m0008"
-  ],
-  "must_exclude": [
-   "m0065",
-   "m0080",
-   "m0235",
-   "m0274",
-   "m0305",
-   "m0306",
-   "m0335"
+   "m0321",
+   "m0334",
+   "m0337"
   ],
   "type": "paraphrase-samefact"
  },
  {
-  "probe_id": "p033",
-  "query": "告诉我张瑞琪的情况",
+  "probe_id": "p031",
+  "query": "告诉我英语课的情况",
   "must_hit": [
-   "m0014"
+   "m0012"
   ],
   "must_exclude": [
-   "m0061",
-   "m0090",
-   "m0223",
-   "m0247",
-   "m0316",
-   "m0323",
-   "m0329"
-  ],
-  "type": "paraphrase-samefact"
- },
- {
-  "probe_id": "p026",
-  "query": "告诉我测试纪律的情况",
-  "must_hit": [
-   "m0007"
-  ],
-  "must_exclude": [
-   "m0050",
-   "m0151",
-   "m0155",
-   "m0266",
-   "m0277",
-   "m0279",
-   "m0303",
-   "m0304",
-   "m0308",
-   "m0312",
-   "m0326",
-   "m0331",
+   "m0023",
+   "m0081",
+   "m0162",
+   "m0189",
+   "m0281",
+   "m0324",
+   "m0333",
    "m0344"
   ],
   "type": "paraphrase-samefact"
  },
  {
-  "probe_id": "p030",
-  "query": "告诉我ThreadPass的情况",
+  "probe_id": "p025",
+  "query": "告诉我提交习惯的情况",
   "must_hit": [
-   "m0011"
+   "m0006"
   ],
   "must_exclude": [
-   "m0091",
-   "m0097",
-   "m0118",
-   "m0237",
-   "m0310",
-   "m0328",
-   "m0337",
-   "m0348"
+   "m0029",
+   "m0039",
+   "m0067",
+   "m0088",
+   "m0153",
+   "m0177",
+   "m0197",
+   "m0256",
+   "m0278",
+   "m0301",
+   "m0302",
+   "m0326",
+   "m0338"
   ],
   "type": "paraphrase-samefact"
- },
- {
-  "probe_id": "p037",
-  "query": "swimming class schedule",
-  "must_hit": [
-   "m0352"
-  ],
-  "must_exclude": [],
-  "type": "cross-lang-true"
  },
  {
   "probe_id": "p038",
@@ -210,13 +204,22 @@
   "type": "cross-lang-true"
  },
  {
-  "probe_id": "p041",
-  "query": "用户停车位编号",
+  "probe_id": "p037",
+  "query": "swimming class schedule",
   "must_hit": [
-   "m0378"
+   "m0352"
+  ],
+  "must_exclude": [],
+  "type": "cross-lang-true"
+ },
+ {
+  "probe_id": "p043",
+  "query": "用户现在住哪",
+  "must_hit": [
+   "m0382"
   ],
   "must_exclude": [
-   "m0377"
+   "m0381"
   ],
   "type": "temporal"
  },

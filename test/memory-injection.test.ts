@@ -6,7 +6,7 @@ import path from 'node:path';
 import { MemoryBank } from '../src/memory/bank.js';
 import { memoryRegistry } from '../src/memory/schema.js';
 import { LocalOfflineEngine } from '../src/profile/local-offline/txn-engine.js';
-import { formatInjectionBlock, rankForInput, tokenize } from '../src/memory/retrieval.js';
+import { compareRank, formatInjectionBlock, rankForInput, tokenize } from '../src/memory/retrieval.js';
 import { createMemoryMcpHandler, openMemoryBank } from '../src/memory/mcp-server.js';
 import { injectForPromptAsync } from '../src/memory/inject-shim.js';
 
@@ -113,7 +113,7 @@ test('critical-importance floor: 宫保鸡丁-class weak-domain query surfaces s
     const ranked = rankForInput(bank.scan(), '宫保鸡丁能吃吗');
     const allergy = ranked.find((r) => r.entry.content?.includes('花生过敏'));
     assert.ok(allergy, 'critical memory must surface on weak domain signal');
-    assert.equal(allergy.score >= 0.05, true);
+    assert.equal(allergy.evidence.floor_rider, true, 'critical memory surfaces as a floor rider (evidence-track verdict, wave-1)');
     // noise discipline: the trivial event memory does NOT ride the floor
     assert.equal(ranked.some((r) => r.entry.content?.includes('例会')), false);
     // and a non-domain query stays silent even for the critical memory
@@ -136,11 +136,23 @@ test('route 1: pluggable semantic scorer blends as max(lexical, semantic) withou
       if (input.includes('宫保鸡丁') && entryText.includes('过敏')) return 0.8;
       return null; // abstain — falls back to pure lexical
     };
-    const ranked = rankForInput(bank.scan(), '宫保鸡丁能吃吗', { semanticScorer: mockEmbedScorer });
+    // wave-1: semantic evidence is calibrated semantics — a scorer without negative-control
+    // calibration cannot pass the evidence gate (wrong calibration is more poisonous than
+    // none). The test models a calibrated deployment: negative control mean 0.2 / std 0.1
+    // makes the mock's 0.8 a z-score of 6 — decisively above the zscore_threshold of 3.
+    const calibration = {
+      version: 1 as const,
+      coverage_threshold_multi: 0.05,
+      coverage_cap_single: 0.05,
+      zscore_threshold: 3,
+      semantic_negative_control: { 'mock-embed': { mean: 0.2, std: 0.1 } },
+      provenance: 'test-fixture',
+    };
+    const ranked = rankForInput(bank.scan(), '宫保鸡丁能吃吗', { semanticScorer: mockEmbedScorer, semanticModelId: 'mock-embed', calibration });
     assert.equal(ranked[0]?.entry.content?.includes('花生过敏'), true, 'semantic route must surface the allergy');
     assert.ok(ranked[0].matched_tokens.includes('semantic'));
     // abstention leaves lexical behaviour untouched
-    const lexicalOnly = rankForInput(bank.scan(), '深烘焙怎么样', { semanticScorer: mockEmbedScorer });
+    const lexicalOnly = rankForInput(bank.scan(), '深烘焙怎么样', { semanticScorer: mockEmbedScorer, semanticModelId: 'mock-embed', calibration });
     assert.equal(lexicalOnly[0]?.entry.content?.includes('咖啡'), true);
     assert.equal(lexicalOnly[0].matched_tokens.includes('semantic'), false);
   } finally {
@@ -216,7 +228,7 @@ test('noise budget: floor-riding criticals capped, strong hits never crowded out
     const ranked = rankForInput(bank.scan(), '花生酱拌面能吃吗', { topK: 5 });
     const strongHit = ranked.find((r) => r.entry.content?.includes('品牌偏好'));
     assert.ok(strongHit, 'genuine lexical hit must survive the floor crowd');
-    const riders = ranked.filter((r) => r.entry.content?.includes('过敏原') && r.score <= 0.05 + 1e-9);
+    const riders = ranked.filter((r) => r.entry.content?.includes('过敏原') && r.evidence.floor_rider);
     assert.equal(riders.length <= 3, true, `floor riders must be budget-capped, got ${riders.length}`);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
@@ -331,7 +343,7 @@ test('trust ceiling: foreign device cannot ride the critical floor, revoked excl
   const ranked = rankForInput([mk(950, 'device_verified')], '花生');
   const rider = ranked.find((r) => r.entry.memory_id === 'm950device_verified');
   if (rider) {
-    assert.ok(rider.score < 0.05 || rider.matched_tokens.length > 0, 'foreign-capped memory must not floor-ride');
+    assert.ok(rider.evidence.floor_rider === false || rider.matched_tokens.length > 0, 'foreign-capped memory must not floor-ride');
   }
 });
 
@@ -469,7 +481,7 @@ test('P4 entity channel: canonical entity hit boosts recall, boundary discipline
     assert.deepEqual(hit!.matched_entities, ['alice'], 'entity hit must be auditable');
     const control = ranked.find((r) => r.entry.memory_id !== w.memory_id);
     if (control) {
-      assert.ok(hit!.score > control.score, 'entity hit must outrank the identical-content control');
+      assert.ok(compareRank(hit!.score, control.score) < 0, 'entity hit must outrank the identical-content control');
       assert.equal(control.matched_entities, undefined, 'control carries no entity hit');
     }
 

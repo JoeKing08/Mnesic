@@ -1,5 +1,5 @@
 {
- "at": "2026-12-17T15:54:15.004Z",
+ "at": "2026-12-17T17:22:11.286Z",
  "channel": "semantic-blend",
  "generated": {
   "corpus": 384,
@@ -16,10 +16,10 @@
     "probes": 19,
     "recall_at_5": 0.7368,
     "recall_at_10": 0.7368,
-    "mrr": 0.4667,
+    "mrr": 0.6579,
     "anti_interference": 0.6844,
     "anti_measured_probes": 17,
-    "diversity": 0.5474,
+    "diversity": 0.5053,
     "per_type": {
      "distinct-fact": {
       "n": 3,
@@ -34,12 +34,12 @@
      "shared-word": {
       "n": 2,
       "recall_at_5": 1,
-      "mrr": 0.267
+      "mrr": 0.75
      },
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.389
+      "mrr": 0.833
      },
      "cross-lang-true": {
       "n": 2,
@@ -58,25 +58,25 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 8,
-    "pollution_rate": 0.4211,
-    "margin_mean": 0.0173,
-    "margin_min": -0.1912,
+    "case_b_count": 3,
+    "pollution_rate": 0.1579,
+    "margin_mean": 0.1087,
+    "margin_min": -0.0662,
     "margin_min_probe": "p029",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.1167,
+      "margin": 0.2417,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0286,
+      "margin": 0.1536,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.1579,
+      "margin": 0.1881,
       "type": "distinct-fact"
      },
      "p009": {
@@ -96,49 +96,44 @@
      },
      "p018": {
       "hit5": true,
-      "margin": -0.0303,
-      "type": "shared-word",
-      "case_b": true
+      "margin": 0.0947,
+      "type": "shared-word"
      },
      "p017": {
       "hit5": true,
-      "margin": -0.1415,
+      "margin": -0.0165,
       "type": "shared-word",
       "case_b": true
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0954,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0296,
+      "type": "paraphrase-samefact"
      },
      "p020": {
       "hit5": true,
-      "margin": -0.1546,
+      "margin": -0.0296,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p029": {
       "hit5": true,
-      "margin": -0.0861,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0389,
+      "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": -0.0991,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0259,
+      "type": "paraphrase-samefact"
      },
      "p022": {
       "hit5": true,
-      "margin": -0.0236,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.1014,
+      "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": -0.1912,
+      "margin": -0.0662,
       "type": "paraphrase-samefact",
       "case_b": true
      },
@@ -173,10 +168,10 @@
     "probes": 12,
     "recall_at_5": 0.75,
     "recall_at_10": 0.75,
-    "mrr": 0.5069,
+    "mrr": 0.625,
     "anti_interference": 0.6216,
     "anti_measured_probes": 10,
-    "diversity": 0.6833,
+    "diversity": 0.6,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -191,12 +186,12 @@
      "shared-word": {
       "n": 1,
       "recall_at_5": 1,
-      "mrr": 0.5
+      "mrr": 1
      },
      "paraphrase-samefact": {
       "n": 4,
       "recall_at_5": 1,
-      "mrr": 0.521
+      "mrr": 0.75
      },
      "cross-lang-true": {
       "n": 2,
@@ -210,20 +205,20 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 5,
-    "pollution_rate": 0.4167,
-    "margin_mean": -0.0366,
-    "margin_min": -0.1883,
+    "case_b_count": 3,
+    "pollution_rate": 0.25,
+    "margin_mean": 0.0665,
+    "margin_min": -0.0633,
     "margin_min_probe": "p028",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0701,
+      "margin": 0.1951,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0196,
+      "margin": 0.1446,
       "type": "distinct-fact"
      },
      "p012": {
@@ -239,32 +234,30 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.0764,
-      "type": "shared-word",
-      "case_b": true
+      "margin": 0.0486,
+      "type": "shared-word"
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0623,
+      "margin": 0.2406,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": -0.1883,
+      "margin": -0.0633,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p023": {
       "hit5": true,
-      "margin": -0.1764,
+      "margin": -0.0514,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p031": {
       "hit5": true,
-      "margin": -0.0249,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.1001,
+      "type": "paraphrase-samefact"
      },
      "p039": {
       "hit5": false,
@@ -289,10 +282,10 @@
     "probes": 19,
     "recall_at_5": 0.7368,
     "recall_at_10": 0.7368,
-    "mrr": 0.4667,
+    "mrr": 0.6579,
     "anti_interference": 0.6844,
     "anti_measured_probes": 17,
-    "diversity": 0.5474,
+    "diversity": 0.5053,
     "per_type": {
      "distinct-fact": {
       "n": 3,
@@ -307,12 +300,12 @@
      "shared-word": {
       "n": 2,
       "recall_at_5": 1,
-      "mrr": 0.267
+      "mrr": 0.75
      },
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.389
+      "mrr": 0.833
      },
      "cross-lang-true": {
       "n": 2,
@@ -331,25 +324,25 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 8,
-    "pollution_rate": 0.4211,
-    "margin_mean": 0.0173,
-    "margin_min": -0.1912,
+    "case_b_count": 3,
+    "pollution_rate": 0.1579,
+    "margin_mean": 0.1087,
+    "margin_min": -0.0662,
     "margin_min_probe": "p029",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.1167,
+      "margin": 0.2417,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0286,
+      "margin": 0.1536,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.1579,
+      "margin": 0.1881,
       "type": "distinct-fact"
      },
      "p009": {
@@ -369,49 +362,44 @@
      },
      "p018": {
       "hit5": true,
-      "margin": -0.0303,
-      "type": "shared-word",
-      "case_b": true
+      "margin": 0.0947,
+      "type": "shared-word"
      },
      "p017": {
       "hit5": true,
-      "margin": -0.1415,
+      "margin": -0.0165,
       "type": "shared-word",
       "case_b": true
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0954,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0296,
+      "type": "paraphrase-samefact"
      },
      "p020": {
       "hit5": true,
-      "margin": -0.1546,
+      "margin": -0.0296,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p029": {
       "hit5": true,
-      "margin": -0.0861,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0389,
+      "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": -0.0991,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0259,
+      "type": "paraphrase-samefact"
      },
      "p022": {
       "hit5": true,
-      "margin": -0.0236,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.1014,
+      "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": -0.1912,
+      "margin": -0.0662,
       "type": "paraphrase-samefact",
       "case_b": true
      },
@@ -446,10 +434,10 @@
     "probes": 12,
     "recall_at_5": 0.75,
     "recall_at_10": 0.75,
-    "mrr": 0.5069,
+    "mrr": 0.625,
     "anti_interference": 0.6216,
     "anti_measured_probes": 10,
-    "diversity": 0.6833,
+    "diversity": 0.6,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -464,12 +452,12 @@
      "shared-word": {
       "n": 1,
       "recall_at_5": 1,
-      "mrr": 0.5
+      "mrr": 1
      },
      "paraphrase-samefact": {
       "n": 4,
       "recall_at_5": 1,
-      "mrr": 0.521
+      "mrr": 0.75
      },
      "cross-lang-true": {
       "n": 2,
@@ -483,20 +471,20 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 5,
-    "pollution_rate": 0.4167,
-    "margin_mean": -0.0366,
-    "margin_min": -0.1883,
+    "case_b_count": 3,
+    "pollution_rate": 0.25,
+    "margin_mean": 0.0665,
+    "margin_min": -0.0633,
     "margin_min_probe": "p028",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0701,
+      "margin": 0.1951,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0196,
+      "margin": 0.1446,
       "type": "distinct-fact"
      },
      "p012": {
@@ -512,32 +500,30 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.0764,
-      "type": "shared-word",
-      "case_b": true
+      "margin": 0.0486,
+      "type": "shared-word"
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0623,
+      "margin": 0.2406,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": -0.1883,
+      "margin": -0.0633,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p023": {
       "hit5": true,
-      "margin": -0.1764,
+      "margin": -0.0514,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p031": {
       "hit5": true,
-      "margin": -0.0249,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.1001,
+      "type": "paraphrase-samefact"
      },
      "p039": {
       "hit5": false,
@@ -560,10 +546,10 @@
   "max_idf_semantic": {
    "train": {
     "probes": 19,
-    "recall_at_5": 0.8947,
-    "recall_at_10": 0.8947,
-    "mrr": 0.7895,
-    "anti_interference": 0.6602,
+    "recall_at_5": 0.9474,
+    "recall_at_10": 0.9474,
+    "mrr": 0.8263,
+    "anti_interference": 0.6813,
     "anti_measured_probes": 17,
     "diversity": 0.6632,
     "per_type": {
@@ -579,13 +565,13 @@
      },
      "shared-word": {
       "n": 2,
-      "recall_at_5": 0,
-      "mrr": 0
+      "recall_at_5": 0.5,
+      "mrr": 0.1
      },
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.833
+      "mrr": 0.917
      },
      "cross-lang-true": {
       "n": 2,
@@ -606,23 +592,23 @@
     "case_a_count": 0,
     "case_b_count": 2,
     "pollution_rate": 0.1053,
-    "margin_mean": 0.0514,
-    "margin_min": -0.0226,
+    "margin_mean": 0.0544,
+    "margin_min": -0.1963,
     "margin_min_probe": "p018",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.0576,
+      "margin": 0.0657,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0375,
+      "margin": 0.0455,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.0334,
+      "margin": 0.0415,
       "type": "distinct-fact"
      },
      "p009": {
@@ -646,40 +632,40 @@
       "type": "shared-word"
      },
      "p017": {
-      "hit5": false,
-      "margin": null,
-      "type": "shared-word"
+      "hit5": true,
+      "margin": -0.1963,
+      "type": "shared-word",
+      "case_b": true
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0226,
+      "margin": -0.0145,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p020": {
       "hit5": true,
-      "margin": 0.0203,
+      "margin": 0.0284,
       "type": "paraphrase-samefact"
      },
      "p029": {
       "hit5": true,
-      "margin": -0.004,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.2346,
+      "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": 0.0034,
+      "margin": 0.0115,
       "type": "paraphrase-samefact"
      },
      "p022": {
       "hit5": true,
-      "margin": 0.0147,
+      "margin": 0.0228,
       "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": 0.2276,
+      "margin": 0.2357,
       "type": "paraphrase-samefact"
      },
      "p034": {
@@ -714,9 +700,9 @@
     "recall_at_5": 1,
     "recall_at_10": 1,
     "mrr": 0.7806,
-    "anti_interference": 0.6049,
+    "anti_interference": 0.6192,
     "anti_measured_probes": 10,
-    "diversity": 0.6667,
+    "diversity": 0.6333,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -752,18 +738,18 @@
     "case_a_count": 0,
     "case_b_count": 4,
     "pollution_rate": 0.3333,
-    "margin_mean": -0.0093,
+    "margin_mean": -0.0036,
     "margin_min": -0.2577,
     "margin_min_probe": "p035",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0155,
+      "margin": 0.0236,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0466,
+      "margin": 0.0546,
       "type": "distinct-fact"
      },
      "p012": {
@@ -779,28 +765,28 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.157,
+      "margin": -0.1489,
       "type": "shared-word",
       "case_b": true
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0461,
+      "margin": 0.066,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": 0.0038,
+      "margin": 0.0118,
       "type": "paraphrase-samefact"
      },
      "p023": {
       "hit5": true,
-      "margin": 0.0149,
+      "margin": 0.023,
       "type": "paraphrase-samefact"
      },
      "p031": {
       "hit5": true,
-      "margin": 0.007,
+      "margin": 0.0151,
       "type": "paraphrase-samefact"
      },
      "p039": {
@@ -826,10 +812,10 @@
   "rrf_idf_semantic": {
    "train": {
     "probes": 19,
-    "recall_at_5": 0.8947,
-    "recall_at_10": 0.8947,
-    "mrr": 0.7895,
-    "anti_interference": 0.6602,
+    "recall_at_5": 0.9474,
+    "recall_at_10": 0.9474,
+    "mrr": 0.8263,
+    "anti_interference": 0.6813,
     "anti_measured_probes": 17,
     "diversity": 0.6632,
     "per_type": {
@@ -845,13 +831,13 @@
      },
      "shared-word": {
       "n": 2,
-      "recall_at_5": 0,
-      "mrr": 0
+      "recall_at_5": 0.5,
+      "mrr": 0.1
      },
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.833
+      "mrr": 0.917
      },
      "cross-lang-true": {
       "n": 2,
@@ -872,23 +858,23 @@
     "case_a_count": 0,
     "case_b_count": 2,
     "pollution_rate": 0.1053,
-    "margin_mean": 0.0514,
-    "margin_min": -0.0226,
+    "margin_mean": 0.0544,
+    "margin_min": -0.1963,
     "margin_min_probe": "p018",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.0576,
+      "margin": 0.0657,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0375,
+      "margin": 0.0455,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.0334,
+      "margin": 0.0415,
       "type": "distinct-fact"
      },
      "p009": {
@@ -912,40 +898,40 @@
       "type": "shared-word"
      },
      "p017": {
-      "hit5": false,
-      "margin": null,
-      "type": "shared-word"
+      "hit5": true,
+      "margin": -0.1963,
+      "type": "shared-word",
+      "case_b": true
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0226,
+      "margin": -0.0145,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p020": {
       "hit5": true,
-      "margin": 0.0203,
+      "margin": 0.0284,
       "type": "paraphrase-samefact"
      },
      "p029": {
       "hit5": true,
-      "margin": -0.004,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.2346,
+      "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": 0.0034,
+      "margin": 0.0115,
       "type": "paraphrase-samefact"
      },
      "p022": {
       "hit5": true,
-      "margin": 0.0147,
+      "margin": 0.0228,
       "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": 0.2276,
+      "margin": 0.2357,
       "type": "paraphrase-samefact"
      },
      "p034": {
@@ -980,9 +966,9 @@
     "recall_at_5": 1,
     "recall_at_10": 1,
     "mrr": 0.7806,
-    "anti_interference": 0.6049,
+    "anti_interference": 0.6192,
     "anti_measured_probes": 10,
-    "diversity": 0.6667,
+    "diversity": 0.6333,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -1018,18 +1004,18 @@
     "case_a_count": 0,
     "case_b_count": 4,
     "pollution_rate": 0.3333,
-    "margin_mean": -0.0093,
+    "margin_mean": -0.0036,
     "margin_min": -0.2577,
     "margin_min_probe": "p035",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0155,
+      "margin": 0.0236,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0466,
+      "margin": 0.0546,
       "type": "distinct-fact"
      },
      "p012": {
@@ -1045,28 +1031,28 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.157,
+      "margin": -0.1489,
       "type": "shared-word",
       "case_b": true
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0461,
+      "margin": 0.066,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": 0.0038,
+      "margin": 0.0118,
       "type": "paraphrase-samefact"
      },
      "p023": {
       "hit5": true,
-      "margin": 0.0149,
+      "margin": 0.023,
       "type": "paraphrase-samefact"
      },
      "p031": {
       "hit5": true,
-      "margin": 0.007,
+      "margin": 0.0151,
       "type": "paraphrase-samefact"
      },
      "p039": {
@@ -1094,10 +1080,10 @@
     "probes": 19,
     "recall_at_5": 0.8947,
     "recall_at_10": 0.8947,
-    "mrr": 0.7316,
-    "anti_interference": 0.6785,
+    "mrr": 0.7579,
+    "anti_interference": 0.6869,
     "anti_measured_probes": 17,
-    "diversity": 0.7158,
+    "diversity": 0.6842,
     "per_type": {
      "distinct-fact": {
       "n": 3,
@@ -1117,7 +1103,7 @@
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.75
+      "mrr": 0.833
      },
      "cross-lang-true": {
       "n": 2,
@@ -1136,25 +1122,25 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 5,
-    "pollution_rate": 0.2632,
-    "margin_mean": 0.0273,
-    "margin_min": -0.1929,
+    "case_b_count": 4,
+    "pollution_rate": 0.2105,
+    "margin_mean": 0.0415,
+    "margin_min": -0.1864,
     "margin_min_probe": "p017",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.0561,
+      "margin": 0.0625,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0416,
+      "margin": 0.048,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.0329,
+      "margin": 0.0393,
       "type": "distinct-fact"
      },
      "p009": {
@@ -1174,47 +1160,46 @@
      },
      "p018": {
       "hit5": true,
-      "margin": -0.1823,
+      "margin": -0.1759,
       "type": "shared-word",
       "case_b": true
      },
      "p017": {
       "hit5": true,
-      "margin": -0.1929,
+      "margin": -0.1864,
       "type": "shared-word",
       "case_b": true
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0119,
+      "margin": -0.0055,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p020": {
       "hit5": true,
-      "margin": 0.0043,
+      "margin": 0.0108,
       "type": "paraphrase-samefact"
      },
      "p029": {
       "hit5": true,
-      "margin": -0.0003,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.1783,
+      "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": -0.0124,
+      "margin": -0.0059,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p022": {
       "hit5": true,
-      "margin": 0.003,
+      "margin": 0.0094,
       "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": 0.1642,
+      "margin": 0.1706,
       "type": "paraphrase-samefact"
      },
      "p034": {
@@ -1248,10 +1233,10 @@
     "probes": 12,
     "recall_at_5": 0.8333,
     "recall_at_10": 0.8333,
-    "mrr": 0.6528,
-    "anti_interference": 0.6049,
+    "mrr": 0.6944,
+    "anti_interference": 0.6192,
     "anti_measured_probes": 10,
-    "diversity": 0.6833,
+    "diversity": 0.65,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -1271,7 +1256,7 @@
      "paraphrase-samefact": {
       "n": 4,
       "recall_at_5": 1,
-      "mrr": 0.75
+      "mrr": 0.875
      },
      "cross-lang-true": {
       "n": 2,
@@ -1285,20 +1270,20 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 4,
-    "pollution_rate": 0.3333,
-    "margin_mean": 0.0232,
-    "margin_min": -0.1144,
+    "case_b_count": 3,
+    "pollution_rate": 0.25,
+    "margin_mean": 0.0304,
+    "margin_min": -0.1079,
     "margin_min_probe": "p015",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0154,
+      "margin": 0.0219,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0463,
+      "margin": 0.0528,
       "type": "distinct-fact"
      },
      "p012": {
@@ -1314,30 +1299,29 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.1144,
+      "margin": -0.1079,
       "type": "shared-word",
       "case_b": true
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0433,
+      "margin": 0.076,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": -0.0033,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0031,
+      "type": "paraphrase-samefact"
      },
      "p023": {
       "hit5": true,
-      "margin": -0.0112,
+      "margin": -0.0048,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p031": {
       "hit5": true,
-      "margin": 0.0027,
+      "margin": 0.0091,
       "type": "paraphrase-samefact"
      },
      "p039": {
@@ -1363,10 +1347,10 @@
     "probes": 19,
     "recall_at_5": 0.8947,
     "recall_at_10": 0.8947,
-    "mrr": 0.8421,
-    "anti_interference": 0.6529,
+    "mrr": 0.8684,
+    "anti_interference": 0.6784,
     "anti_measured_probes": 17,
-    "diversity": 0.6632,
+    "diversity": 0.6421,
     "per_type": {
      "distinct-fact": {
       "n": 3,
@@ -1386,7 +1370,7 @@
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.833
+      "mrr": 0.917
      },
      "cross-lang-true": {
       "n": 2,
@@ -1405,25 +1389,25 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 2,
-    "pollution_rate": 0.1053,
-    "margin_mean": 0.0939,
-    "margin_min": -0.0423,
+    "case_b_count": 1,
+    "pollution_rate": 0.0526,
+    "margin_mean": 0.12,
+    "margin_min": -0.0358,
     "margin_min_probe": "p018",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.0742,
+      "margin": 0.0807,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0393,
+      "margin": 0.0458,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.042,
+      "margin": 0.0538,
       "type": "distinct-fact"
      },
      "p009": {
@@ -1453,34 +1437,33 @@
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0423,
+      "margin": -0.0358,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p020": {
       "hit5": true,
-      "margin": 0.0444,
+      "margin": 0.0509,
       "type": "paraphrase-samefact"
      },
      "p029": {
       "hit5": true,
-      "margin": -0.0094,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.3783,
+      "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": 0.0207,
+      "margin": 0.0271,
       "type": "paraphrase-samefact"
      },
      "p022": {
       "hit5": true,
-      "margin": 0.0324,
+      "margin": 0.0388,
       "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": 0.3821,
+      "margin": 0.3885,
       "type": "paraphrase-samefact"
      },
      "p034": {
@@ -1515,9 +1498,9 @@
     "recall_at_5": 1,
     "recall_at_10": 1,
     "mrr": 0.7986,
-    "anti_interference": 0.5882,
+    "anti_interference": 0.6025,
     "anti_measured_probes": 10,
-    "diversity": 0.65,
+    "diversity": 0.6167,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -1553,18 +1536,18 @@
     "case_a_count": 0,
     "case_b_count": 4,
     "pollution_rate": 0.3333,
-    "margin_mean": 0.0073,
-    "margin_min": -0.2624,
+    "margin_mean": 0.0119,
+    "margin_min": -0.2559,
     "margin_min_probe": "p015",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0218,
+      "margin": 0.0282,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0654,
+      "margin": 0.0719,
       "type": "distinct-fact"
      },
      "p012": {
@@ -1580,28 +1563,28 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.2624,
+      "margin": -0.2559,
       "type": "shared-word",
       "case_b": true
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0657,
+      "margin": 0.076,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": 0.0096,
+      "margin": 0.016,
       "type": "paraphrase-samefact"
      },
      "p023": {
       "hit5": true,
-      "margin": 0.0471,
+      "margin": 0.0535,
       "type": "paraphrase-samefact"
      },
      "p031": {
       "hit5": true,
-      "margin": 0.0087,
+      "margin": 0.0206,
       "type": "paraphrase-samefact"
      },
      "p039": {
@@ -1629,10 +1612,10 @@
     "probes": 19,
     "recall_at_5": 0.8947,
     "recall_at_10": 0.8947,
-    "mrr": 0.6816,
-    "anti_interference": 0.6785,
+    "mrr": 0.7342,
+    "anti_interference": 0.6869,
     "anti_measured_probes": 17,
-    "diversity": 0.7263,
+    "diversity": 0.6947,
     "per_type": {
      "distinct-fact": {
       "n": 3,
@@ -1652,7 +1635,7 @@
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.667
+      "mrr": 0.833
      },
      "cross-lang-true": {
       "n": 2,
@@ -1671,25 +1654,25 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 7,
-    "pollution_rate": 0.3684,
-    "margin_mean": 0.0194,
-    "margin_min": -0.19,
+    "case_b_count": 5,
+    "pollution_rate": 0.2632,
+    "margin_mean": 0.0308,
+    "margin_min": -0.1846,
     "margin_min_probe": "p017",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.0545,
+      "margin": 0.0599,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0373,
+      "margin": 0.0427,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.0325,
+      "margin": 0.0379,
       "type": "distinct-fact"
      },
      "p009": {
@@ -1710,48 +1693,46 @@
      },
      "p018": {
       "hit5": true,
-      "margin": -0.1722,
+      "margin": -0.1668,
       "type": "shared-word",
       "case_b": true
      },
      "p017": {
       "hit5": true,
-      "margin": -0.19,
+      "margin": -0.1846,
       "type": "shared-word",
       "case_b": true
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0048,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0006,
+      "type": "paraphrase-samefact"
      },
      "p020": {
       "hit5": true,
-      "margin": -0.0063,
+      "margin": -0.001,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p029": {
       "hit5": true,
-      "margin": 0.0022,
+      "margin": 0.1408,
       "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": -0.023,
+      "margin": -0.0176,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p022": {
       "hit5": true,
-      "margin": -0.0048,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0005,
+      "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": 0.1219,
+      "margin": 0.1273,
       "type": "paraphrase-samefact"
      },
      "p034": {
@@ -1785,10 +1766,10 @@
     "probes": 12,
     "recall_at_5": 0.8333,
     "recall_at_10": 0.8333,
-    "mrr": 0.6111,
-    "anti_interference": 0.6049,
+    "mrr": 0.6528,
+    "anti_interference": 0.6192,
     "anti_measured_probes": 10,
-    "diversity": 0.6833,
+    "diversity": 0.65,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -1808,7 +1789,7 @@
      "paraphrase-samefact": {
       "n": 4,
       "recall_at_5": 1,
-      "mrr": 0.625
+      "mrr": 0.75
      },
      "cross-lang-true": {
       "n": 2,
@@ -1822,20 +1803,20 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 5,
-    "pollution_rate": 0.4167,
-    "margin_mean": 0.018,
-    "margin_min": -0.0978,
+    "case_b_count": 4,
+    "pollution_rate": 0.3333,
+    "margin_mean": 0.0253,
+    "margin_min": -0.0925,
     "margin_min_probe": "p015",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0154,
+      "margin": 0.0208,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0462,
+      "margin": 0.0516,
       "type": "distinct-fact"
      },
      "p012": {
@@ -1851,32 +1832,31 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.0978,
+      "margin": -0.0925,
       "type": "shared-word",
       "case_b": true
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0413,
+      "margin": 0.0827,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": -0.0081,
+      "margin": -0.0027,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p023": {
       "hit5": true,
-      "margin": -0.0287,
+      "margin": -0.0233,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p031": {
       "hit5": true,
-      "margin": -0.0002,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0052,
+      "type": "paraphrase-samefact"
      },
      "p039": {
       "hit5": true,
@@ -1901,10 +1881,10 @@
     "probes": 19,
     "recall_at_5": 0.8947,
     "recall_at_10": 0.8947,
-    "mrr": 0.7895,
-    "anti_interference": 0.6602,
+    "mrr": 0.8158,
+    "anti_interference": 0.6858,
     "anti_measured_probes": 17,
-    "diversity": 0.6632,
+    "diversity": 0.6421,
     "per_type": {
      "distinct-fact": {
       "n": 3,
@@ -1924,7 +1904,7 @@
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.833
+      "mrr": 0.917
      },
      "cross-lang-true": {
       "n": 2,
@@ -1943,25 +1923,25 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 2,
-    "pollution_rate": 0.1053,
-    "margin_mean": 0.0685,
-    "margin_min": -0.0301,
+    "case_b_count": 1,
+    "pollution_rate": 0.0526,
+    "margin_mean": 0.0894,
+    "margin_min": -0.0247,
     "margin_min_probe": "p018",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.0768,
+      "margin": 0.0822,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0499,
+      "margin": 0.0553,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.0446,
+      "margin": 0.0499,
       "type": "distinct-fact"
      },
      "p009": {
@@ -1991,34 +1971,33 @@
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0301,
+      "margin": -0.0247,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p020": {
       "hit5": true,
-      "margin": 0.0271,
+      "margin": 0.0324,
       "type": "paraphrase-samefact"
      },
      "p029": {
       "hit5": true,
-      "margin": -0.0054,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.3075,
+      "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": 0.0046,
+      "margin": 0.01,
       "type": "paraphrase-samefact"
      },
      "p022": {
       "hit5": true,
-      "margin": 0.0196,
+      "margin": 0.025,
       "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": 0.3035,
+      "margin": 0.3089,
       "type": "paraphrase-samefact"
      },
      "p034": {
@@ -2053,9 +2032,9 @@
     "recall_at_5": 1,
     "recall_at_10": 1,
     "mrr": 0.7806,
-    "anti_interference": 0.6049,
+    "anti_interference": 0.6317,
     "anti_measured_probes": 10,
-    "diversity": 0.6667,
+    "diversity": 0.6333,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -2091,18 +2070,18 @@
     "case_a_count": 0,
     "case_b_count": 4,
     "pollution_rate": 0.3333,
-    "margin_mean": -0.0124,
+    "margin_mean": -0.0079,
     "margin_min": -0.3436,
     "margin_min_probe": "p035",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0207,
+      "margin": 0.026,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0621,
+      "margin": 0.0675,
       "type": "distinct-fact"
      },
      "p012": {
@@ -2118,28 +2097,28 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.2093,
+      "margin": -0.2039,
       "type": "shared-word",
       "case_b": true
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0615,
+      "margin": 0.0827,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": 0.005,
+      "margin": 0.0104,
       "type": "paraphrase-samefact"
      },
      "p023": {
       "hit5": true,
-      "margin": 0.0199,
+      "margin": 0.0253,
       "type": "paraphrase-samefact"
      },
      "p031": {
       "hit5": true,
-      "margin": 0.0093,
+      "margin": 0.0147,
       "type": "paraphrase-samefact"
      },
      "p039": {
@@ -2165,10 +2144,10 @@
   "rrf_e2": {
    "train": {
     "probes": 19,
-    "recall_at_5": 0.8947,
-    "recall_at_10": 0.8947,
-    "mrr": 0.7895,
-    "anti_interference": 0.6602,
+    "recall_at_5": 0.9474,
+    "recall_at_10": 0.9474,
+    "mrr": 0.8263,
+    "anti_interference": 0.6813,
     "anti_measured_probes": 17,
     "diversity": 0.6632,
     "per_type": {
@@ -2184,13 +2163,13 @@
      },
      "shared-word": {
       "n": 2,
-      "recall_at_5": 0,
-      "mrr": 0
+      "recall_at_5": 0.5,
+      "mrr": 0.1
      },
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.833
+      "mrr": 0.917
      },
      "cross-lang-true": {
       "n": 2,
@@ -2211,23 +2190,23 @@
     "case_a_count": 0,
     "case_b_count": 2,
     "pollution_rate": 0.1053,
-    "margin_mean": 0.0514,
-    "margin_min": -0.0226,
+    "margin_mean": 0.0544,
+    "margin_min": -0.1963,
     "margin_min_probe": "p018",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.0576,
+      "margin": 0.0657,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0375,
+      "margin": 0.0455,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.0334,
+      "margin": 0.0415,
       "type": "distinct-fact"
      },
      "p009": {
@@ -2251,40 +2230,40 @@
       "type": "shared-word"
      },
      "p017": {
-      "hit5": false,
-      "margin": null,
-      "type": "shared-word"
+      "hit5": true,
+      "margin": -0.1963,
+      "type": "shared-word",
+      "case_b": true
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0226,
+      "margin": -0.0145,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p020": {
       "hit5": true,
-      "margin": 0.0203,
+      "margin": 0.0284,
       "type": "paraphrase-samefact"
      },
      "p029": {
       "hit5": true,
-      "margin": -0.004,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.2346,
+      "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": 0.0034,
+      "margin": 0.0115,
       "type": "paraphrase-samefact"
      },
      "p022": {
       "hit5": true,
-      "margin": 0.0147,
+      "margin": 0.0228,
       "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": 0.2276,
+      "margin": 0.2357,
       "type": "paraphrase-samefact"
      },
      "p034": {
@@ -2319,9 +2298,9 @@
     "recall_at_5": 1,
     "recall_at_10": 1,
     "mrr": 0.7806,
-    "anti_interference": 0.6049,
+    "anti_interference": 0.6192,
     "anti_measured_probes": 10,
-    "diversity": 0.6667,
+    "diversity": 0.6333,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -2357,18 +2336,18 @@
     "case_a_count": 0,
     "case_b_count": 4,
     "pollution_rate": 0.3333,
-    "margin_mean": -0.0093,
+    "margin_mean": -0.0036,
     "margin_min": -0.2577,
     "margin_min_probe": "p035",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0155,
+      "margin": 0.0236,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0466,
+      "margin": 0.0546,
       "type": "distinct-fact"
      },
      "p012": {
@@ -2384,28 +2363,28 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.157,
+      "margin": -0.1489,
       "type": "shared-word",
       "case_b": true
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0461,
+      "margin": 0.066,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": 0.0038,
+      "margin": 0.0118,
       "type": "paraphrase-samefact"
      },
      "p023": {
       "hit5": true,
-      "margin": 0.0149,
+      "margin": 0.023,
       "type": "paraphrase-samefact"
      },
      "p031": {
       "hit5": true,
-      "margin": 0.007,
+      "margin": 0.0151,
       "type": "paraphrase-samefact"
      },
      "p039": {
@@ -2433,10 +2412,10 @@
     "probes": 19,
     "recall_at_5": 0.8947,
     "recall_at_10": 0.8947,
-    "mrr": 0.7632,
-    "anti_interference": 0.647,
+    "mrr": 0.7895,
+    "anti_interference": 0.6554,
     "anti_measured_probes": 17,
-    "diversity": 0.6947,
+    "diversity": 0.6842,
     "per_type": {
      "distinct-fact": {
       "n": 3,
@@ -2456,7 +2435,7 @@
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.833
+      "mrr": 0.917
      },
      "cross-lang-true": {
       "n": 2,
@@ -2475,25 +2454,25 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 3,
-    "pollution_rate": 0.1579,
-    "margin_mean": 0.0381,
-    "margin_min": -0.0456,
+    "case_b_count": 2,
+    "pollution_rate": 0.1053,
+    "margin_mean": 0.0579,
+    "margin_min": -0.0376,
     "margin_min_probe": "p018",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.0469,
+      "margin": 0.055,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0234,
+      "margin": 0.0315,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.0271,
+      "margin": 0.0422,
       "type": "distinct-fact"
      },
      "p009": {
@@ -2524,34 +2503,33 @@
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0456,
+      "margin": -0.0376,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p020": {
       "hit5": true,
-      "margin": 0.0031,
+      "margin": 0.0111,
       "type": "paraphrase-samefact"
      },
      "p029": {
       "hit5": true,
-      "margin": -0.0231,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.231,
+      "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": 0,
+      "margin": 0.0151,
       "type": "paraphrase-samefact"
      },
      "p022": {
       "hit5": true,
-      "margin": 0.0036,
+      "margin": 0.0151,
       "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": 0.2383,
+      "margin": 0.2463,
       "type": "paraphrase-samefact"
      },
      "p034": {
@@ -2585,10 +2563,10 @@
     "probes": 12,
     "recall_at_5": 0.9167,
     "recall_at_10": 0.9167,
-    "mrr": 0.6347,
-    "anti_interference": 0.5882,
+    "mrr": 0.7389,
+    "anti_interference": 0.6025,
     "anti_measured_probes": 10,
-    "diversity": 0.6167,
+    "diversity": 0.5833,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -2603,12 +2581,12 @@
      "shared-word": {
       "n": 1,
       "recall_at_5": 1,
-      "mrr": 0.25
+      "mrr": 0.333
      },
      "paraphrase-samefact": {
       "n": 4,
       "recall_at_5": 1,
-      "mrr": 0.708
+      "mrr": 1
      },
      "cross-lang-true": {
       "n": 2,
@@ -2622,20 +2600,20 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 5,
-    "pollution_rate": 0.4167,
-    "margin_mean": -0.0092,
+    "case_b_count": 3,
+    "pollution_rate": 0.25,
+    "margin_mean": -0.0009,
     "margin_min": -0.2617,
     "margin_min_probe": "p035",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0234,
+      "margin": 0.0315,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0499,
+      "margin": 0.058,
       "type": "distinct-fact"
      },
      "p012": {
@@ -2651,31 +2629,29 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.1748,
+      "margin": -0.1667,
       "type": "shared-word",
       "case_b": true
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0265,
+      "margin": 0.0371,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": -0.0074,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0006,
+      "type": "paraphrase-samefact"
      },
      "p023": {
       "hit5": true,
-      "margin": 0.0182,
+      "margin": 0.0262,
       "type": "paraphrase-samefact"
      },
      "p031": {
       "hit5": true,
-      "margin": -0.0221,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0187,
+      "type": "paraphrase-samefact"
      },
      "p039": {
       "hit5": true,
@@ -2701,10 +2677,10 @@
     "probes": 19,
     "recall_at_5": 0.8947,
     "recall_at_10": 0.8947,
-    "mrr": 0.7632,
-    "anti_interference": 0.647,
+    "mrr": 0.7895,
+    "anti_interference": 0.6554,
     "anti_measured_probes": 17,
-    "diversity": 0.6947,
+    "diversity": 0.6842,
     "per_type": {
      "distinct-fact": {
       "n": 3,
@@ -2724,7 +2700,7 @@
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.833
+      "mrr": 0.917
      },
      "cross-lang-true": {
       "n": 2,
@@ -2743,25 +2719,25 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 3,
-    "pollution_rate": 0.1579,
-    "margin_mean": 0.0381,
-    "margin_min": -0.0456,
+    "case_b_count": 2,
+    "pollution_rate": 0.1053,
+    "margin_mean": 0.0579,
+    "margin_min": -0.0376,
     "margin_min_probe": "p018",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.0469,
+      "margin": 0.055,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0234,
+      "margin": 0.0315,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.0271,
+      "margin": 0.0422,
       "type": "distinct-fact"
      },
      "p009": {
@@ -2792,34 +2768,33 @@
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0456,
+      "margin": -0.0376,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p020": {
       "hit5": true,
-      "margin": 0.0031,
+      "margin": 0.0111,
       "type": "paraphrase-samefact"
      },
      "p029": {
       "hit5": true,
-      "margin": -0.0231,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.231,
+      "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": 0,
+      "margin": 0.0151,
       "type": "paraphrase-samefact"
      },
      "p022": {
       "hit5": true,
-      "margin": 0.0036,
+      "margin": 0.0151,
       "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": 0.2383,
+      "margin": 0.2463,
       "type": "paraphrase-samefact"
      },
      "p034": {
@@ -2853,10 +2828,10 @@
     "probes": 12,
     "recall_at_5": 0.9167,
     "recall_at_10": 0.9167,
-    "mrr": 0.6347,
-    "anti_interference": 0.5882,
+    "mrr": 0.7389,
+    "anti_interference": 0.6025,
     "anti_measured_probes": 10,
-    "diversity": 0.6167,
+    "diversity": 0.5833,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -2871,12 +2846,12 @@
      "shared-word": {
       "n": 1,
       "recall_at_5": 1,
-      "mrr": 0.25
+      "mrr": 0.333
      },
      "paraphrase-samefact": {
       "n": 4,
       "recall_at_5": 1,
-      "mrr": 0.708
+      "mrr": 1
      },
      "cross-lang-true": {
       "n": 2,
@@ -2890,20 +2865,20 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 5,
-    "pollution_rate": 0.4167,
-    "margin_mean": -0.0092,
+    "case_b_count": 3,
+    "pollution_rate": 0.25,
+    "margin_mean": -0.0009,
     "margin_min": -0.2617,
     "margin_min_probe": "p035",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0234,
+      "margin": 0.0315,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0499,
+      "margin": 0.058,
       "type": "distinct-fact"
      },
      "p012": {
@@ -2919,31 +2894,29 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.1748,
+      "margin": -0.1667,
       "type": "shared-word",
       "case_b": true
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0265,
+      "margin": 0.0371,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": -0.0074,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0006,
+      "type": "paraphrase-samefact"
      },
      "p023": {
       "hit5": true,
-      "margin": 0.0182,
+      "margin": 0.0262,
       "type": "paraphrase-samefact"
      },
      "p031": {
       "hit5": true,
-      "margin": -0.0221,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0187,
+      "type": "paraphrase-samefact"
      },
      "p039": {
       "hit5": true,
@@ -2967,10 +2940,10 @@
   "rrf_e2_noidf": {
    "train": {
     "probes": 19,
-    "recall_at_5": 0.8947,
-    "recall_at_10": 0.8947,
-    "mrr": 0.7895,
-    "anti_interference": 0.6602,
+    "recall_at_5": 0.9474,
+    "recall_at_10": 0.9474,
+    "mrr": 0.8263,
+    "anti_interference": 0.6813,
     "anti_measured_probes": 17,
     "diversity": 0.6632,
     "per_type": {
@@ -2986,13 +2959,13 @@
      },
      "shared-word": {
       "n": 2,
-      "recall_at_5": 0,
-      "mrr": 0
+      "recall_at_5": 0.5,
+      "mrr": 0.1
      },
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.833
+      "mrr": 0.917
      },
      "cross-lang-true": {
       "n": 2,
@@ -3013,23 +2986,23 @@
     "case_a_count": 0,
     "case_b_count": 2,
     "pollution_rate": 0.1053,
-    "margin_mean": 0.0514,
-    "margin_min": -0.0226,
+    "margin_mean": 0.0544,
+    "margin_min": -0.1963,
     "margin_min_probe": "p018",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.0576,
+      "margin": 0.0657,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0375,
+      "margin": 0.0455,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.0334,
+      "margin": 0.0415,
       "type": "distinct-fact"
      },
      "p009": {
@@ -3053,40 +3026,40 @@
       "type": "shared-word"
      },
      "p017": {
-      "hit5": false,
-      "margin": null,
-      "type": "shared-word"
+      "hit5": true,
+      "margin": -0.1963,
+      "type": "shared-word",
+      "case_b": true
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0226,
+      "margin": -0.0145,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p020": {
       "hit5": true,
-      "margin": 0.0203,
+      "margin": 0.0284,
       "type": "paraphrase-samefact"
      },
      "p029": {
       "hit5": true,
-      "margin": -0.004,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.2346,
+      "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": 0.0034,
+      "margin": 0.0115,
       "type": "paraphrase-samefact"
      },
      "p022": {
       "hit5": true,
-      "margin": 0.0147,
+      "margin": 0.0228,
       "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": 0.2276,
+      "margin": 0.2357,
       "type": "paraphrase-samefact"
      },
      "p034": {
@@ -3121,9 +3094,9 @@
     "recall_at_5": 1,
     "recall_at_10": 1,
     "mrr": 0.7806,
-    "anti_interference": 0.6049,
+    "anti_interference": 0.6192,
     "anti_measured_probes": 10,
-    "diversity": 0.6667,
+    "diversity": 0.6333,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -3159,18 +3132,18 @@
     "case_a_count": 0,
     "case_b_count": 4,
     "pollution_rate": 0.3333,
-    "margin_mean": -0.0093,
+    "margin_mean": -0.0036,
     "margin_min": -0.2577,
     "margin_min_probe": "p035",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0155,
+      "margin": 0.0236,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0466,
+      "margin": 0.0546,
       "type": "distinct-fact"
      },
      "p012": {
@@ -3186,28 +3159,28 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.157,
+      "margin": -0.1489,
       "type": "shared-word",
       "case_b": true
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0461,
+      "margin": 0.066,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": 0.0038,
+      "margin": 0.0118,
       "type": "paraphrase-samefact"
      },
      "p023": {
       "hit5": true,
-      "margin": 0.0149,
+      "margin": 0.023,
       "type": "paraphrase-samefact"
      },
      "p031": {
       "hit5": true,
-      "margin": 0.007,
+      "margin": 0.0151,
       "type": "paraphrase-samefact"
      },
      "p039": {
@@ -3235,10 +3208,10 @@
     "probes": 19,
     "recall_at_5": 0.8947,
     "recall_at_10": 0.8947,
-    "mrr": 0.7632,
-    "anti_interference": 0.647,
+    "mrr": 0.7895,
+    "anti_interference": 0.6554,
     "anti_measured_probes": 17,
-    "diversity": 0.6947,
+    "diversity": 0.6842,
     "per_type": {
      "distinct-fact": {
       "n": 3,
@@ -3258,7 +3231,7 @@
      "paraphrase-samefact": {
       "n": 6,
       "recall_at_5": 1,
-      "mrr": 0.833
+      "mrr": 0.917
      },
      "cross-lang-true": {
       "n": 2,
@@ -3277,25 +3250,25 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 3,
-    "pollution_rate": 0.1579,
-    "margin_mean": 0.0381,
-    "margin_min": -0.0456,
+    "case_b_count": 2,
+    "pollution_rate": 0.1053,
+    "margin_mean": 0.0579,
+    "margin_min": -0.0376,
     "margin_min_probe": "p018",
     "per_probe": {
      "p004": {
       "hit5": true,
-      "margin": 0.0469,
+      "margin": 0.055,
       "type": "distinct-fact"
      },
      "p006": {
       "hit5": true,
-      "margin": 0.0234,
+      "margin": 0.0315,
       "type": "distinct-fact"
      },
      "p003": {
       "hit5": true,
-      "margin": 0.0271,
+      "margin": 0.0422,
       "type": "distinct-fact"
      },
      "p009": {
@@ -3326,34 +3299,33 @@
      },
      "p025": {
       "hit5": true,
-      "margin": -0.0456,
+      "margin": -0.0376,
       "type": "paraphrase-samefact",
       "case_b": true
      },
      "p020": {
       "hit5": true,
-      "margin": 0.0031,
+      "margin": 0.0111,
       "type": "paraphrase-samefact"
      },
      "p029": {
       "hit5": true,
-      "margin": -0.0231,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.231,
+      "type": "paraphrase-samefact"
      },
      "p024": {
       "hit5": true,
-      "margin": 0,
+      "margin": 0.0151,
       "type": "paraphrase-samefact"
      },
      "p022": {
       "hit5": true,
-      "margin": 0.0036,
+      "margin": 0.0151,
       "type": "paraphrase-samefact"
      },
      "p021": {
       "hit5": true,
-      "margin": 0.2383,
+      "margin": 0.2463,
       "type": "paraphrase-samefact"
      },
      "p034": {
@@ -3387,10 +3359,10 @@
     "probes": 12,
     "recall_at_5": 0.9167,
     "recall_at_10": 0.9167,
-    "mrr": 0.6347,
-    "anti_interference": 0.5882,
+    "mrr": 0.7389,
+    "anti_interference": 0.6025,
     "anti_measured_probes": 10,
-    "diversity": 0.6167,
+    "diversity": 0.5833,
     "per_type": {
      "distinct-fact": {
       "n": 2,
@@ -3405,12 +3377,12 @@
      "shared-word": {
       "n": 1,
       "recall_at_5": 1,
-      "mrr": 0.25
+      "mrr": 0.333
      },
      "paraphrase-samefact": {
       "n": 4,
       "recall_at_5": 1,
-      "mrr": 0.708
+      "mrr": 1
      },
      "cross-lang-true": {
       "n": 2,
@@ -3424,20 +3396,20 @@
      }
     },
     "case_a_count": 0,
-    "case_b_count": 5,
-    "pollution_rate": 0.4167,
-    "margin_mean": -0.0092,
+    "case_b_count": 3,
+    "pollution_rate": 0.25,
+    "margin_mean": -0.0009,
     "margin_min": -0.2617,
     "margin_min_probe": "p035",
     "per_probe": {
      "p002": {
       "hit5": true,
-      "margin": 0.0234,
+      "margin": 0.0315,
       "type": "distinct-fact"
      },
      "p001": {
       "hit5": true,
-      "margin": 0.0499,
+      "margin": 0.058,
       "type": "distinct-fact"
      },
      "p012": {
@@ -3453,31 +3425,29 @@
      },
      "p015": {
       "hit5": true,
-      "margin": -0.1748,
+      "margin": -0.1667,
       "type": "shared-word",
       "case_b": true
      },
      "p032": {
       "hit5": true,
-      "margin": 0.0265,
+      "margin": 0.0371,
       "type": "paraphrase-samefact"
      },
      "p028": {
       "hit5": true,
-      "margin": -0.0074,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0006,
+      "type": "paraphrase-samefact"
      },
      "p023": {
       "hit5": true,
-      "margin": 0.0182,
+      "margin": 0.0262,
       "type": "paraphrase-samefact"
      },
      "p031": {
       "hit5": true,
-      "margin": -0.0221,
-      "type": "paraphrase-samefact",
-      "case_b": true
+      "margin": 0.0187,
+      "type": "paraphrase-samefact"
      },
      "p039": {
       "hit5": true,

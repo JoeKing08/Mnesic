@@ -60,6 +60,21 @@ const BUILTIN_PATTERNS: SecretPattern[] = [
   },
 ];
 
+/**
+ * wave-2 W2-5 detection surface: report which secret patterns a text hits, WITHOUT
+ * redacting — the memory write path is lossless (content stores verbatim), so the
+ * redactor's rewriting behavior is wrong there; only detection is needed. Pattern
+ * names are safe to surface (they describe the shape, never the secret).
+ */
+export function detectSecretPatterns(text: string): string[] {
+  const hits = new Set<string>();
+  for (const p of BUILTIN_PATTERNS) {
+    p.regex.lastIndex = 0;
+    if (p.regex.test(text)) hits.add(p.name);
+  }
+  return [...hits].sort();
+}
+
 export class SlidingWindowRedactor implements RedactionHook {
   private readonly customPatterns: SecretPattern[] = [];
 

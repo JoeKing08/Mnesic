@@ -40,9 +40,118 @@ export function tokenize(text: string): Set<string> {
   return tokens;
 }
 
+// ---------------------------------------------------------------------------
+// proto3.1 wave-1 A节 (signed design: docs/specs/evidence-semantics-proto31.md v3.1):
+// dual-track separation. The ordering track (RankScore) is an opaque object wrapper —
+// TS branding on a bare number was dist-proven toothless (relational comparison of a
+// branded number against a numeric literal COMPILES — branding guards assignment, but
+// the pollution act was never assignment, it is comparison). An object wrapper makes
+// `score < 0.05` a genuine compile error (object vs number are not comparable); ordering
+// internals compare exclusively through compareRank(). The lint layer
+// (scripts/check-architecture.mjs) forbids `.value` in binary comparisons outside this
+// file as belt-and-braces. "Cheap mechanisms grow no teeth."
+// ---------------------------------------------------------------------------
+// runtime-bound (never 'declare' — a declared symbol has no runtime binding and rankScore
+// would throw ReferenceError); not exported, so consumers cannot forge the brand structurally
+const RANK_ONLY: unique symbol = Symbol('rank-ordering-only');
+export interface RankScore {
+  readonly value: number;
+  readonly [RANK_ONLY]: true;
+}
+export function rankScore(value: number): RankScore {
+  return { value, [RANK_ONLY]: true } as RankScore;
+}
+/** descending-order comparator — the ONLY sanctioned numeric consumer of the ordering track */
+export function compareRank(a: RankScore, b: RankScore): number {
+  return b.value - a.value;
+}
+
+/**
+ * The evidence track — CALIBRATED semantics, never "absolute" (wave-1 xiaoc HIGH-1 ruling:
+ * relevance evidence has no absolute scale in principle, only calibrated scales — coverage
+ * is a query-shape-dependent, corpus-relative quantity; raw cosine is a non-zero-base
+ * relative quantity. v0's "absolute semantics" wording committed the same family of error
+ * as the disease it diagnosed).
+ *
+ * Per-component calibration duties and failure boundaries are documented per field.
+ */
+export interface ScoreEvidence {
+  /** query-shape class — single-token queries mathematically inflate coverage (any memory
+   *  containing the token scores coverage 1.0), so the two classes never share one threshold */
+  readonly query_length_class: 'single_token' | 'multi_token';
+  /** IDF-weighted fraction of query tokens covered [0,1] — corpus-relative (IDF drifts with
+   *  corpus composition) and query-shape-dependent: calibrated, never absolute */
+  readonly lexical_coverage: number;
+  /** cosine z-scored against the negative-control distribution of the ACTIVE embedding model
+   *  (0 mean, 1 variance semantics). null when: no semantic channel, no calibration artifact,
+   *  or model-version mismatch — a wrong calibration is more poisonous than none (LOW-3) */
+  readonly semantic_zscore: number | null;
+  /** trust-ceiling-capped importance on the absolute 0..1000 scale — a declared value, not a
+   *  measurement; its semantics do not depend on corpus or query */
+  readonly trust_capped_importance: number;
+  /** true iff importance is at or above the critical floor AND there is any in-domain
+   *  signal (nonzero coverage) — the doctrinal fact itself, never an ordering accident:
+   *  safety-grade memories ride any in-domain signal by the user-ratified lethal-detail
+   *  recall trade, budget-capped downstream (the FLOOR_NOISE_BUDGET guardian) */
+  readonly floor_rider: boolean;
+  /** entity-channel evidence — 1 = query named an entity of this memory,
+   *  2 = lateral activation through a shared first-hop entity; null = none.
+   *  Gate semantics are the xiaoc-ratified three-tier separation (see rankForInput):
+   *  full-trust hop-1 passes outright; attenuated hop-1 folds into coverage as a
+   *  trust-scaled capped additive contribution (self-attested evidence may add points,
+   *  never rule); hop-2 never passes independently but enters the pool on anchor
+   *  guarantee. Annotation implies trust factor > 0 (round-8). */
+  readonly entity_hit: 1 | 2 | null;
+}
+
+/**
+ * Calibration artifact — bench-derived, never a priori (wave-1 A-2: a priori threshold
+ * numbers entering the codebase are a violation; the bench calibration measurement is the
+ * gate item). The artifact ships in-repo produced by the bench dev-split calibration run;
+ * embedding-model upgrades invalidate semantic calibration by version stamp.
+ */
+export interface RetrievalCalibration {
+  readonly version: 1;
+  /** multi_token queries: lexical coverage pass threshold (bench tradeoff-curve work point) */
+  readonly coverage_threshold_multi: number;
+  /** single_token queries: coverage cap — coverage evidence above the cap counts as the cap
+   *  (single-token coverage inflation cannot alone carry an entry past the gate) */
+  readonly coverage_cap_single: number;
+  /** semantic z-score pass threshold — anchored at negative-control p99 (bench-measured) */
+  readonly zscore_threshold: number;
+  /** negative-control cosine distribution per embedding model id — z-score base */
+  readonly semantic_negative_control: Readonly<Record<string, { readonly mean: number; readonly std: number }>>;
+  /** provenance: which bench run produced this artifact */
+  readonly provenance: string;
+}
+
+/**
+ * Embedded fallback calibration — the values mirror the in-repo artifact exactly
+ * (scripts/calibration/retrieval-calibration.json, bench-derived). Duplication is deliberate:
+ * retrieval is a library that must keep functioning when the artifact file is unreadable;
+ * the numbers are bench-derived either way, so no a priori violation. NOTE: until the first
+ * calibration bench run lands (wave-1 A.3 gate item), these are PLACEHOLDER values marked as
+ * uncalibrated in provenance — consumers can read provenance to decide how much to trust them.
+ */
+export const EMBEDDED_CALIBRATION: RetrievalCalibration = {
+  version: 1,
+  coverage_threshold_multi: 0.2,
+  coverage_cap_single: 0.2,
+  zscore_threshold: 2.914,
+  semantic_negative_control: {
+    'sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2': { mean: 0.2009, std: 0.1584 },
+  },
+  provenance: 'mirrors test/fixtures/retrieval-calibration.json — coverage threshold 0.2 anchored at lexical '
+    + 'negative-control p90 0.198 (xiaoc-ratified: organic-noise hygiene role, not adversarial discrimination); '
+    + 'single-token cap directional only — zero single-token probes in dev half',
+};
+
 export interface ScoredMemory {
   readonly entry: MemoryEntry;
-  readonly score: number;
+  /** ordering track — opaque; compare with compareRank only, never threshold it */
+  readonly score: RankScore;
+  /** evidence track — the only legal input to pass/fail decisions */
+  readonly evidence: ScoreEvidence;
   /** which query tokens matched — injected context should be auditable */
   readonly matched_tokens: readonly string[];
   /** which canonical entities matched the query (P4 entity channel) — auditable, RRF-ready */
@@ -137,6 +246,14 @@ export interface InjectOptions {
    * Default true (legacy) until the bench verdict lands.
    */
   readonly importanceInRanking?: boolean;
+  /** wave-1 A节: calibration artifact injection seam (tests/bench sweep calibrated values;
+   *  production uses the embedded bench-derived default). minScore, when passed, overrides
+   *  the coverage threshold — a calibrated-semantics override, NOT an ordering-track threshold. */
+  readonly calibration?: RetrievalCalibration;
+  /** identity of the embedding model backing semanticScorer — negative-control calibration
+   *  is model-versioned; absent or mismatched id degrades semantic_zscore to null (honest
+   *  retreat to the no-semantic channel — a wrong calibration is more poisonous than none) */
+  readonly semanticModelId?: string;
   /** RRF rank constant — larger k softens rank differences; classic default 60 */
   readonly rrfK?: number;
   /** per-channel RRF weights — the precision channel (lexical) weights higher by default */
@@ -191,14 +308,43 @@ function idf(token: string, stats: CorpusStats | undefined): number {
   return Math.log(1 + (stats.size - df + 0.5) / (df + 0.5));
 }
 
-export function scoreEntry(entry: MemoryEntry, queryTokens: Set<string>, nowMs: number, stats?: CorpusStats, options?: { readonly importanceInRanking?: boolean }): ScoredMemory {
-  if (!entry.content) return { entry, score: 0, matched_tokens: [] }; // forgotten tombstone shell
+/** query-shape classification (wave-1 A-2): the count of NON-unigram tokens (latin words +
+ *  CJK bigrams) decides the class — u:-unigrams are noise-insurance filler, not salient query
+ *  shape. single-token queries mathematically inflate coverage (any memory containing the
+ *  token scores full coverage), so the two classes never share one evidentiary weight. */
+export function queryLengthClass(queryTokens: Set<string>): 'single_token' | 'multi_token' {
+  let salient = 0;
+  for (const t of queryTokens) if (!t.startsWith('u:')) salient += 1;
+  return salient <= 1 ? 'single_token' : 'multi_token';
+}
+
+function zeroEvidence(entry: MemoryEntry, qlc: 'single_token' | 'multi_token'): ScoreEvidence {
+  return {
+    query_length_class: qlc,
+    lexical_coverage: 0,
+    semantic_zscore: null,
+    trust_capped_importance: Math.min(1000, Math.max(0, entry.importance)),
+    floor_rider: false,
+    entity_hit: null,
+  };
+}
+
+/** internal raw numerics — the ordering track's pre-wrap computation detail */
+interface ScoreDetail {
+  readonly rawScore: number;
+  readonly coverage: number;
+  readonly floorApplied: boolean;
+  readonly matched: readonly string[];
+}
+
+function scoreEntryDetailed(entry: MemoryEntry, queryTokens: Set<string>, nowMs: number, stats?: CorpusStats, options?: { readonly importanceInRanking?: boolean }): ScoreDetail {
+  if (!entry.content) return { rawScore: 0, coverage: 0, floorApplied: false, matched: [] };
   const entryTokens = tokenize(`${entry.content} ${entry.tags.join(' ')} ${entry.category}`);
   const matched: string[] = [];
   for (const token of queryTokens) {
     if (entryTokens.has(token)) matched.push(token);
   }
-  if (matched.length === 0) return { entry, score: 0, matched_tokens: [] };
+  if (matched.length === 0) return { rawScore: 0, coverage: 0, floorApplied: false, matched: [] };
   // IDF-weighted coverage (P2): raw token coverage treated 'user/了-shaped' corpus-common
   // tokens as equal to discriminative rare ones — a memory sharing three noise tokens
   // outranked one sharing the single decisive entity token. BM25-style inverse document
@@ -227,10 +373,23 @@ export function scoreEntry(entry: MemoryEntry, queryTokens: Set<string>, nowMs: 
   // critical memories occasionally surface on weak evidence; the payoff is that a
   // lethal-detail memory is present when the domain comes up at all. This is the
   // user-ratified trade: false-positive budget buying lethal-detail recall.
+  let floorApplied = false;
   if (entry.importance >= CRITICAL_IMPORTANCE_FLOOR && score < CRITICAL_SCORE_FLOOR) {
     score = CRITICAL_SCORE_FLOOR;
+    floorApplied = true;
   }
-  return { entry, score, matched_tokens: matched.sort() };
+  return { rawScore: score, coverage, floorApplied, matched: matched.sort() };
+}
+
+export function scoreEntry(entry: MemoryEntry, queryTokens: Set<string>, nowMs: number, stats?: CorpusStats, options?: { readonly importanceInRanking?: boolean }): ScoredMemory {
+  const qlc = queryLengthClass(queryTokens);
+  const d = scoreEntryDetailed(entry, queryTokens, nowMs, stats, options);
+  const evidence: ScoreEvidence = {
+    ...zeroEvidence(entry, qlc),
+    lexical_coverage: d.coverage,
+    floor_rider: entry.importance >= CRITICAL_IMPORTANCE_FLOOR && d.coverage > 0,
+  };
+  return { entry, score: rankScore(d.rawScore), evidence, matched_tokens: d.matched };
 }
 
 /**
@@ -352,7 +511,7 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
   if (fusion === 'rrf' && options.semanticScorer) {
     const lexScores = ceilinged.map((entry) => ({
       entry,
-      score: scoreEntry(entry, queryTokens, nowMs, options.useIdf !== false ? corpusStats : undefined, options).score,
+      score: scoreEntryDetailed(entry, queryTokens, nowMs, options.useIdf !== false ? corpusStats : undefined, options).rawScore,
     }));
     const rankAssign = (pairs: Array<{ entry: MemoryEntry; score: number }>, out: Map<MemoryEntry, number>) => {
       const sorted = pairs.filter((p) => p.score > 0).sort((a, b) => b.score - a.score);
@@ -386,10 +545,53 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     }
   }
   const rrfNorm = (weights.lexical + weights.semantic + (weights.entities ?? 0)) / (k + 1);
-  const scored = ceilinged.map((entry) => {
-    const lexical = scoreEntry(entry, queryTokens, nowMs, options.useIdf !== false ? corpusStats : undefined, options);
-    if (!options.semanticScorer || !entry.content) return lexical;
+  // ---------------------------------------------------------------------------
+  // wave-1 A migration: ALL internal arithmetic happens on raw numbers; the
+  // ordering track is wrapped (rankScore) exactly once per entry at the finalize
+  // step, and every pass/fail decision below consumes the EVIDENCE track only.
+  // ---------------------------------------------------------------------------
+  const calibration = options.calibration ?? EMBEDDED_CALIBRATION;
+  const coverageThreshold = options.minScore ?? calibration.coverage_threshold_multi;
+  const ncStats = options.semanticModelId ? calibration.semantic_negative_control[options.semanticModelId] : undefined;
+  const qlc = queryLengthClass(queryTokens);
+  const zscoreOf = (cosine: number | null): number | null => {
+    if (cosine === null || !ncStats || ncStats.std <= 0) return null;
+    return (cosine - ncStats.mean) / ncStats.std;
+  };
+  interface RawScored {
+    readonly entry: MemoryEntry;
+    readonly raw: number;
+    readonly matched_tokens: readonly string[];
+    readonly coverage: number;
+    readonly floorApplied: boolean;
+    readonly cosine: number | null;
+    readonly matched_entities?: readonly string[];
+    readonly entity_hop?: 1 | 2;
+  }
+  const finalize = (r: RawScored): ScoredMemory => ({
+    entry: r.entry,
+    score: rankScore(r.raw),
+    evidence: {
+      query_length_class: qlc,
+      lexical_coverage: r.coverage,
+      semantic_zscore: zscoreOf(r.cosine),
+      trust_capped_importance: Math.min(1000, Math.max(0, r.entry.importance)),
+      floor_rider: r.entry.importance >= CRITICAL_IMPORTANCE_FLOOR && r.coverage > 0,
+      entity_hit: r.entity_hop ?? null,
+    },
+    matched_tokens: r.matched_tokens,
+    ...(r.matched_entities ? { matched_entities: r.matched_entities } : {}),
+    ...(r.entity_hop ? { entity_hop: r.entity_hop } : {}),
+  });
+  const scored: RawScored[] = ceilinged.map((entry) => {
+    const lexDetail = scoreEntryDetailed(entry, queryTokens, nowMs, options.useIdf !== false ? corpusStats : undefined, options);
+    const base: RawScored = {
+      entry, raw: lexDetail.rawScore, matched_tokens: lexDetail.matched,
+      coverage: lexDetail.coverage, floorApplied: lexDetail.floorApplied, cosine: null,
+    };
+    if (!options.semanticScorer || !entry.content) return base;
     const similarity = options.semanticScorer(`${entry.content} ${entry.tags.join(' ')} ${entry.category}`, input);
+    const withCosine = { ...base, cosine: similarity };
     if (fusion === 'rrf') {
       const rl = lexRankBy.get(entry);
       const rs = semRankBy.get(entry);
@@ -398,24 +600,24 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
       if (rl !== undefined) fused += weights.lexical / (k + rl);
       if (rs !== undefined) fused += weights.semantic / (k + rs);
       if (re !== undefined) fused += (weights.entities ?? 0) / (k + re);
-      if (fused === 0) return lexical;
-      const matched = [...lexical.matched_tokens];
-      if (rs !== undefined) (matched as string[]).push('semantic');
-      return { entry, score: fused / rrfNorm, matched_tokens: matched as typeof lexical.matched_tokens };
+      if (fused === 0) return withCosine;
+      const matched = [...lexDetail.matched];
+      if (rs !== undefined) matched.push('semantic');
+      return { ...withCosine, raw: fused / rrfNorm, matched_tokens: matched };
     }
     // semantic noise floor: measured on memory-bench (45-memory bilingual corpus, multilingual
     // MiniLM-class embeddings) — cosine below 0.4 is noise territory. floor 0.4 strictly
     // dominates floor 0: hit@5 95.8% unchanged, cover 89.6% unchanged, mrr 0.90 -> 0.92,
     // noise 3.3 -> 1.7. floor 0.5 starts losing hits (91.7%), 0.6 collapses to lexical parity.
-    if (similarity === null || similarity < (options.semanticFloor ?? SEMANTIC_SIMILARITY_FLOOR)) return lexical;
+    if (similarity === null || similarity < (options.semanticFloor ?? SEMANTIC_SIMILARITY_FLOOR)) return withCosine;
     // semantic path applies the same importance/recency shaping as lexical scoring,
     // so the two routes compete on retrieval quality alone
     const ageMs = Math.max(0, nowMs - recordedMs(entry));
     const recencyPrior = 1 / (1 + ageMs / (30 * 24 * 3600 * 1000));
     const importance = Math.min(1000, Math.max(0, entry.importance)) / 1000;
     const semantic = similarity * (options.importanceInRanking === false ? 1 : importance) * (0.8 + 0.2 * recencyPrior);
-    if (semantic <= lexical.score) return lexical;
-    return { entry, score: semantic, matched_tokens: [...lexical.matched_tokens, 'semantic'] as const };
+    if (semantic <= lexDetail.rawScore) return withCosine;
+    return { ...withCosine, raw: semantic, matched_tokens: [...lexDetail.matched, 'semantic'] };
   }).map((scored0) => {
     // entity channel (P4): a canonical entity hit is high-precision relevance evidence —
     // additive, bounded, and applies even when lexical overlap is zero (the entity IS the
@@ -434,7 +636,7 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     const factor = entityTrustFactor(scored0.entry);
     const boost = Math.min(ENTITY_BOOST_CAP, hits.length * ENTITY_HIT_BOOST) * factor;
     if (boost === 0) return scored0;
-    return { ...scored0, score: scored0.score + boost, matched_entities: hits.sort(), entity_hop: 1 as const };
+    return { ...scored0, raw: scored0.raw + boost, matched_entities: hits.sort(), entity_hop: 1 as const };
   });
   // P4b lateral expansion (second hop): memories sharing an entity with a first-hop hit are
   // associatively relevant even when they share zero lexical overlap with the query — this is
@@ -453,7 +655,7 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     if ((hit.matched_entities ?? []).length === 0) continue;
     for (const e of (hit.entry as { entities?: string[] }).entities ?? []) firstHopEntities.add(e);
   }
-  const expanded = firstHopEntities.size === 0 ? scored : scored.map((candidate) => {
+  const expanded: RawScored[] = firstHopEntities.size === 0 ? scored : scored.map((candidate) => {
     if ((candidate.matched_entities ?? []).length > 0 || !candidate.entry.content) return candidate;
     const shared = ((candidate.entry as { entities?: string[] }).entities ?? []).filter((e) => firstHopEntities.has(e));
     if (shared.length === 0) return candidate;
@@ -461,21 +663,84 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     // entry's own trust factor decides how far its asserted entities may spread activation
     const boost = Math.min(ENTITY_BOOST_CAP, shared.length * ENTITY_HOP2_BOOST) * entityTrustFactor(candidate.entry);
     if (boost === 0) return candidate;
-    return { ...candidate, score: candidate.score + boost, matched_entities: shared.sort(), entity_hop: 2 as const };
+    return { ...candidate, raw: candidate.raw + boost, matched_entities: shared.sort(), entity_hop: 2 as const };
   });
   const topK = options.topK ?? 5;
-  const passing = expanded
-    .filter((s) => s.score >= (options.minScore ?? 0.05))
-    .sort((a, b) => b.score - a.score);
+  // ---------------------------------------------------------------------------
+  // wave-1 A-2: the pass/fail gate consumes the EVIDENCE track, never the ordering
+  // track. Union semantics (calibrated per-track): multi_token queries pass on
+  // lexical coverage at the bench-calibrated threshold; single_token queries have
+  // their coverage evidentiary weight capped (inflation cannot alone carry an entry);
+  // semantic zscore is an independent channel in union. floor_rider entries pass by
+  // doctrine (the user-ratified lethal-detail recall trade) and are budget-capped below.
+  // ---------------------------------------------------------------------------
+  // entity evidence three-tier separation (wave-1 implementation-stage spec amendment,
+  // xiaoc attack ratified): a binary gate on writer-SELF-ATTESTED evidence hands the
+  // gate key to the noise itself — trust attenuation scales score weight, never gate
+  // authority. (a) hop-1 at FULL trust (owner_self/human_authority) passes outright —
+  // the alice/P4 doctrines protect owner's honest entity annotation; (b) hop-1 at
+  // attenuated trust never decides alone — it folds into coverage as an additive
+  // contribution scaled by trust factor and capped (0.3): self-attested evidence may
+  // add points, never rule; (c) hop-2 NEVER passes independently — chain completion
+  // survives instead through anchor guarantee: a hop-2 entry enters the candidate pool
+  // iff its activating entity's hop-1 anchor passed the gate on any evidence, bounded
+  // by topK/noise budget. An anchorless hop-2 chain is rootless and deserves to die.
+  const ENTITY_ATTENUATED_COVERAGE_CAP = 0.3;
+  const factorOf = (entry: MemoryEntry): number => entityTrustFactor(entry);
+  const evidencePassesNonEntity = (ev: ScoreEvidence, entityCoverageBoost: number): boolean => {
+    const base = ev.query_length_class === 'single_token'
+      ? Math.min(ev.lexical_coverage, calibration.coverage_cap_single)
+      : ev.lexical_coverage;
+    const weight = base + entityCoverageBoost;
+    if (weight >= coverageThreshold) return true;
+    if (ev.semantic_zscore !== null && ev.semantic_zscore >= calibration.zscore_threshold) return true;
+    return false;
+  };
+  const finalized = expanded.map((r) => finalize(r));
+  // pass 1: non-anchor evaluation — entity boost for attenuated hop-1, outright pass
+  // only for full-trust hop-1
+  const pass1 = new Map<ScoredMemory, { passes: boolean; anchorEntities: readonly string[] }>();
+  for (const sc of finalized) {
+    const ev = sc.evidence;
+    const factor = factorOf(sc.entry);
+    let passes = false;
+    if (ev.entity_hit === 1 && factor >= 1) {
+      passes = true; // tier (a): full-trust first-hop — doctrine fulfillment
+    } else {
+      const boost = ev.entity_hit === 1 && factor > 0 ? ENTITY_ATTENUATED_COVERAGE_CAP * factor : 0;
+      passes = evidencePassesNonEntity(ev, boost);
+    }
+    pass1.set(sc, { passes, anchorEntities: sc.matched_entities ?? [] });
+  }
+  // pass 2: hop-2 anchor guarantee — the activating entity's anchor must itself pass
+  const anchoredEntitySet = new Set<string>();
+  for (const [sc, verdict] of pass1) {
+    if (!verdict.passes) continue;
+    for (const e of (sc.entry as { entities?: string[] }).entities ?? []) anchoredEntitySet.add(e);
+  }
+  const evidencePasses = (sc: ScoredMemory): boolean => {
+    const verdict = pass1.get(sc);
+    if (!verdict) return false;
+    if (verdict.passes) return true;
+    if (sc.evidence.entity_hit === 2) {
+      return (sc.matched_entities ?? []).some((e) => anchoredEntitySet.has(e));
+    }
+    return false;
+  };
+  const passing = finalized
+    .filter((sc) => evidencePasses(sc) || sc.evidence.floor_rider)
+    .sort((a, b) => compareRank(a.score, b.score));
   // noise budget (charter §11.4 route-2 governor): floor-riding critical memories —
   // entries that only cleared the bar because of the critical-importance floor —
   // never occupy more than FLOOR_NOISE_BUDGET slots, so genuine hits are never
   // crowded out as the safety-critical memory population grows. Strong hits always
-  // rank first; the budget caps only the weak-signal riders.
-  const strong = passing.filter((s) => s.score > CRITICAL_SCORE_FLOOR);
-  const floorRiders = passing.filter((s) => s.score <= CRITICAL_SCORE_FLOOR);
+  // rank first; the budget caps only the weak-signal riders. wave-1: the rider
+  // verdict is definitional (evidence floor_rider + would not pass on evidence) —
+  // never an ordering-track threshold comparison, so it cannot die mathematically.
+  const strong = passing.filter((sc) => evidencePasses(sc));
+  const floorRiders = passing.filter((sc) => !evidencePasses(sc) && sc.evidence.floor_rider);
   const budgeted = floorRiders.slice(0, Math.max(0, FLOOR_NOISE_BUDGET));
-  const ordered = [...strong, ...budgeted].sort((a, b) => b.score - a.score);
+  const ordered = [...strong, ...budgeted].sort((a, b) => compareRank(a.score, b.score));
   // MMR diversity selection (P2): greedy re-pick penalizing redundancy against what is
   // already selected. Multi-hop questions need chain LINKS co-inhabiting the top-k —
   // without diversity the slots fill with near-duplicate re-statements of the single
@@ -519,7 +784,10 @@ function mmrSelect(ordered: readonly ScoredMemory[], topK: number, queryTokens: 
       }
       // query-relevant redundancy is exempt: a memory whose overlap with a picked one
       // is entirely query tokens is a different facet of the SAME answer, not noise
-      const value = candidate.score - MMR_LAMBDA * maxSim * candidate.score;
+      // ordering-track numeric access is sanctioned ONLY inside this file — the MMR
+      // penalty is arithmetic on the ordering value, not a threshold decision
+      const v = candidate.score.value;
+      const value = v - MMR_LAMBDA * maxSim * v;
       if (value > bestValue) {
         bestValue = value;
         bestIdx = i;

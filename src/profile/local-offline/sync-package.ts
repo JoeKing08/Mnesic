@@ -63,6 +63,8 @@ export interface SyncImportReport {
   fsck_ok: boolean;
   fsck_statuses: Array<{ txn_id: string; status: string; reason?: string }>;
   errors: string[];
+  /** operator-visible audit notes — repairs and malformed-evidence alerts that do NOT fail the import (zero-fill repair, NUL-in-pin) */
+  audits: string[];
 }
 
 function safeRelPath(value: string): boolean {
@@ -489,6 +491,7 @@ function importSyncPackageInner(
 ): SyncImportReport {
   const sourcePackageDir = path.resolve(packageDirInput);
   const errors: string[] = [];
+  const audits: string[] = [];
   try {
     copyPackageIntoIsolatedStaging(sourcePackageDir, stagingPackageDir);
   } catch (error) {
@@ -506,6 +509,7 @@ function importSyncPackageInner(
       fsck_ok: false,
       fsck_statuses: [],
       errors: [`failed to isolate sync package staging: ${(error as Error).message}`],
+      audits: [],
     };
   }
   const packageDir = stagingPackageDir;
@@ -528,6 +532,7 @@ function importSyncPackageInner(
     fsck_ok: false,
     fsck_statuses: [] as SyncImportReport['fsck_statuses'],
     errors,
+    audits,
   };
   const completeMarker = fs.existsSync(path.join(packageDir, '.complete'))
     ? fs.readFileSync(path.join(packageDir, '.complete'), 'utf8').trim()
@@ -820,10 +825,51 @@ function importSyncPackageInner(
                 if (overlapLen > 0) {
                   const cur = Buffer.alloc(overlapLen);
                   fs.readSync(fd, cur, 0, overlapLen, range.offset);
-                  if (!cur.equals(want.subarray(0, overlapLen))) {
-                    throw new Error(`segment pinned bytes diverge for ${entry.path} at offset ${range.offset} — verified same-writer bytes differ across replicas (federation invariant violation)`);
+                  // zero-fill gaps are unwritten noise, not evidence: JSONL lineage content
+                  // can never contain a NUL byte, so a zero at any position proves that
+                  // position was never written by a verified range (sparse replication of
+                  // out-of-order txns zero-fills the gaps by construction). Only positions
+                  // holding actual non-zero bytes participate in the divergence comparison —
+                  // comparing zeros as if they were committed content would falsely convict
+                  // every out-of-order activation as a federation invariant violation.
+                  const wantSlice = want.subarray(0, overlapLen);
+                  let divergeAt = -1;
+                  for (let i = 0; i < overlapLen; i++) {
+                    if (cur[i] !== 0 && cur[i] !== wantSlice[i]) { divergeAt = i; break; }
                   }
-                  if (overlapLen === range.length) continue;
+                  if (divergeAt >= 0) {
+                    throw new Error(`segment pinned bytes diverge for ${entry.path} at offset ${range.offset + divergeAt} — verified same-writer bytes differ across replicas (federation invariant violation)`);
+                  }
+                  if (overlapLen === range.length) {
+                    // positions already holding the correct verified bytes are idempotent
+                    // no-ops; positions still zero (unwritten noise) differ and fall through
+                    // to the write below
+                    let needsWrite = false;
+                    for (let i = 0; i < overlapLen; i++) if (cur[i] !== wantSlice[i]) { needsWrite = true; break; }
+                    if (!needsWrite) continue;
+                  }
+                }
+                // want-side zero defense (xiaoc wave-1B review): raw NUL bytes are impossible
+                // in legal JSONL lineage content (UTF-8 continuation bytes are 0x80-0xBF,
+                // JSON NUL only exists as the six ASCII bytes of its \u0000 escape) — a zero
+                // inside pinned incoming bytes is malformed evidence, and zero positions can
+                // mask the divergence comparison symmetrically. Alert, never silently absorb.
+                let wantZeroCount = 0;
+                for (let i = 0; i < want.length; i++) if (want[i] === 0) wantZeroCount++;
+                if (wantZeroCount > 0) {
+                  audits.push(`pinned range for ${entry.path} @${range.offset}+${range.length} contains ${wantZeroCount} NUL bytes — malformed evidence (legal JSONL cannot carry raw zeros)`);
+                }
+                // zero-heavy repair audit (xiaoc wave-1B review): overwriting a mostly-zero
+                // overlap is a repair of never-committed noise, not a loss — but silent
+                // repair hides local storage corrosion (bit rot/short writes). Operator-visible.
+                if (overlapLen > 0) {
+                  const curBytes = Buffer.alloc(overlapLen);
+                  fs.readSync(fd, curBytes, 0, overlapLen, range.offset);
+                  let zeroCount = 0;
+                  for (let i = 0; i < overlapLen; i++) if (curBytes[i] === 0) zeroCount++;
+                  if (zeroCount * 2 > overlapLen) {
+                    audits.push(`audit: repaired ${zeroCount} zero-positions in pinned range ${entry.path} @${range.offset}+${overlapLen} — zeros are unwritten noise by construction, but a high zero share can also evidence local storage corrosion`);
+                  }
                 }
                 let off = 0;
                 while (off < want.length) off += fs.writeSync(fd, want, off, want.length - off, range.offset + off);

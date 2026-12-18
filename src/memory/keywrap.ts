@@ -44,6 +44,14 @@ export interface WrappedMemoryKey {
   // the canonical wrap fields, verifiable against pinned trusted device keys.
   signer_device_id: string;
   signature_b64: string;
+  /**
+   * wave-2 W2-6: the memory's chain-tip revision at wrap time — ledger-native causal
+   * evidence, replacing any wall-clock staleness judgment (ledgers have no trusted
+   * clock). Import-side revocation: a forget tombstone whose forget_up_to_revision >=
+   * key_revision proves the wrap captures pre-forget state — stale, refused.
+   * Absent on pre-W2-6 wraps: treated as revision 0 (maximally stale — fail-safe).
+   */
+  key_revision?: number;
 }
 
 export class KeyWrapError extends Error {
@@ -86,6 +94,7 @@ export function wrapMemoryKey(params: {
   rawKey: Buffer;
   senderIdentity: LocalDeviceIdentity;
   createdAt?: string;
+  keyRevision?: number;
 }): WrappedMemoryKey {
   if (params.rawKey.length !== KEY_LEN) {
     throw new KeyWrapError(`raw memory key must be ${KEY_LEN} bytes, got ${params.rawKey.length}`);
@@ -114,6 +123,7 @@ export function wrapMemoryKey(params: {
     aad_sha256,
     created_at: params.createdAt ?? new Date().toISOString(),
     signer_device_id: params.senderIdentity.device_id,
+    ...(params.keyRevision !== undefined ? { key_revision: params.keyRevision } : {}),
   };
   return signCanonicalObject(params.senderIdentity, unsigned);
 }

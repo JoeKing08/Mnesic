@@ -462,8 +462,8 @@ function measure(probeSet) {
     // gold-vs-noise margin (xiaoc c-ruling): anti-interference totals can rise while
     // the margin narrows — ranking luck, not robustness. Report the score gap between
     // the best must-hit entry and the best entry that is NOT a must-hit.
-    const goldBest = Math.max(...ranked.filter((r) => p.must_hit.includes(r.entry.memory_id)).map((r) => r.score), -1);
-    const nonGoldBest = Math.max(...ranked.filter((r) => !p.must_hit.includes(r.entry.memory_id)).map((r) => r.score), 0);
+    const goldBest = Math.max(...ranked.filter((r) => p.must_hit.includes(r.entry.memory_id)).map((r) => r.score.value), -1);
+    const nonGoldBest = Math.max(...ranked.filter((r) => !p.must_hit.includes(r.entry.memory_id)).map((r) => r.score.value), 0);
     if (goldBest >= 0) margins.push(+(goldBest - nonGoldBest).toFixed(4));
     // (a)/(b) case decomposition (xiaoc hard-constraint v2): (a) noise outscores gold
     // AND gold outside top5 — amnesia+mislead, zero tolerance gate; (b) noise outscores

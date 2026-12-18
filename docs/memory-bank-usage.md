@@ -154,6 +154,16 @@ shared:  公共库（any agent 可读，写入走各自 sub-delegation 身份）
 - 每个 agent 的 distiller 持**各自** delegate-init 证书：scan 时不仅知道「这是推断非直述」，还知道「这是哪个 agent 的推断」（`delegate_device_id` 在 cert 里）
 - 公共库的写入约定：只有 operator 直述或仪式确认的事实落 shared，agent 私有推断落自家库——这是约定级纪律，验证级执行靠 tier 帽值（owner_delegated 800 骑不了地板，骑地板的事实必然来自 operator）
 
+### 检索覆盖闸的不对称风险披露（wave-1）
+
+coverage 闸（锚定 lexical negative-control p90=0.198 取 0.2）的角色是**有机噪声卫生**
+不是对抗判别——对抗噪声（共享高频词构造）与真命中在 coverage 维度数学上不可区分
+（nc p99=1.0），对抗判别的责任在 zscore/entity/trust 三通道。风险结构不对称且两边
+都是未知数：10% 有机噪声照常过闸（卫生不彻底是设计接受）；同时 coverage∈(0,0.2]
+的**真命中会被切**——bench 测不出这个代价（dev gold 全有 union 其他通道兜底），
+而 production 的 **lexical-only 退化模式**（embed endpoint 挂掉/未配置）里只有稀疏
+词法重叠的真记忆会被 0.2 切断。此代价 bench 未测量，此处白纸黑字。
+
 ### 规模诚实边界
 
 - 检索全扫描线性：几千条无压力，十万条级需索引工程（已知课题）
@@ -169,9 +179,25 @@ shared:  公共库（any agent 可读，写入走各自 sub-delegation 身份）
 
 | 通道 | tier | 天花板 |
 |---|---|---|
+| operator 本地 memory-attest CLI | human_authority | 1000，可骑地板，仲裁 R1 优先 |
 | YES 确认升级后 | owner_self | 1000，可骑地板 |
 | MCP 写入（未确认） | owner_delegated | 800，永不骑地板 |
 | distiller 提炼 | owner_delegated | 800，永不骑地板 |
+
+### human_authority 与 memory-attest（wave-1 C 节）
+
+human_authority 是比 owner_self 更高的仪式层级，**唯一 mint 通道是 operator 在 owner
+设备本地运行 `memory-attest` CLI**——密钥物理在场本身就是这个 tier 的含义，任何 MCP
+路径（包括上面的 YES 仪式）数学上永远 mint 不出它（host 模型不持有 owner 私钥）。
+形态：`memory-sync attest --home <dir> <memory_id...>` 逐条展示内容、逐字 YES 确认；
+批量超过 10 条时随机抽 2 条要求输入内容末 5 字（proof-of-reading——人类在第 30 条
+起不再读是文献级现象，防盲签必须有机械抽查）。
+
+**威胁模型边界如实披露（C-1d）**：human_authority 相对 owner_self 的**密码学增量
+为零**——同一把 owner 密钥签名，tier 差的全部价值是仪式程序性（"一个真人确实读过
+并确认了"这个行为事实）。device-resident malware 持有 owner 密钥即可 mint 任意
+human_authority。请把你的安全想象严格限制在这个边界内：这个 tier 防伪的是"远程
+模型/代理宿主"，不防伪"已控制你本机的恶意软件"。
 
 设计诚实边界：此仪式防"蠢"不防"坏"——且对"坏"必须写实：**恶意模型伪造确认调用即完成升级，仪式对对抗性模型零防御**（800 帽被升级动作本身设计性绕过）。对抗性保证的唯一出路是未来的硬件绑定 ceremony；在那之前，注入块始终携带 trust tier 与来源标记——你可以看见每条注入记忆的信任出处，这是目前唯一的对抗性防线。仪式真正保证的是**蠢模型+模糊用户不会误升级**（非 YES 即 NO，fail-closed）。0.5B 小模型出错时失败方向是不升级而非乱升级。
 
@@ -182,3 +208,40 @@ shared:  公共库（any agent 可读，写入走各自 sub-delegation 身份）
 在挂好 MCP 的会话里对 AI 说："执行 thp-memory 的 backfill prompt"（或直接调 prompts/get backfill 展开）。仪式是六步原子 checklist，弱模型也能机械执行：列出它能触及的记忆通道→逐通道逐条 memory_write（tag backfill+通道名）→逐通道汇报。server 侧容错兜底：重复自动吸收、格式错误回灌、信任帽防爆。
 
 **回填后必做**：核对带 backfill 标签的条目（用 memory_recall 检索），重要的条目逐一过 YES/NO 确认升级（见上节）——回填内容是 owner_delegated 推断级（帽 800），只有经你确认才升 owner_self 够格骑地板。这是设计不是麻烦：AI 自述的记忆不等于你说过的话。
+
+## secret 误入处置（wave-2 W2-5 裁定）
+
+记忆库是 **lossless** 的——内容永远原文落盘，redaction 在此不适用（redact 即销毁，
+与本库的存在理由矛盾）。因此 secret 类内容的裁定是两阶段：
+
+1. **写入时检测**：内容命中内置 secret pattern（API key/连接串密码/JWT/PEM 私钥等）
+   时，memory_write/update **拒绝**，只报 pattern 名（永不含 secret 本身）。
+   operator 明确接受后以 `allow_secrets: true` 重写——内容**原文**存储并携带
+   **永久性 secret_pattern_warning 标注**。
+2. **标注的指路牌效应如实披露**：该标注随复制传播到所有 replica 的 scan 输出，
+   攻击者读 scan 即可定位哪些记忆含 secret。我们选择诚实优先于隐蔽——
+   你必须知道这一点再决定 allow_secrets。
+
+**绞索结构与 remediation runbook**：secret 一旦写入，lossless 教条意味着它会被
+复制**放大到全部 replica**，唯一擦除通道是 **owner-tier forget**（即时生效，
+非 delegated 的 pending 通道）：
+
+```
+# 在 owner 设备上，用 attest CLI 的确认通道或直接 owner 签名 forget：
+# 1. 若请求来自 delegated 路径：memory-sync attest --confirm-erasure 逐条确认
+# 2. 紧急情况（secret 已泄露需立即销毁）：operator 直接调 memory_forget owner 通道
+#    ——owner_self/human_authority 层级的 forget 即时 shred，无 pending 环节
+```
+
+注意窗口：复制延迟 + 在途 wrap 落地检测延迟 = secret 在 replica 上的存活窗口。
+吊销语义诚实不完美——已运输的字节收不回，只能保证落地侧不再激活（W2-6
+revision-aware 吊销保证：密钥包裹绑定封装时 revision 证据，pre-forget 的
+在途包裹在落地侧被拒并审计标注 stale-wrap，永不复活已销毁的密钥）。
+
+## embed cache 加密（wave-2 W2-3）
+
+语义检索的嵌入向量缓存落盘时是 **AES-256-GCM 加密**的（明文的 content-hash→向量
+映射是每个记忆的可逆语义指纹）。密钥派生自设备签名钥+独立命名空间域分隔符，
+与记忆内容钥互不连坐。代价实测：200 条目规模 save ~11ms / load ~3ms 每次操作
+（其中绝大部分是 JSON 序列化本身，加密本体 ~1ms）——交互检索噪声级。
+诚实账目：加密是正确的默认行为，不申请性能数字的否决权，但代价对你可见。

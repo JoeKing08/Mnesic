@@ -25,6 +25,7 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
 import { exportSyncPackage, importSyncPackage } from '../profile/local-offline/sync-package.js';
+import { runActivationScan, genesisAssessment, recordGenesisCeremony } from './activation.js';
 import { memoryRegistry } from './schema.js';
 import { MemoryBank } from './bank.js';
 import { pinTrustedDeviceKey, canonicalObjectHash, verifyCanonicalObjectSignature } from '../profile/local-offline/crypto-keys.js';
@@ -46,15 +47,15 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const verb = args[0];
   const home = arg(args, 'home');
   if (!verb || !home) {
-    console.log('usage: memory-sync <device|export|import|pin|pin-admin-root> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json]');
+    console.log('usage: memory-sync <device|export|import|pin|pin-admin-root|activate|attest> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['device', 'export', 'import', 'pin', 'pin-admin-root'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['device', 'export', 'import', 'pin', 'pin-admin-root', 'activate', 'attest'].includes(verb)) fail(`unknown verb: ${verb}`);
   const { engine, bank } = openBank(home);
 
   if (verb === 'device') {
@@ -96,6 +97,29 @@ function main(): void {
       console.error('WARNING: wrap files in ' + out + '-wraps are KEY COPIES — after the recipient imports them they are destroyed there automatically, but THIS export copy remains your responsibility: delete the directory once transport completes. Leaving it in backups makes forget reversible.');
     }
     console.log(JSON.stringify({ ...report, wrapped_keys: wrapCount }, null, 2));
+    return;
+  }
+
+  if (verb === 'activate') {
+    // wave-1 B-section activation consumer driver. --genesis-yes records the operator
+    // ceremony (B-5b three-tier semantics): the display leads with the semi-independent
+    // references a human CAN judge — time range and entry count — never the digest hex.
+    if (args.includes('--genesis-assess')) {
+      console.log(JSON.stringify(genesisAssessment(home), null, 2));
+      return;
+    }
+    if (args.includes('--genesis-yes')) {
+      const independent = args.includes('--second-copy-compared') ? 'second-copy-compared' as const : 'consent-only' as const;
+      if (independent === 'consent-only') {
+        console.error('WARNING: consent-only genesis — this anchor carries NO cryptographic verification value, it prevents silence only. The activation record will permanently carry this annotation (honesty over placebo).');
+      }
+      const assess = genesisAssessment(home);
+      console.error(`genesis ceremony: ${assess.artifact_count} artifacts, time range ${assess.time_range?.first ?? '?'} .. ${assess.time_range?.last ?? '?'} — confirm these match your memory of the source device BEFORE accepting.`);
+      recordGenesisCeremony(home, independent);
+      console.error('genesis ceremony recorded.');
+    }
+    const report = runActivationScan(home, engine);
+    console.log(JSON.stringify(report, null, 2));
     return;
   }
 
@@ -221,6 +245,169 @@ function main(): void {
     return;
   }
 
+  if (verb === 'attest') {
+    // memory-attest (wave-1 C-1b): the ONLY mint channel for human_authority — the owner
+    // device key is physically present here, which is exactly what the tier means. MCP YES
+    // can never mint this tier (the host model does not hold the owner key); its ceiling is
+    // owner_self. Threat-model honesty (C-1d): the cryptographic increment over owner_self
+    // is ZERO — same owner key signs; the tier difference is purely procedural (a human
+    // being actually read and confirmed). Device-resident malware holding the owner key can
+    // mint arbitrary human_authority. Do not imagine more defense than that.
+    //
+    // Ceremony: each memory's exact content is displayed; the operator types uppercase YES
+    // to attest, anything else skips (fail-closed). Batch fatigue countermeasure (xiaoc
+    // LOW-4 / spec C-1b): batches over 10 items randomly sample 2 items for
+    // proof-of-reading — the operator must type the last 5 characters of the content,
+    // which is mechanical evidence they actually read; a mismatch skips the item.
+    if (args.includes('--confirm-erasure')) {
+      // owner-tier execution of pending delegated erasures (wave-2 W2-1): destruction
+      // deserves the same physical-presence evidence as attestation — the owner key is
+      // here, so the confirmation can actually mean something. Each pending request is
+      // displayed with whatever content remains decryptable; exact YES executes the real
+      // tombstone (owner-signed) and shreds. Anything else skips — destruction fail-closed.
+      const pending = bank.pendingErasures();
+      if (pending.length === 0) {
+        console.log(JSON.stringify({ pending: 0, confirmed: 0, note: 'no pending erasures — the queue is normally empty; a non-empty queue is itself an audit signal' }));
+        return;
+      }
+      const readline = await import('node:readline');
+      const rl = readline.createInterface({ input: process.stdin, terminal: false });
+      const lineQueue: string[] = [];
+      const waiters: Array<(line: string) => void> = [];
+      rl.on('line', (line) => {
+        if (waiters.length > 0) waiters.shift()!(line);
+        else lineQueue.push(line);
+      });
+      const ask = (q: string): Promise<string> => {
+        process.stdout.write(q);
+        if (lineQueue.length > 0) return Promise.resolve(lineQueue.shift()!);
+        return new Promise((res) => waiters.push((line) => res(line)));
+      };
+      const results: Array<{ memory_id: string; outcome: string }> = [];
+      for (let i = 0; i < pending.length; i++) {
+        const p = pending[i];
+        const entry = bank.read(p.memory_id);
+        console.log(`--- [${i + 1}/${pending.length}] pending erasure: ${p.memory_id}`);
+        console.log(`  requested_up_to_revision: ${p.requested_up_to_revision}  reason: ${p.reason}`);
+        console.log(`  content: ${entry?.content ? entry.content.slice(0, 200) : '[undecryptable or already absent]'}`);
+        const yes = await ask('type YES to EXECUTE destruction (irreversible crypto-shred): ');
+        if (yes.trim() !== 'YES') {
+          results.push({ memory_id: p.memory_id, outcome: 'skipped — not confirmed' });
+          continue;
+        }
+        try {
+          const r = bank.confirmErasure(p.memory_id);
+          results.push({ memory_id: p.memory_id, outcome: `destroyed (txn ${r.txn_id})` });
+        } catch (error) {
+          results.push({ memory_id: p.memory_id, outcome: `failed — ${(error as Error).message.slice(0, 120)}` });
+        }
+      }
+      rl.close();
+      console.log(JSON.stringify({ pending: pending.length, confirmed: results.filter((r) => r.outcome.startsWith('destroyed')).length, results }, null, 2));
+      return;
+    }
+    const ids = args.slice(1).filter((a) => !a.startsWith('--'));
+    const positional = ids.filter((a) => a !== 'attest');
+    const memIds = positional.filter((a, i) => args[args.indexOf(a) - 1] !== '--home' && !['--home'].includes(a) && a !== home);
+    const targets = memIds.filter((a) => !a.startsWith('-') && a !== verb);
+    if (targets.length === 0) fail('usage: memory-sync attest --home <dir> <memory_id...>');
+    // line-queue input reader: attach the line listener IMMEDIATELY and buffer every
+    // line — rl.question loses piped lines that arrive before a question is pending
+    // (line events fire whether or not anyone is listening), which truncates batch
+    // ceremonies fed from a pipe. The queue never loses input and behaves identically
+    // for interactive TTY use.
+    const readline = await import('node:readline');
+    const rl = readline.createInterface({ input: process.stdin, terminal: false });
+    const lineQueue: string[] = [];
+    const waiters: Array<(line: string) => void> = [];
+    rl.on('line', (line) => {
+      if (waiters.length > 0) waiters.shift()!(line);
+      else lineQueue.push(line);
+    });
+    const ask = (q: string): Promise<string> => {
+      process.stdout.write(q);
+      if (lineQueue.length > 0) return Promise.resolve(lineQueue.shift()!);
+      return new Promise((res) => waiters.push((line) => res(line)));
+    };
+    // proof-of-reading sample positions must be UNPREDICTABLE (xiaoc wave-1 closing
+    // review): the adversary here is not an attacker but operator fatigue itself — fixed
+    // positions are learned after two runs, and the ceremony degrades into two genuine
+    // reads plus n-2 unconscious blind signs. Only unpredictable sampling forces reading
+    // everything. Behavioral-economics threat model, not an attacker threat model.
+    const porIndexes = new Set<number>();
+    if (targets.length > 10) {
+      while (porIndexes.size < 2) porIndexes.add(crypto.randomInt(0, targets.length));
+    }
+    const results: Array<{ memory_id: string; outcome: string; revision?: number }> = [];
+    for (let i = 0; i < targets.length; i++) {
+      const mid = targets[i];
+      const entry = bank.read(mid);
+      if (!entry || !entry.content) {
+        results.push({ memory_id: mid, outcome: 'skipped — missing or forgotten' });
+        continue;
+      }
+      console.log(`--- [${i + 1}/${targets.length}] ${mid} [category=${entry.category}, importance=${entry.importance}]`);
+      console.log(entry.content);
+      console.log('---');
+      let attested = false;
+      if (porIndexes.has(i)) {
+        const ans = await ask('proof-of-reading: type the LAST 5 characters of the content above exactly: ');
+        const want = entry.content.slice(-5);
+        if (ans === want) {
+          const yes = await ask('content verified. type YES to attest: ');
+          attested = yes.trim() === 'YES';
+        } else {
+          results.push({ memory_id: mid, outcome: 'skipped — proof-of-reading mismatch (fail-closed)' });
+          continue;
+        }
+      } else {
+        const yes = await ask('type YES to attest this exact content: ');
+        attested = yes.trim() === 'YES';
+      }
+      if (!attested) {
+        results.push({ memory_id: mid, outcome: 'skipped — operator did not confirm' });
+        continue;
+      }
+      // mint the ceremony proof: signature over the canonical unsigned proof with the
+      // owner device private key — scan-time verification requires content binding
+      // equality (sha256 of this revision's plaintext) and signer/key material match.
+      const identity = engine.identity;
+      const unsignedProof = {
+        nonce: crypto.randomBytes(16).toString('hex'),
+        content_sha256: crypto.createHash('sha256').update(entry.content, 'utf8').digest('hex'),
+        purpose: 'memory-attest',
+        channel: 'local_cli',
+        confirmed_at: new Date().toISOString(),
+        signer_device_id: identity.device_id,
+        public_key_spki_b64: identity.public_key_spki_b64,
+      };
+      const { canonicalJson } = await import('../core/canonical.js');
+      const privKey = crypto.createPrivateKey({
+        key: Buffer.from(identity.private_key_pkcs8_b64, 'base64'),
+        format: 'der',
+        type: 'pkcs8',
+      });
+      const sig = crypto.sign(null, Buffer.from(canonicalJson(unsignedProof), 'utf8'), privKey);
+      const proof = { ...unsignedProof, signature_b64: sig.toString('base64') };
+      try {
+        const u = bank.update(mid, {
+          content: entry.content,
+          importance: entry.importance,
+          category: entry.category,
+          tags: entry.tags,
+          source: 'operator-attested',
+          confirmation_proof: proof,
+        });
+        results.push({ memory_id: mid, outcome: 'attested -> human_authority', revision: u.revision });
+      } catch (error) {
+        results.push({ memory_id: mid, outcome: `failed — ${(error as Error).message.slice(0, 120)}` });
+      }
+    }
+    rl.close();
+    console.log(JSON.stringify({ attested: results.filter((r) => r.outcome.startsWith('attested')).length, total: targets.length, results }, null, 2));
+    return;
+  }
+
 }
 
-main();
+void main();

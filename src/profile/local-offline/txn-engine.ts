@@ -1132,13 +1132,61 @@ export function isPidAlive(pid: number): boolean {
  * off-Linux or when /proc is unreadable — callers must fall back to the conservative path.
  */
 export function processStartTicks(pid: number): string | null {
-  if (process.platform !== 'linux') return null;
+  if (process.platform === 'linux') {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      // comm is parenthesized and may itself contain spaces/parens — fields after the LAST
+      // close-paren begin at field 3 (state); starttime is field 22 → index 19 of that split.
+      const afterComm = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      return afterComm[19] ?? null;
+    } catch {
+      return null;
+    }
+  }
+  // cross-platform start-time evidence (wave-2 W2-2): the pid-recycle defense was inert
+  // off-Linux (round-15 xiaoc MEDIUM-2) — including on the primary development platform.
+  // The evidence requirement is only an opaque per-INSTANCE token compared for equality,
+  // never parsed — any unique-per-boot start timestamp serves. Cached per pid: the token
+  // of a live process never changes, and a dead pid's entry ages out harmlessly.
+  // caching discipline (xiaoc wave-2 v1 seam-1 — the pid-keyed cache was a zombie-resurrection
+  // channel opened by the cache itself): caching ANOTHER process's startticks by pid breaks
+  // the very recycle detection this evidence exists for — after death+recycle the cache would
+  // answer with the DEAD instance's token and the verification would bless the impostor.
+  // Only the OWN pid may be cached: our own instance cannot be recycled while we are alive
+  // to use the cache, so the token is constant by construction. Other pids pay the query
+  // cost every time — correctness-critical verification has no cheaper honest shape.
+  if (pid === process.pid) {
+    if (ownStartTicks === undefined) ownStartTicks = queryStartTokenNonLinux(pid);
+    return ownStartTicks;
+  }
+  return queryStartTokenNonLinux(pid);
+}
+
+let ownStartTicks: string | null | undefined;
+
+function queryStartTokenNonLinux(pid: number): string | null {
   try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    // comm is parenthesized and may itself contain spaces/parens — fields after the LAST
-    // close-paren begin at field 3 (state); starttime is field 22 → index 19 of that split.
-    const afterComm = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    return afterComm[19] ?? null;
+    if (process.platform === 'win32') {
+      // ProcessId-keyed Win32_Process CreationDate — WMI timestamp is per-instance exact.
+      // powershell startup costs tens of milliseconds; lease ownership checks are rare and
+      // cached, so the price is honest. Failure degrades to bare-pid semantics (conservative,
+      // annotated — never silent).
+      const out = require('node:child_process').execFileSync(
+        'powershell',
+        ['-NoProfile', '-NonInteractive', '-Command',
+          `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CreationDate.Ticks`],
+        { encoding: 'utf8', timeout: 5000, windowsHide: true },
+      ).trim();
+      return /^\d+$/.test(out) ? `w32-${out}` : null;
+    }
+    if (process.platform === 'darwin') {
+      const out = require('node:child_process').execFileSync(
+        'ps', ['-p', String(pid), '-o', 'lstart='],
+        { encoding: 'utf8', timeout: 3000 },
+      ).trim();
+      return out.length > 0 ? `osx-${out}` : null;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -1150,12 +1198,11 @@ export function processStartTicks(pid: number): string | null {
  * owner is dead and the lease must not wedge the stream. Legacy tokens (no embedding) and
  * unreadable /proc fall back to bare pid liveness — never weaker than the pre-fix behavior.
  *
- * PLATFORM HONESTY (round-15 xiaoc MEDIUM-2): startticks evidence depends on /proc/<pid>/stat,
- * which exists ONLY on Linux. On Windows/macOS processStartTicks returns null, owner tokens
- * degrade to bare-pid semantics, and the pid-recycle defense this machinery exists for IS INERT
- * — including on the primary development platform of this system. The availability failure mode
- * (a wedged stream after pid recycling) remains possible there. Cross-platform start-time
- * evidence is proto3.1 backlog; until then this note replaces the false impression of coverage.
+ * PLATFORM COVERAGE (wave-2 W2-2): Linux reads /proc/<pid>/stat; Windows queries
+ * Win32_Process CreationDate via powershell; macOS uses ps lstart. All three yield an opaque
+ * per-instance equality token. When the query itself FAILS (permissions, timeout, platform
+ * not among the three) the token is null and ownership degrades to conservative bare-pid
+ * semantics — the same pre-coverage strength, never weaker, and never silently stronger.
  */
 export function isLeaseOwnerAlive(pid: number, ownerToken: string): boolean {
   if (!isPidAlive(pid)) return false;
@@ -2051,14 +2098,65 @@ export class LocalOfflineEngine {
   /**
    * Renews an active or unknown lease iff SQLite CAS confirms owner_token & fencing_epoch still hold.
    *
-   * UNWIRED (round-15 xiaoc HIGH-1, 2026-12): zero call sites in src — the renewal channel
-   * this method offers does not exist in practice, which makes the default 30s TTL a death
-   * sentence rather than a lease for any transaction whose staging work outlasts it. Correctness
-   * is preserved (fencing CAS catches takeover conflicts), but concurrent honest processes can
-   * starvation-loop each other's long transactions. Wiring automatic renewal at stage transitions
-   * is proto3.1 design work (core-semantics-adjacent, requires adversarial review) — until then
-   * this banner is the honest status, per the round-1 doctrine: banner or wire, never naked.
+   * WIRED (wave-2 W2-2): automatic renewal at stage transitions — every staging write and
+   * commit-intent re-validation passes through maybeRenewLease below, which renews when the
+   * remaining TTL drops under half. Renewal failure (lease lost) fails closed with the
+   * fencing violation it is, because ownership is already gone.
    */
+  /**
+   * Stage-transition automatic renewal (wave-2 W2-2): called at every ownership re-verification
+   * point in the txn lifecycle. Renews only when the remaining lease TTL has fallen below half
+   * of the lease's original span — constant renewal noise is pointless, but a transaction whose
+   * staging work outlasts 30s must not die mid-flight for a purely administrative reason.
+   * Renewal is a no-op outside that window, and failure propagates as the fencing violation
+   * it is — a lost lease means lost write authority, never a retryable inconvenience.
+   */
+  private maybeRenewLease(store: StateStore, ctx: PreparedTxnContext): void {
+    const row = store.getTxn(ctx.txn_id);
+    if (!row || row.state !== 'preparing') return;
+    const remainingNs = BigInt(row.lease_until_mono_ns) - this.clock.monotonicNs();
+    const halfTtlNs = BigInt(15000) * 1_000_000n; // half of the default 30s TTL
+    if (remainingNs > halfTtlNs) return;
+    this.renewLease(store, ctx.txn_id, ctx.owner_token, ctx.fencing_epoch);
+  }
+
+  /**
+   * Background timer renewal (wave-2 v1 xiaoc MEDIUM-5): stage-transition renewal only
+   * protects multi-stage transactions — a single long stage (a 10-minute blob prepare)
+   * never crosses a transition boundary inside the TTL window and would die mid-flight.
+   * The timer fires at TTL/3 while the transaction stays in preparing and is cancelled
+   * at any terminal transition. unref'd so it never holds the process open; failure is
+   * silent here because the next stage transition re-checks ownership anyway and fails
+   * closed there — the timer is a best-effort lifeline, the transitions remain the gate.
+   */
+  private leaseTimers = new Map<string, ReturnType<typeof setInterval>>();
+
+  startLeaseTimer(store: StateStore, ctx: PreparedTxnContext): void {
+    this.stopLeaseTimer(ctx.txn_id);
+    const timer = setInterval(() => {
+      try {
+        const row = store.getTxn(ctx.txn_id);
+        if (!row || row.state !== 'preparing') {
+          this.stopLeaseTimer(ctx.txn_id);
+          return;
+        }
+        this.maybeRenewLease(store, ctx);
+      } catch {
+        this.stopLeaseTimer(ctx.txn_id);
+      }
+    }, 10000); // TTL/3 of the default 30s
+    timer.unref();
+    this.leaseTimers.set(ctx.txn_id, timer);
+  }
+
+  stopLeaseTimer(txnId: string): void {
+    const timer = this.leaseTimers.get(txnId);
+    if (timer) {
+      clearInterval(timer);
+      this.leaseTimers.delete(txnId);
+    }
+  }
+
   renewLease(
     store: StateStore,
     txnId: string,
@@ -2134,6 +2232,7 @@ export class LocalOfflineEngine {
         `Prepare aborted for txn ${txnId}: fencing_epoch or owner_token mismatch`,
       );
     }
+    this.maybeRenewLease(store, ctx);
 
     const blobDir = path.join(layout.blobsStagingDir, txnId);
     const histDir = path.join(layout.historyStagingDir, txnId);
@@ -2493,6 +2592,12 @@ export class LocalOfflineEngine {
           `Commit Intent rejected for txn ${ctx.txn_id}: fencing_epoch or owner_token mismatch`,
         );
       }
+
+      // stage-transition renewal (W2-2): commit-intent is the final stage gate — a txn that
+      // reached here after long staging work gets its lease extended through the publish
+      // window. Renewal failure propagates fail-closed: a lost lease IS lost write authority,
+      // and the publish window is exactly where a wedged claim would hurt most.
+      this.maybeRenewLease(store, ctx);
 
       // Check expected parent heads
       for (const sInput of ctx.spec.affected_lineages) {
@@ -3394,6 +3499,7 @@ export class LocalOfflineEngine {
       }
       ctx = this.reserveTransaction(store, namespaceId, spec);
       ctx.signer_override = signerIdentity;
+      this.startLeaseTimer(store, ctx);
       this.prepareTransaction(store, ctx);
       // Write-time required-blob-ref enforcement (xiaoc 5r-r2 probe): the registry lets a
       // type declare payload references that must resolve to real blob objects, but nothing
@@ -3458,6 +3564,7 @@ export class LocalOfflineEngine {
       }
       throw err;
     } finally {
+      if (ctx) this.stopLeaseTimer(ctx.txn_id);
       store.close();
     }
   }

@@ -223,4 +223,39 @@ for (const file of walk(profileDir)) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// wave-1 A-3 belt-and-braces (signed design docs/specs/evidence-semantics-proto31.md):
+// the ordering track (RankScore) must never feed a pass/fail decision. The object
+// wrapper makes bare comparison a compile error; this lint covers the residual
+// pollution shape — numeric escape through `.value` in a binary comparison OUTSIDE
+// retrieval.ts (inside the file, numeric access is the sanctioned implementation
+// detail of the ordering machinery itself). Any binary comparison shape, not just
+// literals: `score.value < someVar` is the same pollution with extra steps.
+// ---------------------------------------------------------------------------
+{
+  const retrievalPath = path.resolve(root, 'src/memory/retrieval.ts');
+  const scanRoots = [path.resolve(root, 'src'), path.resolve(root, 'test'), path.resolve(root, 'scripts')];
+  const valueAccess = /\.score\.value\s*(?:<|>|<=|>=|===|!==|==|!=)|(?:<|>|<=|>=|===|!==|==|!=)\s*[\w.]*score\.value/;
+  const files = [];
+  const walkScan = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) { if (e.name !== 'node_modules' && e.name !== 'dist') walkScan(p); }
+      else if (/\.(ts|mjs|js)$/.test(e.name)) files.push(p);
+    }
+  };
+  for (const r of scanRoots) { try { walkScan(r); } catch { /* absent root is fine */ } }
+  for (const file of files) {
+    if (path.resolve(file) === retrievalPath) continue;
+    const text = stripComments(fs.readFileSync(file, 'utf8'));
+    const lines = text.split('\n');
+    lines.forEach((line, i) => {
+      // sanitize-for-display use (toFixed/formatting) is legitimate — only comparisons pollute
+      if (valueAccess.test(line.replace(/=>/g, ""))) {  // arrow functions are not comparisons
+        fail(`${path.relative(root, file)}:${i + 1} consumes the ordering track numerically in a comparison — pass/fail decisions must consume the evidence track (wave-1 A-3)`);
+      }
+    });
+  }
+}
+
 console.log('Architecture isolation check passed.');

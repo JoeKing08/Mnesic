@@ -14,12 +14,14 @@ import {
   MEMORY_LINEAGE,
   MEMORY_NAMESPACE,
   MEM_FORGET,
+  MEM_PENDING_ERASURE,
   MEM_PROJECTION,
   MEM_ENDORSE,
   MEM_UPDATE,
   MEM_WRITE,
   type MemControlPayload,
   type MemForgetPayload,
+  type MemPendingErasurePayload,
   type MemProjectionPayload,
   type MemEndorsePayload,
   type MemWritePayload,
@@ -59,6 +61,18 @@ export interface MemoryEntry {
   trust_tier?: MemoryTrustTier;
   /** Ceremony strength annotation (xiaob Q1) — distinguishes hardware-proofed upgrades from typed YES. */
   evidence_kind?: 'hardware_webauthn' | 'typed_yes' | null;
+  /** wave-2 W2-1: a delegated erasure request is pending owner confirmation for this
+   *  memory — it is NOT forgotten, destruction has NOT happened, but a request is in
+   *  the queue. Honest liveness: the entry stays fully visible, annotated. */
+  pending_erasure?: boolean;
+  /** wave-2 W2-5: plaintext matched builtin secret patterns at write time — permanent
+   *  honest annotation. Signpost effect disclosed in usage docs; remediation is
+   *  owner-tier forget (immediate-shred channel). */
+  secret_pattern_warning?: boolean;
+  /** C-2a: true when the effective confirmation proof was TRANSFERRED by verbatim-content
+   *  auto-arbitration rather than minted in a native ceremony on this revision — same
+   *  cryptographic strength, different audit semantics (operator can tell them apart). */
+  evidence_transferred?: boolean;
   /** Federation quarantine evidence (r1-F1): hostile-charset memory_id, excluded from live view but surfaced. */
   quarantined_unsafe_id?: boolean;
   quarantined_oversized?: boolean;
@@ -108,6 +122,8 @@ export interface MemoryWriteSpec {
    * reviewed. Mismatched proofs are rejected at write time (fail-closed honest ceremony).
    */
   confirmation_proof?: import('../core/types.js').ConfirmationProof;
+  /** wave-2 W2-5: set when plaintext matched builtin secret patterns — permanent honest annotation */
+  secret_pattern_warning?: boolean;
   /**
    * Delegated sub-identity write (docs/memory-sub-delegation-design.md): the commit is signed
    * by the delegate key and the cert rides the payload. scan-time tier caps at the cert ceiling
@@ -481,6 +497,7 @@ export class MemoryBank {
       valid_to: spec.valid_to ?? null,
       ...(spec.source ? { source: spec.source } : {}),
       ...(spec.confirmation_proof ? { confirmation_proof: spec.confirmation_proof } : {}),
+      ...(spec.secret_pattern_warning ? { secret_pattern_warning: true } : {}),
     };
     if (spec.delegation) {
       if (spec.delegation.cert.delegate_device_id !== spec.delegation.identity.device_id) {
@@ -505,6 +522,26 @@ export class MemoryBank {
       throw err;
     }
     return { memory_id: memoryId, revision: 1, txn_id: res.txn_id };
+  }
+
+  /**
+   * Hallucination filter (wave-2 W2-4 — honestly NOT a security gate): an evidence quote
+   * must be a byte-level substring of some revision plaintext in this memory's chain.
+   * Empty quotes are legal (no claim); non-empty quotes MUST hit — self-attested evidence
+   * may be absent but never fabricated. This filters benign model hallucination ONLY:
+   * an injector controlling the transcript controls the quote, so it is transparent to
+   * injection by design and must never be documented as a defense.
+   */
+  verifyEvidenceQuote(memoryId: string, quote: string): { hit: boolean; reason?: string } {
+    if (quote.length === 0) return { hit: true };
+    const { revisions } = this.fold();
+    const chain = revisions.get(memoryId) ?? [];
+    if (chain.length === 0) return { hit: false, reason: 'memory chain empty or missing' };
+    for (const node of chain) {
+      const entry = this.decryptEntry(node.payload as MemWritePayload, node.recorded_at);
+      if (entry?.content && entry.content.includes(quote)) return { hit: true };
+    }
+    return { hit: false, reason: 'quote is not a substring of any revision plaintext in the chain — fabricated evidence claim refused' };
   }
 
   update(
@@ -546,6 +583,12 @@ export class MemoryBank {
       valid_to: spec.valid_to !== undefined ? spec.valid_to : current.valid_to,
       ...(spec.source ?? current.source ? { source: (spec.source ?? current.source) as string } : {}),
       ...(spec.confirmation_proof ? { confirmation_proof: spec.confirmation_proof } : {}),
+      // W2-5: annotation is honest-by-default — a fresh scan at the write surface governs,
+      // and inheritance preserves the warning when the annotation predates the update.
+      // Explicit false in spec is ignored deliberately: an annotation may only be ADDED,
+      // never silently dropped — erasing the warning without erasing the memory would be
+      // a quiet lie (the forget path is the only honest exit).
+      ...(spec.secret_pattern_warning || current.secret_pattern_warning ? { secret_pattern_warning: true } : {}),
     } as MemWritePayload;
     if (
       spec.confirmation_proof &&
@@ -588,7 +631,7 @@ export class MemoryBank {
       identity: import('../profile/local-offline/crypto-keys.js').LocalDeviceIdentity;
       cert: import('./trust.js').DelegationCertificate;
     },
-  ): { txn_id: string | null; already_forgotten: boolean; cascaded_ids: string[]; shred_completed?: string } {
+  ): { txn_id: string | null; already_forgotten: boolean; cascaded_ids: string[]; shred_completed?: string; pending_owner_confirmation?: boolean } {
     const { revisions, forgotten, projections } = this.fold();
     const isProjection = projections.some((pr) => pr.payload.projection_id === memoryId);
     const chain = revisions.get(memoryId);
@@ -634,6 +677,30 @@ export class MemoryBank {
       assertDelegationClockValid(delegation.cert);
       assertDelegationScopeValid(delegation.cert, 'mem:forget');
     }
+    // wave-2 W2-1 (xiaoc HIGH-1/seam-2): a DELEGATED forget never becomes a tombstone —
+    // silent ineffectiveness would lie about erasure (the operator sees 'forgotten' while
+    // nothing was destroyed, a legal-grade lie under compliance erasure), and a tombstone
+    // wire record would execute on every replica regardless of the pending state. Instead
+    // the request is recorded as a first-class mem:pending-erasure: the memory stays alive
+    // and honestly annotated on every replica until an owner-tier device confirms with a
+    // real tombstone (memory-attest --confirm-erasure). No shred happens here — nothing
+    // is destroyed at request time, and the return text must say exactly that.
+    if (delegation) {
+      const pendingPayloads: MemPendingErasurePayload[] = [...targets].map((id) => {
+        const isProj = projections.some((pr) => pr.payload.projection_id === id);
+        const chainFor = revisions.get(id);
+        const upTo = isProj ? 1 : (chainFor ? chainFor[chainFor.length - 1].payload.revision : 1);
+        return {
+          type: MEM_PENDING_ERASURE,
+          memory_id: id,
+          requested_up_to_revision: upTo,
+          reason: id === memoryId ? reason : `cascade: covers pending-erasure ${memoryId} (${reason})`,
+          delegation_cert: delegation.cert,
+        };
+      });
+      const res = this.commitMemRecords(pendingPayloads, { signer_override: delegation.identity });
+      return { txn_id: res.txn_id, already_forgotten: false, cascaded_ids: cascaded, pending_owner_confirmation: true };
+    }
     const payloads: MemForgetPayload[] = [];
     for (const id of targets) {
       const isProj = projections.some((pr) => pr.payload.projection_id === id);
@@ -645,17 +712,49 @@ export class MemoryBank {
         forget_up_to_revision: upTo,
         reason: id === memoryId ? reason : `cascade: covers forgotten ${memoryId} (${reason})`,
         key_shredded: true,
-        ...(delegation ? { delegation_cert: delegation.cert } : {}),
       });
     }
-    const res = this.commitMemRecords(
-      payloads,
-      delegation ? { signer_override: delegation.identity } : undefined,
-    );
+    const res = this.commitMemRecords(payloads);
     for (const id of targets) {
       this.keys.shredKey(this.spaceId, id);
     }
     return { txn_id: res.txn_id, already_forgotten: false, cascaded_ids: cascaded };
+  }
+
+  /**
+   * Owner-tier execution of a pending erasure (wave-2 W2-1): the ONLY path that turns a
+   * delegated erasure request into real destruction. Signed with the owner device key —
+   * physical key presence is the evidence the destruction deserves. Idempotent with
+   * respect to already-forgotten targets; throws if no pending request exists (confirming
+   * nothing would be a silent no-op dressed as a ceremony).
+   */
+  confirmErasure(memoryId: string): { txn_id: string | null; already_forgotten: boolean } {
+    const pending = this.pendingErasures().filter((p) => p.memory_id === memoryId);
+    if (pending.length === 0) {
+      throw new Error(`no pending erasure for ${memoryId} — nothing to confirm (refusing a silent no-op dressed as a ceremony)`);
+    }
+    const result = this.forget(memoryId, `owner-confirmed erasure (pending request confirmed at owner device)`);
+    return { txn_id: result.txn_id, already_forgotten: result.already_forgotten };
+  }
+
+  /**
+   * Live pending-erasure requests — trust-filtered to device_verified-or-better exactly
+   * like projection coverage (a hostile foreign device can spam requests, but spam is
+   * visible noise, never destruction; the filter just keeps the operator's queue honest).
+   */
+  pendingErasures(): Array<{ memory_id: string; requested_up_to_revision: number; reason: string; recorded_at: string }> {
+    const fold = this.fold() as unknown as {
+      rawPendingErasures?: Array<{ payload: MemPendingErasurePayload; commit_txn_id: string; recorded_at: string }>;
+    };
+    const { forgotten } = this.fold();
+    return (fold.rawPendingErasures ?? [])
+      .filter((p) => p.payload.type === MEM_PENDING_ERASURE && !forgotten.has(p.payload.memory_id))
+      .map((p) => ({
+        memory_id: p.payload.memory_id,
+        requested_up_to_revision: p.payload.requested_up_to_revision,
+        reason: p.payload.reason,
+        recorded_at: p.recorded_at,
+      }));
   }
 
   project(spec: {
@@ -781,6 +880,7 @@ export class MemoryBank {
         category: p.category,
         tags: [...p.tags],
         ...(p.entities ? { entities: [...p.entities] } : {}),
+        ...(p.secret_pattern_warning ? { secret_pattern_warning: true } : {}),
         valid_from: p.valid_from,
         valid_to: p.valid_to,
         ...(p.source ? { source: p.source } : {}),
@@ -955,6 +1055,7 @@ export class MemoryBank {
     revisions: Map<string, Array<{ payload: MemWritePayload; control_id: string; commit_txn_id: string; recorded_at: string }>>;
     recordedAt: Map<string, string>;
     forgotten: Map<string, MemForgetPayload>;
+    rawPendingErasures: Array<{ payload: MemPendingErasurePayload; commit_txn_id: string; recorded_at: string }>;
     projections: Array<{ payload: MemProjectionPayload; recorded_at: string; commit_txn_id: string; coverageTrusted?: boolean }>;
     endorsements: Array<{ payload: MemEndorsePayload; commit_txn_id: string; recorded_at: string }>;
     quarantined: MemoryEntry[];
@@ -966,6 +1067,7 @@ export class MemoryBank {
     const commitTxns = new Map<string, string>();
     const forgotten = new Map<string, MemForgetPayload>();
     const rawForgets: Array<{ payload: MemForgetPayload; commit_txn_id: string; recorded_at: string }> = [];
+    const rawPendingErasures: Array<{ payload: MemPendingErasurePayload; commit_txn_id: string; recorded_at: string }> = [];
     const projections: Array<{ payload: MemProjectionPayload; recorded_at: string; commit_txn_id: string; coverageTrusted?: boolean }> = [];
     const endorsements: Array<{ payload: MemEndorsePayload; commit_txn_id: string; recorded_at: string }> = [];
     const quarantined: MemoryEntry[] = [];
@@ -986,6 +1088,7 @@ export class MemoryBank {
             category: p.category,
             tags: [...p.tags],
         ...(p.entities ? { entities: [...p.entities] } : {}),
+        ...(p.secret_pattern_warning ? { secret_pattern_warning: true } : {}),
             valid_from: p.valid_from,
             valid_to: p.valid_to,
             recorded_at: rec.created_at,
@@ -1008,6 +1111,7 @@ export class MemoryBank {
             category: p.category,
             tags: [...p.tags],
             ...(p.entities ? { entities: [...p.entities] } : {}),
+        ...(p.secret_pattern_warning ? { secret_pattern_warning: true } : {}),
             valid_from: p.valid_from,
             valid_to: p.valid_to,
             recorded_at: rec.created_at,
@@ -1027,6 +1131,8 @@ export class MemoryBank {
         });
       } else if (p.type === MEM_FORGET) {
         rawForgets.push({ payload: p, commit_txn_id: rec.commit_txn_id, recorded_at: rec.created_at });
+      } else if (p.type === MEM_PENDING_ERASURE) {
+        rawPendingErasures.push({ payload: p, commit_txn_id: rec.commit_txn_id, recorded_at: rec.created_at });
       } else if (p.type === MEM_PROJECTION) {
         if (!/^[A-Za-z0-9_-]+$/.test(p.projection_id)) {
           quarantined.push({
@@ -1140,7 +1246,7 @@ export class MemoryBank {
         pr.coverageTrusted = ACCEPT.has(ev.tier);
       }
     }
-    return { revisions, recordedAt, commitTxns, forgotten, projections, endorsements, quarantined, conflicts };
+    return { revisions, recordedAt, commitTxns, forgotten, projections, endorsements, quarantined, conflicts, rawPendingErasures };
   }
 
   read(memoryId: string): MemoryEntry | null {
@@ -1335,6 +1441,10 @@ export class MemoryBank {
       // re-arming every replica it reaches is the crypto-shredding reversal vector (round-4)
       if (forgotten.has(id)) continue;
       const rawKey = this.keys.readKey(this.spaceId, id);
+      // W2-6: bind the wrap to the chain-tip revision at export time — causal evidence
+      // for import-side revocation, clock-free by construction
+      const chain = this.fold().revisions.get(id) ?? [];
+      const tipRevision = chain.reduce((m, n) => Math.max(m, n.payload.revision), 0);
       out.push(
         wrapMemoryKey({
           memoryId: id,
@@ -1344,6 +1454,7 @@ export class MemoryBank {
           rawKey,
           senderIdentity: this.engine.identity,
           createdAt: this.engine.clock.wallIso(),
+          keyRevision: tipRevision > 0 ? tipRevision : undefined,
         }),
       );
     }
@@ -1435,8 +1546,22 @@ export class MemoryBank {
       });
       if (forgotten.has(unwrapped.memory_id)) {
         // an honestly-signed but STALE wrap must never resurrect a shredded key — sender
-        // authentication binds the artifact to its author, not to its freshness (round-4)
-        refusedForgotten.push(unwrapped.memory_id);
+        // authentication binds the artifact to its author, not to its freshness (round-4).
+        // wave-2 W2-6: the staleness judgment is REVISION-AWARE, never wall-clock — a
+        // ledger has no trusted clock (round-12). The tombstone's forget_up_to_revision
+        // covering the wrap's key_revision is ledger-native proof the wrap captures
+        // pre-forget state. key_revision > forget_up_to_revision is structurally absent
+        // under total-forget doctrine (no post-forget revisions exist); if it ever
+        // appears it is federation evidence of resurrection semantics elsewhere — the
+        // refusal stands and the anomaly rides the audit label either way.
+        const tombstone = [...this.fold().forgotten.values()].find((f) => f.memory_id === unwrapped.memory_id);
+        const wrapRev = wrap.key_revision ?? 0;
+        const forgetCover = tombstone?.forget_up_to_revision ?? 0;
+        const label =
+          tombstone && wrapRev <= forgetCover
+            ? `stale-wrap-pre-forget(rev ${wrapRev} <= forget@${forgetCover})`
+            : `stale-wrap-anomaly(rev ${wrapRev} > forget@${forgetCover} — post-forget revision evidence, total-forget doctrine violation somewhere)`;
+        refusedForgotten.push(`${unwrapped.memory_id} [${label}]`);
         continue;
       }
       const outcome = this.keys.writeKeyIfAbsent(this.spaceId, unwrapped.memory_id, unwrapped.rawKey);
@@ -2029,6 +2154,7 @@ export class MemoryBank {
             category: p.category,
             tags: [...p.tags],
         ...(p.entities ? { entities: [...p.entities] } : {}),
+        ...(p.secret_pattern_warning ? { secret_pattern_warning: true } : {}),
             valid_from: p.valid_from,
             valid_to: p.valid_to,
             recorded_at: recordedAt.get(`${p.memory_id}@${p.revision}`) ?? '',
@@ -2066,6 +2192,7 @@ export class MemoryBank {
         );
         entry.trust_tier = evidence.tier;
         entry.evidence_kind = evidence.evidence_kind ?? null;
+        entry.evidence_transferred = p.confirmation_proof === undefined && p.arbitration_evidence?.transferred_confirmation_proof !== undefined;
         entry.commit_txn_id = node.commit_txn_id;
         // round-10 wiring (xiaoc prescription c): signer attribution for the coordination
         // channel's per-signer survival quota — the proof is already in cache from the
@@ -2109,7 +2236,12 @@ export class MemoryBank {
       }
       return true;
     });
-    return filter.limit !== undefined ? filtered.slice(0, filter.limit) : filtered;
+    // wave-2 W2-1 liveness annotation: entries with a pending delegated erasure request
+    // are alive-and-honest — never hidden, always annotated
+    const pendingIds = new Set(this.pendingErasures().map((p) => p.memory_id));
+    const finalEntries = filter.limit !== undefined ? filtered.slice(0, filter.limit) : filtered;
+    for (const e of finalEntries) if (pendingIds.has(e.memory_id)) e.pending_erasure = true;
+    return finalEntries;
   }
 }
 
