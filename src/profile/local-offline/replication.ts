@@ -119,7 +119,49 @@ export function classifyArtifact(relPath: string): { kind: ArtifactKind; born_se
     return { kind: 'txn_manifest', born_sealed: true };
   }
   if (/^blobs\/objects\/.+/.test(relPath)) return { kind: 'blob', born_sealed: true };
+  // wave-4 piggyback: trust-evidence mirror artifacts — home-level revocation/authorization
+  // evidence copied into the space scan domain so the pipe carries it with ZERO trust
+  // semantics knowledge (round-19 ruling: the pipe's job is hauling, not judging which
+  // evidence deserves to travel). Immutable-at-birth, content-verified downstream by
+  // admitTrustEvidence — tampering fails closed into quarantine, never adoption.
+  if (/^trust-evidence-mirror\/.+\.json$/.test(relPath)) return { kind: 'trust_evidence', born_sealed: true };
   return null;
+}
+
+
+/**
+ * wave-4 piggyback (streaming trust-evidence design v0.1): mirror home-level trust
+ * evidence into the space scan domain. The structural obstacle (round-19): replication
+ * scans spaceRootDir but trust-evidence lives at home level, shared across spaces —
+ * the pipe physically cannot see it. Mirroring copies each evidence object preserving
+ * its relative path; content-addressed idempotency means re-mirroring the unchanged
+ * store costs zero retransmission (waterlines already cover the bytes). The mirror is
+ * NEVER authoritative — receivers re-verify everything through admitTrustEvidence's
+ * own chain validation; a tampered mirror byte is quarantine evidence, nothing more.
+ * Returns the number of evidence files mirrored (new or changed).
+ */
+export function mirrorTrustEvidence(homeDir: string, spaceRootDir: string): number {
+  const srcRoot = path.join(homeDir, 'trust-evidence');
+  if (!fs.existsSync(srcRoot)) return 0;
+  let mirrored = 0;
+  const walk = (dir: string): void => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) { walk(p); continue; }
+      if (!ent.name.endsWith('.json')) continue;
+      const rel = path.relative(srcRoot, p).split(path.sep).join('/');
+      const dst = path.join(spaceRootDir, 'trust-evidence-mirror', ...rel.split('/'));
+      const content = fs.readFileSync(p);
+      try {
+        if (fs.existsSync(dst) && fs.readFileSync(dst).equals(content)) continue;
+      } catch { /* unreadable dst — overwrite */ }
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, content);
+      mirrored++;
+    }
+  };
+  walk(srcRoot);
+  return mirrored;
 }
 
 export function scanArtifacts(spaceRootDir: string): DiscoveredArtifact[] {
@@ -167,6 +209,9 @@ export class ReplicationSender {
     private readonly spaceId: string,
     private readonly deviceId: string,
     private readonly chunkSize = 64 * 1024,
+    /** wave-4: when set, trust evidence is mirrored into the scan domain before every
+     *  emit — revocation timing evidence rides the same pipe as everything else */
+    private readonly trustEvidenceHomeDir?: string,
   ) {}
 
   /**
@@ -179,6 +224,7 @@ export class ReplicationSender {
     waterlines: ReadonlyMap<string, number>,
     sealedPaths: ReadonlySet<string>,
   ): RepFrame[] {
+    if (this.trustEvidenceHomeDir) mirrorTrustEvidence(this.trustEvidenceHomeDir, this.spaceRootDir);
     const artifacts = scanArtifacts(this.spaceRootDir);
     const frames: RepFrame[] = [];
     const prio = (a: DiscoveredArtifact): number =>

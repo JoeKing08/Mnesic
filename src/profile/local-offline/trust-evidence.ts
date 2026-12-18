@@ -68,6 +68,57 @@ function writeEvidence(homeDir: string, rel: string, obj: unknown): void {
   const target = path.join(homeDir, ...rel.split('/'));
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, `${canonicalJson(obj)}\n`, { mode: 0o600 });
+  // wave-4 piggyback v0.2 bite-1: mirroring is UNCONDITIONAL — not gated on replication
+  // being configured. Conditional mirroring is a bootstrap hole: transitions produced
+  // before replication setup would never reach future receivers, resurrecting the
+  // round-19 disease on the most natural deployment path ("replication was turned on
+  // later"). Cost argument stands independent of replication (KB-scale over the fleet's
+  // foreseeable lifetime). Fan-out covers every space under every namespace including
+  // cold ones — a space that starts replicating later must already carry the mirror.
+  mirrorEvidenceToAllSpaces(homeDir, rel, obj);
+}
+
+
+/** wave-4: mirror failures are corruption-class evidence — append to a persistent
+ *  operator-visible log (never swallowed, never blocking the authoritative write). */
+function recordMirrorFailure(homeDir: string, detail: string): void {
+  try {
+    fs.appendFileSync(
+      path.join(homeDir, 'trust-evidence-mirror-failures.log'),
+      `${new Date().toISOString()} ${detail}\n`,
+    );
+  } catch { /* the log itself failing is the last mile — stderr is the floor */ }
+  process.stderr.write(`[thp] trust-evidence mirror failure: ${detail}\n`);
+}
+
+/** Fan-out one evidence object into every space replication scan domain. */
+function mirrorEvidenceToAllSpaces(homeDir: string, rel: string, obj: unknown): void {
+  const nsRoot = path.join(homeDir, 'namespaces');
+  if (!fs.existsSync(nsRoot)) return;
+  const bytes = `${canonicalJson(obj)}
+`;
+  for (const ns of fs.readdirSync(nsRoot, { withFileTypes: true })) {
+    if (!ns.isDirectory()) continue;
+    const spacesDir = path.join(nsRoot, ns.name, 'spaces');
+    if (!fs.existsSync(spacesDir)) continue;
+    for (const sp of fs.readdirSync(spacesDir, { withFileTypes: true })) {
+      if (!sp.isDirectory()) continue;
+      const mirrorRel = rel.replace(/^trust-evidence\//, '');
+      const dst = path.join(spacesDir, sp.name, 'trust-evidence-mirror', ...mirrorRel.split('/'));
+      try {
+        if (fs.existsSync(dst) && fs.readFileSync(dst, 'utf8') === bytes) continue;
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.writeFileSync(dst, bytes);
+      } catch (err) {
+        // silence-doctrine ruling (xiaoc v1.0-review bite-1): mirror failure must NOT be
+        // swallowed — a failed mirror write is evidence that never travels, the round-19
+        // disease resurrecting in silent form. The authoritative write still must not
+        // block (an evidence object that exists locally is better than none), so the
+        // failure goes to a persistent operator-visible log plus stderr — never to void.
+        recordMirrorFailure(homeDir, `${sp.name}/${mirrorRel}: ${(err as Error).message}`);
+      }
+    }
+  }
 }
 
 export function readTrustEvidence(homeDir: string): Array<DeviceTrustTransition | DeviceTrustAdminAuthorization> {

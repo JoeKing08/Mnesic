@@ -366,12 +366,21 @@ export const MEMORY_RECORD_TYPES: readonly RecordTypeDefinition[] = [
         Number.isSafeInteger(payload.beat_seq) && (payload.beat_seq as number) >= 1 &&
         boundedString(payload.wall_iso, 64) && !Number.isNaN(Date.parse(payload.wall_iso as string)) &&
         boundedString(payload.signer_device_id, 128) &&
-        // signer==claimant is the TYPE-LEVEL invariant (self-signed presence doctrine):
-        // a beat naming another instance is forgery evidence, never a heartbeat — the
-        // type system itself refuses to validate it as a presence record
-        payload.signer_device_id === payload.instance_id &&
         typeof payload.public_key_spki_b64 === 'string' &&
-        typeof payload.signature_b64 === 'string';
+        typeof payload.signature_b64 === 'string' &&
+        // presence identity invariant, dual-shape (S1 middle ring):
+        //  legacy shape — instance_id == signer_device_id (instance==device constructed fact)
+        //  cert-chain shape — instance_id != signer_device_id is legal ONLY when the beat
+        //  carries an instance cert whose binding is internally consistent: cert names this
+        //  instance, cert issuer is the claimed signer device, cert pubkey is the signing key.
+        //  Cryptographic verification is NOT the type system job (scan-time layer does it) —
+        //  but structural incoherence is forgery evidence the type system refuses outright.
+        (payload.signer_device_id === payload.instance_id ||
+          (typeof (payload as { instance_cert?: unknown }).instance_cert === 'object' &&
+            (payload as { instance_cert?: { instance_id?: unknown; issuer_device_id?: unknown; instance_public_key_spki_b64?: unknown } }).instance_cert !== null &&
+            ((payload as never) as { instance_cert: { instance_id?: unknown; issuer_device_id?: unknown; instance_public_key_spki_b64?: unknown } }).instance_cert.instance_id === payload.instance_id &&
+            ((payload as never) as { instance_cert: { issuer_device_id?: unknown } }).instance_cert.issuer_device_id === payload.signer_device_id &&
+            ((payload as never) as { instance_cert: { instance_public_key_spki_b64?: unknown } }).instance_cert.instance_public_key_spki_b64 === payload.public_key_spki_b64));
       if (!ok) throw new Error('mem:presence requires a structurally valid self-signed beat');
     }) as never,
   },

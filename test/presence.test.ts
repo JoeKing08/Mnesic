@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { beatPresence, scanLiveness, fenceAnnotation, presenceDir } from '../src/memory/presence.js';
 import { loadOrCreateDeviceIdentity } from '../src/profile/local-offline/crypto-keys.js';
+import { bootstrapInstance, verifyInstanceCert } from '../src/memory/instance-cert.js';
 
 function home(label: string) { return fs.mkdtempSync(path.join(os.tmpdir(), `presence-${label}-`)); }
 
@@ -122,5 +123,75 @@ test('campaign-2 round-9: corpus-completeness disclosure — undecryptable memor
   assert.ok(shells.length >= 1 && shells.every((e) => e.undecryptable), 'shells surface at scan');
   const result = await rankWithOptionalSemantic(keyless, 'alpha', 5);
   assert.ok(result.undecryptable_count >= 1, `recall metadata carries corpus-completeness count, got ${result.undecryptable_count}`);
+  fs.rmSync(h, { recursive: true, force: true });
+});
+
+test('S1: cert-chain beat — instance admitted via issuer device chain, two-hop verification', () => {
+  const h = home('s1chain');
+  const id = loadOrCreateDeviceIdentity(h);
+  const instance = bootstrapInstance(id);
+  const beat = beatPresence(h, id, 1, undefined, instance);
+  assert.equal(beat.instance_id, instance.identity.instance_id, 'beat names the instance not the device');
+  assert.ok(beat.instance_cert, 'cert rides inside the record');
+  // admission: instance id itself UNKNOWN — only the issuer device is registered
+  const live = scanLiveness(h, new Set([id.device_id]));
+  assert.equal(live.length, 1);
+  assert.equal(live[0].quarantined, false, 'cert chain to a pinned device makes the instance known');
+  assert.equal(live[0].verdict.kind, 'fresh');
+  fs.rmSync(h, { recursive: true, force: true });
+});
+
+test('S1: instance cert scope carries no mem:* kinds — the signing-division matrix holds by construction', () => {
+  const h = home('s1scope');
+  const id = loadOrCreateDeviceIdentity(h);
+  const instance = bootstrapInstance(id);
+  assert.deepEqual([...instance.cert.scope.operation_kinds].sort(), ['claim', 'presence']);
+  fs.rmSync(h, { recursive: true, force: true });
+});
+
+test('S1: cert instance mismatch — a cert authorizes exactly its own instance, never another', () => {
+  const h = home('s1mismatch');
+  const id = loadOrCreateDeviceIdentity(h);
+  const instA = bootstrapInstance(id);
+  const instB = bootstrapInstance(id);
+  // verifyInstanceCert with wrong expected id refuses
+  const v = verifyInstanceCert(instA.cert, instB.identity.instance_id);
+  assert.equal(v.kind, 'invalid');
+  assert.match(v.kind === 'invalid' ? v.reason : '', /mismatch/);
+  // correct id passes
+  assert.equal(verifyInstanceCert(instA.cert, instA.identity.instance_id).kind, 'valid');
+  fs.rmSync(h, { recursive: true, force: true });
+});
+
+test('S1: multi-instance same device — fencing computes distinct streams, no cross-contamination', () => {
+  const h = home('s1multi');
+  const id = loadOrCreateDeviceIdentity(h);
+  const inst1 = bootstrapInstance(id);
+  const inst2 = bootstrapInstance(id);
+  beatPresence(h, id, 1, undefined, inst1);
+  beatPresence(h, id, 1, undefined, inst1);
+  beatPresence(h, id, 1, undefined, inst2);
+  const live = scanLiveness(h, new Set([id.device_id]));
+  assert.equal(live.length, 2, 'two instances two streams — the middle ring makes them distinct');
+  assert.ok(live.every((l) => !l.quarantined));
+  assert.ok(live.every((l) => l.verdict.kind === 'fresh'));
+  fs.rmSync(h, { recursive: true, force: true });
+});
+
+test('S1: tampered cert in-stream is forgery evidence, never a heartbeat', () => {
+  const h = home('s1tamper');
+  const id = loadOrCreateDeviceIdentity(h);
+  const instance = bootstrapInstance(id);
+  beatPresence(h, id, 1, undefined, instance);
+  // tamper: rewrite the stream with a corrupted cert (issuer pubkey swapped)
+  const evil = bootstrapInstance(id);
+  const streamFile = path.join(presenceDir(h), `${instance.identity.instance_id}.jsonl`);
+  const lines = fs.readFileSync(streamFile, 'utf8').split('\n').filter((l) => l.trim());
+  const rec = JSON.parse(lines[0]);
+  rec.instance_cert = { ...rec.instance_cert, instance_public_key_spki_b64: evil.cert.instance_public_key_spki_b64 };
+  fs.writeFileSync(streamFile, JSON.stringify(rec) + '\n');
+  const live = scanLiveness(h, new Set([id.device_id]));
+  assert.equal(live[0].quarantined, true);
+  assert.match(live[0].quarantine_reason ?? '', /forgery/);
   fs.rmSync(h, { recursive: true, force: true });
 });

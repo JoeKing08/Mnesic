@@ -348,6 +348,34 @@ export function deriveMemoryTrustTier(inputs: {
   // signer AND content binding equal to THIS revision's decrypted plaintext hash (xiaob Q1 —
   // the binding equality is the scan-time defense, since nonce consumption is write-time only)
   const cp = inputs.confirmationProof;
+  // erasure-confirm branch (wave-4 item 3, v1.0 signed): destruction ceremony proofs
+  // can never satisfy content-equality — the content is destroyed, that is the whole
+  // point. The scan-time defenses collapse to the dimensions that survive destruction:
+  // purpose binding (erasure-confirm only), object binding (memory_id match — cross-memory
+  // replay dead), signer/key material match, signature validity. Instance binding and
+  // the 24h window were execution-time gates (a legitimately executed destruction must
+  // not retroactively degrade) — the tombstone is a fact once committed.
+  if (
+    cp &&
+    cp.purpose === 'erasure-confirm' &&
+    inputs.memoryId !== undefined &&
+    (cp as { memory_id?: string }).memory_id === inputs.memoryId &&
+    ledgerEntry &&
+    effectiveStatus === 'active' &&
+    keyMaterialMatches &&
+    cp.signer_device_id === signerId &&
+    cp.public_key_spki_b64 === proof.public_key_spki_b64 &&
+    verifyEd25519ProofSignature(cp)
+  ) {
+    return {
+      tier: 'human_authority',
+      signer_device_id: signerId,
+      key_status: keyStatus,
+      proof_present: true,
+      confirmation_proof_present: true,
+      evidence_kind: 'typed_yes',
+    };
+  }
   if (
     cp &&
     inputs.decryptedContent !== null &&

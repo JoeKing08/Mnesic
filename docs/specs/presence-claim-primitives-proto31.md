@@ -208,3 +208,31 @@ round-3 答辩中"旧心跳仍是那个时刻活着的历史证据"与 trim-100 
 v2.1 层间一致/v2.2 消费者闭合）+布线层缺陷家族+良性缺失+测试断言背叛第一现场+
 patch 后必验证+出生权+提请权三环+destruction 权力族+owner_self 不可联邦+
 诚实边界范本——wave-4 开工前全文 review 作开工纪律。
+
+8. **安装/上手链路（onboarding，用户流程捋断点合并立项，用户 2026-12-18 指令）**：
+   ①npm 安装形状：bin 只暴露 memory-sync，MCP server/attest/delegate-init 无入口，
+   未发布 npm；②配置记忆库/集群零向导：pinning 手抄 JSON，无"新手第一步"引导；
+   ③远程 MCP 拉起靠手搓脚本不在 repo，ngrok 域名漂移无方案；④skill 分发纯手动；
+   ⑤收编 ritual 存在但端到端未实测；⑥多 agent 协作纪律未写进 SKILL.md
+   （开工前 recall 撞车检查/claim 认领纪律）。目标形态：npm i -g 后跟向导走。
+
+
+## wave-4 清账状态（2026-12-18 收盘盘点，419/419 全绿）
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| 1 streaming piggyback | ✅ 设计 v1.0 签署+实现 | docs/specs/streaming-trust-evidence-wave4.md + test/streaming-trust-piggyback.test.ts |
+| 2 S1 instance≠device | ✅ 设计 v1.0 签署+实现 | docs/specs/instance-cert-chain-s1-wave4.md + src/memory/instance-cert.ts + presence 探针×5 |
+| 3 tombstone human_authority | ✅ 设计 v1.0 签署+实现 | docs/specs/tombstone-human-authority-wave4.md + test/erasure-ceremony.test.ts×5 |
+| 4 压缩 bench | ✅ 签署 | scripts/compression-bench.mjs（metric1 引用纪律入注释） |
+| 5 豁免⑦监控 | ✅ 闭合于审计表行3/行5监控条款 | docs/specs/recorded-at-consumer-audit.md |
+| 6 recorded_at 审计表 | ✅ 签署（v2.2 操作化范本） | 同上 |
+| 7 activation layering | ✅ 裁定 accepted-placement | src/memory/activation.ts 头注释 |
+| 8 onboarding | ✅ 五子项全闭 | bin 入口/init 向导/start-chain.md/SKILL.md 协作纪律/backfill e2e |
+
+wave-5 立项池（小C 收盘判决累计）：presence 心跳复制对齐 piggyback（证据 backfill
+vs 活性 backfill 分立——死心跳无价值）/ scan-time tier 翻转 live 探针 / retrieval
+quality bench（vs plumbing bench 分层）/ **activation layering 债务迁移**（explicit-debt
+科目——internals 清单与三触发条件在 src/memory/activation.ts 头注释；迁移成本=把
+importSyncPackage/水线 ledger 格式/inbox digest 布局等 internals 提升为公开 API）/
+device key 暴露面收窄 deployment 红利落实。

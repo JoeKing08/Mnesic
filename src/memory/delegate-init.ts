@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * delegate-init — the operator ceremony that births a distiller sub-identity.
  *

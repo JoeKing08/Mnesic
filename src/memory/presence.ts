@@ -20,15 +20,20 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { signCanonicalObject, verifyCanonicalObjectSignature, type LocalDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
 import { MEM_PRESENCE, memoryRegistry } from './schema.js';
+import { signAsInstance, verifyInstanceCert, type BootstrappedInstance } from './instance-cert.js';
 
 export interface PresenceBeat {
   readonly type: typeof MEM_PRESENCE;
-  readonly instance_id: string; // device_id of the beating instance — MUST equal signer
+  readonly instance_id: string; // beating instance id — legacy shape: == device_id (instance==device constructed fact)
   readonly beat_seq: number;
   readonly wall_iso: string;
   readonly signer_device_id: string;
   readonly public_key_spki_b64: string;
   readonly signature_b64: string;
+  /** S1 middle ring: cert-carrying beats prove instance identity in-record (ruling-a:
+   *  the cert rides inside the record — federation zero new channel). Absent = legacy
+   *  device-direct beat where instance_id == signer_device_id. */
+  readonly instance_cert?: unknown;
 }
 
 export type FreshnessVerdict =
@@ -56,7 +61,27 @@ function streamPath(homeDir: string, instanceId: string): string {
 }
 
 /** Write one self-signed heartbeat. signer must BE the instance — enforced structurally. */
-export function beatPresence(homeDir: string, identity: LocalDeviceIdentity, seq: number, wallIso?: string): PresenceBeat {
+export function beatPresence(homeDir: string, identity: LocalDeviceIdentity, seq: number, wallIso?: string, instance?: BootstrappedInstance): PresenceBeat {
+  if (instance) {
+    // S1 cert-chain shape: instance key signs, cert rides inside the record.
+    // instance_id is the instance own id — the device identity only appears as the
+    // cert issuer, which is exactly what the middle ring means.
+    const unsignedInstanceBeat = {
+      type: MEM_PRESENCE,
+      instance_id: instance.identity.instance_id,
+      beat_seq: seq,
+      wall_iso: wallIso ?? new Date().toISOString(),
+      signer_device_id: instance.cert.issuer_device_id,
+      public_key_spki_b64: instance.identity.public_key_spki_b64,
+      instance_cert: instance.cert as unknown,
+    };
+    const signedInstanceBeat = signAsInstance(instance.identity, unsignedInstanceBeat) as unknown as PresenceBeat;
+    fs.mkdirSync(presenceDir(homeDir), { recursive: true });
+    fs.appendFileSync(streamPath(homeDir, instance.identity.instance_id), JSON.stringify(signedInstanceBeat) + '\n');
+    trimStream(homeDir, instance.identity.instance_id);
+    return signedInstanceBeat;
+  }
+
   const unsigned = {
     type: MEM_PRESENCE,
     instance_id: identity.device_id, // self-signed by construction — cannot name another
@@ -135,16 +160,42 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
           forgerySeen = true;
           continue;
         }
+        // S1.3 two-hop chain verification for cert-carrying beats: hop1 cert signature
+        // valid against issuer device pubkey, hop2 cert binds exactly this instance and
+        // this key (verifyInstanceCert enforces both). A beat whose cert fails is not a
+        // heartbeat — it is forgery evidence in the stream, same surface as any other
+        // signature failure (MEDIUM-3 consumer closure: presence path enforced HERE).
+        if (rec.instance_cert !== undefined) {
+          const certVerdict = verifyInstanceCert(rec.instance_cert, rec.instance_id);
+          if (certVerdict.kind !== 'valid') {
+            forgerySeen = true;
+            continue;
+          }
+        }
         lastBeat = rec;
       } catch {
         // malformed line is corruption evidence — skip, never crash the scan
       }
     }
-    const quarantined = !knownInstanceIds.has(instanceId) || forgerySeen;
-    const reason = !knownInstanceIds.has(instanceId)
-      ? 'unknown instance — no cert chain to a pinned device (sybil admission)'
-      : forgerySeen
-        ? 'forgery evidence in stream — signer/claimant mismatch or bad signature'
+    // sybil admission, dual-shape: a legacy stream is admitted by direct instance==device
+    // membership; a cert-chain stream is admitted when its ISSUER DEVICE is known — the
+    // cert chain is what makes the instance known (spec v1 MEDIUM-7: cert chain traceable
+    // to a pinned device). The chain itself was verified per-beat above; here we only
+    // need the issuer identity from any cert-carrying beat.
+    let issuerDeviceId: string | null = null;
+    if (lastBeat?.instance_cert && typeof lastBeat.instance_cert === 'object') {
+      const c = lastBeat.instance_cert as { issuer_device_id?: unknown };
+      if (typeof c.issuer_device_id === 'string') issuerDeviceId = c.issuer_device_id;
+    }
+    const admitted = knownInstanceIds.has(instanceId) || (issuerDeviceId !== null && knownInstanceIds.has(issuerDeviceId));
+    const quarantined = !admitted || forgerySeen;
+    // forgery evidence outranks admission failure in the reason surface: a stream
+    // bearing forged beats is active malice evidence, while unknown-instance is mere
+    // absence of admission — the operator reads the more specific signal first
+    const reason = forgerySeen
+      ? 'forgery evidence in stream — signer/claimant mismatch or bad signature'
+      : !admitted
+        ? 'unknown instance — no cert chain to a pinned device (sybil admission)'
         : undefined;
     if (!lastBeat) {
       out.push({ instance_id: instanceId, verdict: { kind: 'no_evidence' }, quarantined, quarantine_reason: reason });

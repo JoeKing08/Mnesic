@@ -686,7 +686,7 @@ export class MemoryBank {
       identity: import('../profile/local-offline/crypto-keys.js').LocalDeviceIdentity;
       cert: import('./trust.js').DelegationCertificate;
     },
-    internal?: { ceremonyCompletion?: boolean },
+    internal?: { ceremonyCompletion?: boolean; ceremonyCompletionProof?: import('../core/types.js').ConfirmationProof },
   ): { txn_id: string | null; already_forgotten: boolean; cascaded_ids: string[]; shred_completed?: string; pending_owner_confirmation?: boolean } {
     const { revisions, forgotten, projections } = this.fold();
     const isProjection = projections.some((pr) => pr.payload.projection_id === memoryId);
@@ -779,6 +779,9 @@ export class MemoryBank {
     if (delegation && internal?.ceremonyCompletion) {
       for (const p of payloads) (p as { delegation_cert?: unknown }).delegation_cert = delegation.cert;
     }
+    if (internal?.ceremonyCompletionProof) {
+      for (const p of payloads) (p as { confirmation_proof?: unknown }).confirmation_proof = internal.ceremonyCompletionProof;
+    }
     const res = this.commitMemRecords(payloads, delegation && internal?.ceremonyCompletion ? { signer_override: delegation.identity } : undefined);
     for (const id of targets) {
       this.keys.shredKey(this.spaceId, id);
@@ -793,16 +796,83 @@ export class MemoryBank {
    * respect to already-forgotten targets; throws if no pending request exists (confirming
    * nothing would be a silent no-op dressed as a ceremony).
    */
+  /**
+   * trust-filtered drift counting (wave-4 item 3 v0.3): revisions in [fromRev..tip] that
+   * derive EFFECTIVE trust tiers count as legitimate growth — anything revoked/unpinned/
+   * unverified is attacker graffiti, noise rather than content, and never trips the gate.
+   */
+  private countEffectiveTierRevisions(chain: ReadonlyArray<{ payload: { revision: number } }>, fromRev: number): number {
+    let count = 0;
+    const trustedKeys = loadTrustedDeviceKeys(this.engine.homeDir).keys;
+    const proofCache = new Map<string, unknown>();
+    for (const node of chain) {
+      if (node.payload.revision < fromRev) continue;
+      try {
+        const ev = this.deriveTrust((node as { commit_txn_id?: string }).commit_txn_id, undefined, null, proofCache as never, trustedKeys, { operationKind: MEM_WRITE });
+        if (EFFECTIVE_TRUST_TIERS.has(ev.tier as never)) count++;
+      } catch { count++; /* underivable is legitimate-cautious — fail toward re-review */ }
+    }
+    return count;
+  }
+
   confirmErasure(
     memoryId: string,
     delegation?: {
       identity: import('../profile/local-offline/crypto-keys.js').LocalDeviceIdentity;
       cert: import('./trust.js').DelegationCertificate;
     },
+    confirmationProof?: import('../core/types.js').ConfirmationProof & {
+      memory_id?: string;
+      requested_up_to_revision?: number;
+      petition_binding?: string;
+    },
   ): { txn_id: string | null; already_forgotten: boolean } {
     const pending = this.pendingErasures().filter((p) => p.memory_id === memoryId);
     if (pending.length === 0) {
       throw new Error(`no pending erasure for ${memoryId} — nothing to confirm (refusing a silent no-op dressed as a ceremony)`);
+    }
+    // tombstone human_authority shape (wave-4 item 3, v1.0 signed): when a ceremony proof
+    // rides, execution is fail-closed on four independent gates —
+    //  1. purpose binding: erasure-confirm only — cross-purpose replay impossible
+    //  2. memory+petition-instance binding: consent transfers neither across memories nor
+    //     across petition instances (HIGH-1a — a ceremony once is not ammunition forever)
+    //  3. ceremony-execution drift window: 24h at EXECUTION time — consent is of-the-moment;
+    //     the window never applies at scan (executed destruction must not degrade retroactively)
+    //  4. trust-filtered revision-drift gate: post-petition growth counts ONLY effective-tier
+    //     writes — attacker graffiti is noise not content, or every writer would hold a
+    //     permanent denial-of-destruction veto (v0.3 HIGH: destruction veto must never be
+    //     cheaper than destruction)
+    if (confirmationProof) {
+      if (confirmationProof.purpose !== 'erasure-confirm') {
+        throw new Error('proof purpose mismatch — an erasure tombstone requires purpose erasure-confirm; cross-purpose replay is constructively impossible');
+      }
+      if (confirmationProof.memory_id !== memoryId) {
+        throw new Error('proof memory binding mismatch — a ceremony for one memory can never destroy another');
+      }
+      const latest = pending[pending.length - 1];
+      const petTxn = (latest as { commit_txn_id?: string }).commit_txn_id ?? (latest as { txn_id?: string }).txn_id ?? '';
+      const expectBinding = erasurePetitionBinding(memoryId, latest.requested_up_to_revision, petTxn);
+      if (confirmationProof.petition_binding !== expectBinding) {
+        throw new Error('petition binding mismatch — this proof belongs to a different petition instance; consent does not transfer across instances (HIGH-1a closure)');
+      }
+      if (confirmationProof.requested_up_to_revision !== latest.requested_up_to_revision) {
+        throw new Error('proof revision scope mismatch — the petition moved since the ceremony; re-review and re-run the ceremony');
+      }
+      const ageMs = Date.now() - Date.parse(confirmationProof.confirmed_at);
+      if (!(ageMs >= 0 && ageMs <= 24 * 3600 * 1000)) {
+        throw new Error('ceremony proof stale — consent is of-the-moment; a proof older than 24h is not consent (re-run the ceremony)');
+      }
+      const chain = this.fold().revisions.get(memoryId) ?? [];
+      const tipRev = chain.length > 0 ? chain[chain.length - 1].payload.revision : 0;
+      if (tipRev > latest.requested_up_to_revision) {
+        const grown = this.countEffectiveTierRevisions(chain, latest.requested_up_to_revision + 1);
+        if (grown > 0) {
+          throw new Error(
+            `trust-filtered drift gate: ${grown} effective-tier revision(s) grew after the reviewed scope — unreviewed legitimate content is not licensed for destruction. ` +
+            'Re-review and re-run the ceremony. Attacker graffiti does NOT trip this gate — revoke the griefing device and destruction proceeds (denial-of-destruction dead)',
+          );
+        }
+      }
     }
     // round-16: with delegation, the tombstone signs as owner_delegated — the only
     // shape that survives trust derivation on REPLICAS (owner_self is local-only:
@@ -811,8 +881,8 @@ export class MemoryBank {
     // signs — correct on this device, inert in the federation; the CLI ceremony
     // passes the resident delegation when one exists.
     const result = delegation
-      ? this.forget(memoryId, `owner-confirmed erasure (pending request confirmed at owner device)`, delegation, { ceremonyCompletion: true })
-      : this.forget(memoryId, `owner-confirmed erasure (pending request confirmed at owner device)`);
+      ? this.forget(memoryId, `owner-confirmed erasure (pending request confirmed at owner device)`, delegation, { ceremonyCompletion: true, ceremonyCompletionProof: confirmationProof })
+      : this.forget(memoryId, `owner-confirmed erasure (pending request confirmed at owner device)`, undefined, { ceremonyCompletion: true, ceremonyCompletionProof: confirmationProof });
     return { txn_id: result.txn_id, already_forgotten: result.already_forgotten };
   }
 
@@ -821,7 +891,7 @@ export class MemoryBank {
    * like projection coverage (a hostile foreign device can spam requests, but spam is
    * visible noise, never destruction; the filter just keeps the operator's queue honest).
    */
-  pendingErasures(): Array<{ memory_id: string; requested_up_to_revision: number; reason: string; recorded_at: string; signer_device_id: string | null; trust_tier: string }> {
+  pendingErasures(): Array<{ memory_id: string; requested_up_to_revision: number; reason: string; recorded_at: string; signer_device_id: string | null; trust_tier: string; commit_txn_id?: string }> {
     const fold = this.fold() as unknown as {
       rawPendingErasures?: Array<{ payload: MemPendingErasurePayload; commit_txn_id: string; recorded_at: string }>;
       endorsements?: Array<{ payload: MemEndorsePayload; commit_txn_id: string; recorded_at: string }>;
@@ -854,6 +924,7 @@ export class MemoryBank {
           recorded_at: p.recorded_at,
           signer_device_id: ev.signer_device_id ?? null,
           trust_tier: ev.tier,
+          commit_txn_id: p.commit_txn_id,
         };
       })
       .filter((p) => EFFECTIVE_TRUST_TIERS.has(p.trust_tier as never));
@@ -2556,4 +2627,14 @@ export function scanAcrossBanks(
         : 1,
   );
   return filter.limit !== undefined ? deduped.slice(0, filter.limit) : deduped;
+}
+
+
+/**
+ * wave-4 item 3 (v1.0 signed): petition-instance binding for erasure ceremony proofs.
+ * Cross-instance replay must be constructively impossible — consent is bound to exactly
+ * one petition instance (memory + revision scope + the petition commit it answered).
+ */
+export function erasurePetitionBinding(memoryId: string, upToRevision: number, petitionTxnId: string): string {
+  return sha256Hex(`${memoryId}|${upToRevision}|${petitionTxnId}`);
 }

@@ -6,11 +6,22 @@
  * disaster-recovery replica sits complete on the remote disk with no mechanism to
  * become a live bank.
  *
- * Layering note (implementation-stage deviation, flagged for adversarial review): the
- * design placed the consumer in `src/apps/threadpass/shell/` — that directory does not
- * exist in this repo; the memory/ layer owns the bank semantics the consumer drives,
- * and replication stays transport-pure. The consumer lives here until the apps layer
- * exists, at which point it should move unchanged.
+ * Layering debt (wave-4 closure, xiaoc verdict — EXPLICIT DEBT, not accepted-placement):
+ * the design placed this consumer in `src/apps/threadpass/shell/` — that layer does not
+ * exist yet. The first adjudication ("accepted-placement") was debt cosmetics: mixing up
+ * the semantics layer being driven (memory, correctly resident) with where the DRIVER
+ * belongs (apps shell). The circular-dependency argument was backwards — apps→memory is
+ * the legal layering direction. The real cost of migration is an API-surface gap, priced
+ * here as the internals inventory this consumer currently depends on:
+ *   - importSyncPackage + entryClosure (sync-package batch semantics — the shim exists
+ *     precisely because the streaming channel and batch channel never unified)
+ *   - the replication waterline ledger format + inbox digest layout (readLedger,
+ *     inboxDigestOf — transport-internal formats consumed directly)
+ *   - MemoryBank scan/fold shapes and activation-state file conventions
+ * Migration cost = promoting those internals to public API or capability surfaces.
+ * Relocation triggers (debt compounds at every addition — the third trigger is the
+ * compounding clause): apps layer materializes OR a second profile needs activation
+ * OR any new consumer type is added to this file (forced re-estimation at that commit).
  *
  * Spike-probe findings the implementation is grounded on (wave-1 B-2 probe, dist-verified):
  * - replication artifacts are byte-identical original space files at original relative
@@ -55,6 +66,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { importSyncPackage, entryClosure } from '../profile/local-offline/sync-package.js';
 import { canonicalJson, canonicalSha256 } from '../core/canonical.js';
+import { admitTrustEvidence } from '../profile/local-offline/trust-evidence.js';
 
 export interface ActivationState {
   v: 1;
@@ -83,6 +95,8 @@ export interface ActivationReport {
   unrecognized: string[];
   ledger_chain_ok: boolean;
   synthesized_packages: string[];
+  trust_evidence_admitted: string[];
+  trust_evidence_quarantined: Array<{ ref: string; reason: string }>;
   notes: string[];
 }
 
@@ -236,6 +250,8 @@ export function runActivationScan(
     unrecognized: [],
     ledger_chain_ok: true,
     synthesized_packages: [],
+    trust_evidence_admitted: [],
+    trust_evidence_quarantined: [],
     notes: [],
   };
   const inboxDir = path.join(homeDir, 'rep-inbox');
@@ -536,6 +552,46 @@ export function runActivationScan(
         report.activated.push(...unit.members.map((m) => m.artifact_path));
         report.retried_successes.push(...unit.members.map((m) => m.artifact_path));
       }
+    }
+  }
+
+  // wave-4 piggyback v0.2 HIGH-2: trust-evidence admission as idempotent replay.
+  // Streaming frame order is arbitrary — transition T2 arriving before predecessor T1
+  // is the STEADY STATE, not an edge case. Quarantine-on-missing-predecessor is correct,
+  // but sticky quarantine would resurrect the fleet-expansion wedge in every federation
+  // round. So every activation pass replays admission over the full mirror set present:
+  // already-admitted objects validate trivially against local evidence (admission is
+  // content-idempotent), missing-predecessor objects simply fail again this pass and
+  // succeed the pass after their predecessor lands. Convergence is monotone: causal
+  // chains are finite, so a complete mirror set always admits fully.
+  const mirrorArtifacts = [...liveArtifacts.keys()].filter((p) => p.startsWith('trust-evidence-mirror/'));
+  if (mirrorArtifacts.length > 0) {
+    const evidenceObjects: Array<Record<string, unknown>> = [];
+    for (const artifactPath of mirrorArtifacts) {
+      const digest = inboxDigestOf(artifactPath);
+      const fp = path.join(inboxDir, digest);
+      try {
+        if (!fs.existsSync(fp)) continue;
+        evidenceObjects.push(JSON.parse(fs.readFileSync(fp, 'utf8')));
+      } catch (err) {
+        // bite-2 isolation: one poisoned/half-written mirror file must never kill the
+        // whole pass — but silent skips are the same disease in a second costume. Bad
+        // bytes go to the quarantine surface like every other admission failure.
+        report.trust_evidence_quarantined.push({ ref: artifactPath, reason: `mirror bytes unparseable: ${(err as Error).message}` });
+      }
+    }
+    if (evidenceObjects.length > 0) {
+      // confirmation-item ruling (xiaoc v1.0-review): pinned_txn_ids reference real
+      // transaction ids — an empty availability array quarantines every pin transition
+      // forever. The honest pool is the receiver's committed-txn closure, enumerated
+      // exactly as the sync-package path does (same input, same waterline, principle-1).
+      const txnsCommittedDir = path.join(homeDir, 'namespaces', namespaceId, 'spaces', spaceId, 'txns', 'committed');
+      const availableTxnIds = fs.existsSync(txnsCommittedDir)
+        ? fs.readdirSync(txnsCommittedDir).filter((f) => f.endsWith('.finalized.json')).map((f) => f.slice(0, -'.finalized.json'.length))
+        : [];
+      const adm = admitTrustEvidence(homeDir, namespaceId, spaceId, evidenceObjects as never, availableTxnIds, {});
+      report.trust_evidence_admitted.push(...adm.accepted);
+      report.trust_evidence_quarantined.push(...adm.quarantined);
     }
   }
 

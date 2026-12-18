@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * MCP server for the memory bank — the low-intrusion access face.
  *

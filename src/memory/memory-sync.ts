@@ -27,7 +27,7 @@ import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
 import { exportSyncPackage, importSyncPackage } from '../profile/local-offline/sync-package.js';
 import { runActivationScan, genesisAssessment, recordGenesisCeremony } from './activation.js';
 import { memoryRegistry } from './schema.js';
-import { MemoryBank } from './bank.js';
+import { erasurePetitionBinding, MemoryBank } from './bank.js';
 import { pinTrustedDeviceKey, canonicalObjectHash, verifyCanonicalObjectSignature } from '../profile/local-offline/crypto-keys.js';
 import { pinTrustedAdminRoot } from '../profile/local-offline/trust-evidence.js';
 import type { WrappedMemoryKey } from './keywrap.js';
@@ -52,10 +52,10 @@ async function main(): Promise<void> {
   const verb = args[0];
   const home = arg(args, 'home');
   if (!verb || !home) {
-    console.log('usage: memory-sync <device|export|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json]');
+    console.log('usage: memory-sync <init|device|export|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['device', 'export', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence'].includes(verb)) fail(`unknown verb: ${verb}`);
   const { engine, bank } = openBank(home);
 
   if (verb === 'device') {
@@ -64,6 +64,59 @@ async function main(): Promise<void> {
       device_id: id.device_id,
       public_key_spki_b64: id.public_key_spki_b64,
       encryption_public_key_spki_b64: id.encryption_public_key_spki_b64 ?? null,
+    }, null, 2));
+    return;
+  }
+
+  if (verb === 'init') {
+    // wave-4 onboarding (user-flow audit 2026-12-18): the first-run wizard. The home
+    // layout self-bootstraps on first engine construction — what a NEW USER actually
+    // needs is not machinery but a guided sequence: who am I, who do I trust, how do
+    // I wire hosts. Zero new machinery here either — every step points at an existing
+    // command; the wizard's job is ordering and copy-paste-ready output, not new verbs.
+    const id = engine.identity;
+    const pinFile = arg(args, 'pin-file');
+    let pinned: string | null = null;
+    if (pinFile) {
+      const peer = JSON.parse(fs.readFileSync(pinFile, 'utf8')) as { device_id?: string; public_key_spki_b64?: string };
+      if (!peer.device_id || !peer.public_key_spki_b64) fail('pin-file must be the JSON output of `memory-sync device` from the peer');
+      pinTrustedDeviceKey(home, {
+        device_id: peer.device_id,
+        public_key_spki_b64: peer.public_key_spki_b64,
+        namespace_id: 'memory',
+        status: 'active',
+      } as Parameters<typeof pinTrustedDeviceKey>[1]);
+      pinned = peer.device_id;
+    }
+    const banks = (() => {
+      try {
+        return bank.scan({}).length;
+      } catch {
+        return 0;
+      }
+    })();
+    const keysFile = path.join(home, 'trusted-device-keys.json');
+    const peerCount = fs.existsSync(keysFile)
+      ? (JSON.parse(fs.readFileSync(keysFile, 'utf8')) as { keys?: unknown[] }).keys?.length ?? 0
+      : 0;
+    const steps = [
+      '1. IDENTITY — this device is ready. Give the JSON below to your OTHER devices (each runs `memory-sync device` and you exchange the outputs out-of-band):',
+      '2. TRUST — on each other device run: memory-sync init --home <dir> --pin-file <this-device.json>  (one command both bootstraps and pins)',
+      '3. FIRST SYNC — on the device holding memories: memory-sync export --home <dir> --out pkg --target-device <peer-id> --recipient-pub <peer-encryption-pub>; move pkg + pkg-wraps to the peer; there: memory-sync import --home <dir> --pkg pkg',
+      '4. DELEGATION — for AI hosts writing on your behalf: memory-delegate-init --home <dir> (mints owner_delegated certs; erasure/coverage powers require this in the federation)',
+      '5. HOST WIRING — point the host at the MCP server: memory-mcp (stdio). For web hosts see scripts/start-chain.md (supergateway+ngrok bridge). Install the skill file skills/thp-memory/SKILL.md into the host per its own skill mechanism',
+      '6. VERIFY — ask the host to memory_write a test fact, then memory_recall it from a second host. Cross-host memory is live when the second host reads what the first one wrote',
+    ];
+    console.log(JSON.stringify({
+      status: 'initialized',
+      home,
+      device_id: id.device_id,
+      public_key_spki_b64: id.public_key_spki_b64,
+      encryption_public_key_spki_b64: id.encryption_public_key_spki_b64 ?? null,
+      pinned_peer: pinned,
+      peers_pinned_total: peerCount,
+      memories_in_bank: banks,
+      next_steps: steps,
     }, null, 2));
     return;
   }
@@ -323,8 +376,40 @@ async function main(): Promise<void> {
           continue;
         }
         try {
-          const r = bank.confirmErasure(p.memory_id);
-          results.push({ memory_id: p.memory_id, outcome: `destroyed (txn ${r.txn_id})` });
+          // tombstone human_authority shape (wave-4 item 3, v1.0 signed): mint the ceremony
+          // proof AT the moment of YES — binding closure over all four replay dimensions:
+          // purpose (erasure-confirm), object (memory_id), instance (petition_binding from
+          // the exact petition record being confirmed), time (confirmed_at — 24h execution
+          // window enforced downstream). Content binding uses the reviewed plaintext hash
+          // when decryptable; undecryptable confirms are blind-confirm evidence by design
+          // (scan-visible, never hidden).
+          const identity = engine.identity;
+          const contentHash = entry?.content
+            ? crypto.createHash('sha256').update(entry.content, 'utf8').digest('hex')
+            : '0'.repeat(64); // blind-confirm — the null-hash itself is the evidence of its shape
+          const petTxn = (p as { commit_txn_id?: string }).commit_txn_id ?? '';
+          const unsignedProof = {
+            nonce: crypto.randomBytes(16).toString('hex'),
+            content_sha256: contentHash,
+            purpose: 'erasure-confirm',
+            channel: 'local_cli',
+            confirmed_at: new Date().toISOString(),
+            signer_device_id: identity.device_id,
+            public_key_spki_b64: identity.public_key_spki_b64,
+            memory_id: p.memory_id,
+            requested_up_to_revision: p.requested_up_to_revision,
+            petition_binding: erasurePetitionBinding(p.memory_id, p.requested_up_to_revision, petTxn),
+          };
+          const { canonicalJson } = await import('../core/canonical.js');
+          const privKey = crypto.createPrivateKey({
+            key: Buffer.from(identity.private_key_pkcs8_b64, 'base64'),
+            format: 'der',
+            type: 'pkcs8',
+          });
+          const sig = crypto.sign(null, Buffer.from(canonicalJson(unsignedProof), 'utf8'), privKey);
+          const proof = { ...unsignedProof, signature_b64: sig.toString('base64') };
+          const r = bank.confirmErasure(p.memory_id, undefined, proof);
+          results.push({ memory_id: p.memory_id, outcome: `destroyed (txn ${r.txn_id}) — human_authority tombstone` });
         } catch (error) {
           results.push({ memory_id: p.memory_id, outcome: `failed — ${(error as Error).message.slice(0, 120)}` });
         }
