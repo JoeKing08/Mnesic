@@ -27,8 +27,18 @@
  *   unit is therefore the CLOSED TXN (cert + manifest + every distinct shard/blob file
  *   its pins reference), never a lone artifact.
  * - trust_evidence never flows through replication (classifyArtifact has no trust-evidence
- *   path pattern — ledger item for proto3.1): imported memories derive unverified_import
- *   tier, which is the honest outcome for evidence-less replication.
+ *   path pattern — ledger item for proto3.1, campaign-2 round-19 xiaoc attack). campaign-2
+ *   round-19 correction of this comment's own severity misreport: the collapse is NOT a
+ *   blanket unverified_import downgrade. Pinning is operator-ceremony config in both
+ *   channels (sync-package does not replicate trusted-device-keys.json either); with pins
+ *   in place, commit proofs (manifests — flow), endorsements (ledger-resident — flow) and
+ *   the pin entry itself all derive normally. What actually breaks is the FOURTH ring:
+ *   status_history transitions (revocation/retirement timing evidence) never travel this
+ *   channel, so effectiveKeyStatusAt falls back to the static entry.status — the precise
+ *   'honest-before-compromise / hostile-after' cut degrades into an all-or-nothing static
+ *   verdict. A principle-1 violation (tier varies by transport path) with a revocation-
+ *   precision shape, not a total collapse shape. Model-facing surfaces carry the
+ *   streamingTrustDisclosure notice while the wave-4 evidence channel is undesigned.
  *
  * Trust semantics (B-5/B-5b): the waterline ledger is receiver-local transport state;
  * its internal chain continuity is verified, but it is explicitly NOT proof of sender

@@ -73,6 +73,14 @@ export interface MemoryEntry {
    *  auto-arbitration rather than minted in a native ceremony on this revision — same
    *  cryptographic strength, different audit semantics (operator can tell them apart). */
   evidence_transferred?: boolean;
+  /** round-11-c: rev-1 category — coordination channel qualification evidence */
+  birth_category?: string;
+  /** Invariant-5 honest shell (campaign-2 round-3): the ciphertext is in the ledger but
+   *  this device lacks the key — the memory is ALIVE but unreadable here. Never silent:
+   *  scan surfaces the shell (metadata only, content absent) so readers can distinguish
+   *  "empty bank" from "a thousand memories I cannot decrypt". Semantic inverse of the
+   *  forgotten shell: forgotten = dead but auditable; undecryptable = alive but unreadable. */
+  undecryptable?: boolean;
   /** Federation quarantine evidence (r1-F1): hostile-charset memory_id, excluded from live view but surfaced. */
   quarantined_unsafe_id?: boolean;
   quarantined_oversized?: boolean;
@@ -603,7 +611,27 @@ export class MemoryBank {
       ...enc,
       encoding: 'utf8',
       importance: spec.importance ?? current.importance,
-      category: spec.category ?? current.category,
+      // coordination-category birthright doctrine (campaign-2 round-11): coordination
+      // identity is BIRTH identity — mutating category INTO the coordination family
+      // would smuggle a noise-grade memory into the guaranteed-injection channel whose
+      // admission is otherwise carefully gated. Write-path fails closed here; scan-path
+      // independently qualifies channel membership by birth category (federation-proof,
+      // since hostile mutations can replicate in from outside this write path)
+      category: (() => {
+        const next = spec.category ?? current.category;
+        const COORD = new Set(['task-state', 'claim', 'decision']);
+        // round-14 layer alignment: judgment by BIRTH (rev-1) category, not tip — the
+        // doctrine is bloodline, and blood does not disappear by leaving. Pre-fix this
+        // read the tip, making step-out a one-way valve: born-claim → preference → could
+        // never come home even though scan-side would qualify it by birth. Write-side
+        // must never invent semantics stricter than the consume-side judgment (v2 addendum)
+        const chain = (this.fold().revisions.get(memoryId) ?? []).slice().sort((a, b) => a.payload.revision - b.payload.revision);
+        const birthCategory = chain[0]?.payload.revision === 1 ? chain[0].payload.category : current.category;
+        if (COORD.has(next) && !COORD.has(birthCategory)) {
+          throw new Error(`refused — category cannot mutate INTO the coordination family (${birthCategory} -> ${next}); coordination identity is birth identity (round-11/14)`);
+        }
+        return next;
+      })(),
       tags: spec.tags ?? current.tags,
       ...(spec.entities ?? current.entities ? { entities: [...(spec.entities ?? current.entities ?? [])] } : {}),
       valid_from: spec.valid_from !== undefined ? spec.valid_from : current.valid_from,
@@ -658,6 +686,7 @@ export class MemoryBank {
       identity: import('../profile/local-offline/crypto-keys.js').LocalDeviceIdentity;
       cert: import('./trust.js').DelegationCertificate;
     },
+    internal?: { ceremonyCompletion?: boolean },
   ): { txn_id: string | null; already_forgotten: boolean; cascaded_ids: string[]; shred_completed?: string; pending_owner_confirmation?: boolean } {
     const { revisions, forgotten, projections } = this.fold();
     const isProjection = projections.some((pr) => pr.payload.projection_id === memoryId);
@@ -712,7 +741,13 @@ export class MemoryBank {
     // and honestly annotated on every replica until an owner-tier device confirms with a
     // real tombstone (memory-attest --confirm-erasure). No shred happens here — nothing
     // is destroyed at request time, and the return text must say exactly that.
-    if (delegation) {
+    // campaign-2 round-16: ceremony completion is the exception to the pending-erasure
+    // diversion — the owner-confirmed tombstone must replicate with owner-family authority
+    // or cross-device erasure is dead under the destruction-power ruling. The human gate
+    // is the memory-attest CLI ceremony, not the key choice: the tombstone signs with the
+    // delegate identity + cert so replicas derive owner_delegated (owner-family). A bare
+    // delegated request still diverts to pending-erasure exactly as before.
+    if (delegation && !internal?.ceremonyCompletion) {
       const pendingPayloads: MemPendingErasurePayload[] = [...targets].map((id) => {
         const isProj = projections.some((pr) => pr.payload.projection_id === id);
         const chainFor = revisions.get(id);
@@ -741,7 +776,10 @@ export class MemoryBank {
         key_shredded: true,
       });
     }
-    const res = this.commitMemRecords(payloads);
+    if (delegation && internal?.ceremonyCompletion) {
+      for (const p of payloads) (p as { delegation_cert?: unknown }).delegation_cert = delegation.cert;
+    }
+    const res = this.commitMemRecords(payloads, delegation && internal?.ceremonyCompletion ? { signer_override: delegation.identity } : undefined);
     for (const id of targets) {
       this.keys.shredKey(this.spaceId, id);
     }
@@ -755,12 +793,26 @@ export class MemoryBank {
    * respect to already-forgotten targets; throws if no pending request exists (confirming
    * nothing would be a silent no-op dressed as a ceremony).
    */
-  confirmErasure(memoryId: string): { txn_id: string | null; already_forgotten: boolean } {
+  confirmErasure(
+    memoryId: string,
+    delegation?: {
+      identity: import('../profile/local-offline/crypto-keys.js').LocalDeviceIdentity;
+      cert: import('./trust.js').DelegationCertificate;
+    },
+  ): { txn_id: string | null; already_forgotten: boolean } {
     const pending = this.pendingErasures().filter((p) => p.memory_id === memoryId);
     if (pending.length === 0) {
       throw new Error(`no pending erasure for ${memoryId} — nothing to confirm (refusing a silent no-op dressed as a ceremony)`);
     }
-    const result = this.forget(memoryId, `owner-confirmed erasure (pending request confirmed at owner device)`);
+    // round-16: with delegation, the tombstone signs as owner_delegated — the only
+    // shape that survives trust derivation on REPLICAS (owner_self is local-only:
+    // on every other device the owner key is merely device_verified, and destruction
+    // power is owner-family only). Without delegation the owner device's own key
+    // signs — correct on this device, inert in the federation; the CLI ceremony
+    // passes the resident delegation when one exists.
+    const result = delegation
+      ? this.forget(memoryId, `owner-confirmed erasure (pending request confirmed at owner device)`, delegation, { ceremonyCompletion: true })
+      : this.forget(memoryId, `owner-confirmed erasure (pending request confirmed at owner device)`);
     return { txn_id: result.txn_id, already_forgotten: result.already_forgotten };
   }
 
@@ -769,19 +821,42 @@ export class MemoryBank {
    * like projection coverage (a hostile foreign device can spam requests, but spam is
    * visible noise, never destruction; the filter just keeps the operator's queue honest).
    */
-  pendingErasures(): Array<{ memory_id: string; requested_up_to_revision: number; reason: string; recorded_at: string }> {
+  pendingErasures(): Array<{ memory_id: string; requested_up_to_revision: number; reason: string; recorded_at: string; signer_device_id: string | null; trust_tier: string }> {
     const fold = this.fold() as unknown as {
       rawPendingErasures?: Array<{ payload: MemPendingErasurePayload; commit_txn_id: string; recorded_at: string }>;
+      endorsements?: Array<{ payload: MemEndorsePayload; commit_txn_id: string; recorded_at: string }>;
     };
     const { forgotten } = this.fold();
+    // campaign-2 round-16 (xiaob attack): the trust filter this method's contract always
+    // claimed was never wired — the operator's confirmation queue accepted requests from
+    // ANY provenance, opening a social-engineering erasure channel (flood the queue,
+    // ride operator confirmation fatigue; the human gate is only as good as its input).
+    // Petition power is a power: the destruction chain is petition -> confirm -> execute,
+    // and every ring is an attack surface. Filtered here to device_verified-or-better,
+    // and the queue entries now carry provenance so the human gate is an INFORMED gate.
+    const trustedKeys = loadTrustedDeviceKeys(this.engine.homeDir).keys;
+    const proofCache = new Map<string, ReturnType<typeof loadCommitIntentProof>>();
+    const endorseFacts = this.endorsementFacts(fold.endorsements ?? [], proofCache);
     return (fold.rawPendingErasures ?? [])
       .filter((p) => p.payload.type === MEM_PENDING_ERASURE && !forgotten.has(p.payload.memory_id))
-      .map((p) => ({
-        memory_id: p.payload.memory_id,
-        requested_up_to_revision: p.payload.requested_up_to_revision,
-        reason: p.payload.reason,
-        recorded_at: p.recorded_at,
-      }));
+      .map((p) => {
+        const ev = this.deriveTrust(p.commit_txn_id, undefined, null, proofCache, trustedKeys, {
+          operationKind: MEM_PENDING_ERASURE,
+          memoryId: p.payload.memory_id,
+          committedAt: p.recorded_at,
+          endorsements: endorseFacts,
+          ...(p.payload.delegation_cert ? { delegationCert: p.payload.delegation_cert } : {}),
+        });
+        return {
+          memory_id: p.payload.memory_id,
+          requested_up_to_revision: p.payload.requested_up_to_revision,
+          reason: p.payload.reason,
+          recorded_at: p.recorded_at,
+          signer_device_id: ev.signer_device_id ?? null,
+          trust_tier: ev.tier,
+        };
+      })
+      .filter((p) => EFFECTIVE_TRUST_TIERS.has(p.trust_tier as never));
   }
 
   project(spec: {
@@ -840,6 +915,13 @@ export class MemoryBank {
 
   // ─── read path ─────────────────────────────────────────────────────────────
 
+  /** consume-side shape quarantine evidence from the most recent scan (round-12) —
+   *  shape-invalid imported records surface here, never silently dropped, never folded */
+  public lastShapeQuarantine: Array<{ payload: unknown; control_id: string; reason: string }> = [];
+  /** round-13: commit txns whose signer-claimed times violate the causal floor —
+   *  time evidence from these commits is void for trust derivation */
+  public clockViolatedTxns: ReadonlySet<string> = new Set();
+
   private scanRawRecords(): RawMemRecord[] {
     // xiaob 10+10 round-5: the scan is a scan-time trust-issuing surface — it must consume
     // pin-contained lines only. Pre-fix this whole-file-read every .jsonl in the lineage dir
@@ -864,11 +946,30 @@ export class MemoryBank {
       );
     }
     const out: RawMemRecord[] = [];
+    const shapeQuarantined: Array<{ payload: unknown; control_id: string; reason: string }> = [];
     for (const line of lines) {
       const rec = line as ControlRecord;
       if (rec.kind !== 'control') continue;
       const type = (rec.payload as { type?: string }).type ?? '';
       if (!type.startsWith('mem:')) continue;
+      // enforcement-layer doctrine v2 (campaign-2 round-12): the consume-side is the ONLY
+      // convergence layer — an adversarial writer bypasses every local gate on its own
+      // device, signs the bytes legally, and replicates them fleet-wide, so schema
+      // validation here is not redundant re-checking but THE security boundary for
+      // imported records (and the honest-path friendly gate lives at write time).
+      // Shape-invalid records never enter the fold — they surface as quarantine evidence,
+      // generalizing the per-case quarantine machines into one systematic channel.
+      try {
+        const def = this.engine.registry.get('control', type, 'mem');
+        def.validate?.(rec.payload as never);
+      } catch (err) {
+        shapeQuarantined.push({
+          payload: rec.payload,
+          control_id: rec.control_id,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+        continue;
+      }
       out.push({
         payload: rec.payload as unknown as MemControlPayload,
         control_id: rec.control_id,
@@ -876,6 +977,24 @@ export class MemoryBank {
         commit_txn_id: rec.commit_txn_id,
       });
     }
+    this.lastShapeQuarantine = shapeQuarantined;
+
+    // causal floor cross-check (campaign-2 round-13): a commit whose control records claim
+    // a recorded_at earlier than its own causal ancestry is clock-manipulation evidence —
+    // the writer can lie about absolute time but cannot insert a record before its parents.
+    // Violating commits get their signer-claimed time evidence VOIDED for trust derivation
+    // (delegation cert windows fail closed — the paper window can no longer be backdated)
+    const floors = this.engine.causalFloorMsByTxn(this.namespaceId, this.spaceId);
+    const violated = new Set<string>();
+    for (const r of out) {
+      const floorMs = floors.get(r.commit_txn_id);
+      if (floorMs === undefined) continue;
+      const claimed = Date.parse(r.created_at ?? '');
+      if (Number.isNaN(claimed)) continue;
+      // 10-minute skew tolerance — the round-12 window, honest federation clock drift
+      if (claimed < floorMs - 10 * 60 * 1000) violated.add(r.commit_txn_id);
+    }
+    this.clockViolatedTxns = violated;
     return out;
   }
 
@@ -1049,6 +1168,9 @@ export class MemoryBank {
       ...(extra?.delegationCert ? { delegationCert: extra.delegationCert } : {}),
       ...(extra?.operationKind ? { operationKind: extra.operationKind } : {}),
       ...(extra?.committedAt ? { committedAt: extra.committedAt } : {}),
+      // round-13: commits that violate the causal floor carry manipulation evidence —
+      // their signer-claimed times cannot ride delegation cert windows (fail-closed)
+      ...(commitTxnId && this.clockViolatedTxns.has(commitTxnId) ? { clock_evidence_void: true } : {}),
       ...(extra?.endorsements ? { endorsements: extra.endorsements } : {}),
     });
   }
@@ -1241,7 +1363,18 @@ export class MemoryBank {
       const trustedKeys = loadTrustedDeviceKeys(this.engine.homeDir).keys;
       const proofCache = new Map<string, ReturnType<typeof loadCommitIntentProof>>();
       const endorseFacts = this.endorsementFacts(endorsements, proofCache);
-      const ACCEPT = EFFECTIVE_TRUST_TIERS;
+      // campaign-2 round-16 (xiaoc ruling): destruction power is owner-family only.
+      // coverage hiding is REVERSIBLE and still required owner authority (round-15);
+      // forget is crypto-shredding IRREVERSIBLE — a pinned-compromised fleet member's
+      // single mem:forget would otherwise kill critical memories fleet-wide forever,
+      // the highest single-record kill ceiling in the system. 'pinned once' cannot be
+      // a destruction license. Honest cross-device erasure rides delegation certs
+      // (owner_delegated, post-round-19 pipeline) — the path that breaks here is
+      // precisely the one that should: any-fleet-device-unauthorized-destruction.
+      // Untrusted forgets stay in history as evidence (fail-visible): the shred
+      // never executes but the attempt is audit-visible.
+      const OWNER_FAMILY = new Set(['human_authority', 'owner_self', 'owner_delegated']);
+      const ACCEPT = OWNER_FAMILY;
       for (const f of rawForgets) {
         const ev = this.deriveTrust(f.commit_txn_id, undefined, null, proofCache, trustedKeys, {
           operationKind: MEM_FORGET,
@@ -1260,8 +1393,15 @@ export class MemoryBank {
       // memory_ids with inflated up_to_revision, hiding victim originals from the
       // projected view (the recall path) behind attacker-authored summaries. The
       // projection entries themselves stay visible as trust-annotated evidence, but
-      // their hiding effect applies only when the projection commit derives
-      // device_verified-or-better — same acceptance set as the forget gate.
+      // their hiding effect applies only when the projection commit derives owner-family
+      // authority. campaign-2 round-15 (xiaoc attack): with the projected view wired into
+      // the recall path, coverage became a live censorship channel, so the acceptance set
+      // tightened from EFFECTIVE_TRUST_TIERS (which includes bare device_verified — any
+      // pinned fleet member) to the owner family. Writing memory and HIDING someone
+      // else's memory are two different powers: fleet membership grants the first, only
+      // owner authority (self or delegated) grants the second. Cross-device compression
+      // propagation therefore rides owner delegation certificates — the federation
+      // coverage-power design question is a wave-4 ledger item, fail-closed until argued.
       for (const pr of projections) {
         const ev = this.deriveTrust(pr.commit_txn_id, undefined, null, proofCache, trustedKeys, {
           operationKind: MEM_PROJECTION,
@@ -1270,7 +1410,8 @@ export class MemoryBank {
           endorsements: endorseFacts,
           ...(pr.payload.delegation_cert ? { delegationCert: pr.payload.delegation_cert } : {}),
         });
-        pr.coverageTrusted = ACCEPT.has(ev.tier);
+        const COVERAGE_TRUST_TIERS = new Set(['owner_self', 'owner_delegated', 'human_authority']);
+        pr.coverageTrusted = COVERAGE_TRUST_TIERS.has(ev.tier);
       }
     }
     return { revisions, recordedAt, commitTxns, forgotten, projections, endorsements, quarantined, conflicts, rawPendingErasures };
@@ -2008,6 +2149,17 @@ export class MemoryBank {
         'confirmation proof content binding mismatch — the proof must bind the exact merge plaintext being written (sha256(merge_content)); a ceremony for other content cannot upgrade this resolution',
       );
     }
+    // campaign-2 round-17 (xiaoc attack): reconciliation is content judgment, never an
+    // importance re-evaluation — the resolution may inherit or inject contested metadata
+    // but may NEVER exceed the maximum importance the divergent branches already carry.
+    // Uncapped, the importance parameter was a self-award channel riding the resolution
+    // path past every ceremony gate (write-low-then-pump, third shape).
+    const branchMaxImportance = Math.max(...branchNodes.map((n) => n.payload.importance ?? 0));
+    if (resolution.importance !== undefined && resolution.importance > branchMaxImportance) {
+      throw new Error(
+        `refused — resolution importance ${resolution.importance} exceeds the branches' own maximum ${branchMaxImportance}; reconciliation is not a promotion ceremony (round-17 cap)`,
+      );
+    }
     const payload: MemWritePayload = {
       type: MEM_UPDATE,
       memory_id: memoryId,
@@ -2053,11 +2205,16 @@ export class MemoryBank {
 
   scan(filter: MemoryScanFilter = {}): MemoryEntry[] {
     const { revisions, recordedAt, forgotten, projections, conflicts, endorsements, quarantined } = this.fold();
-    // round-4: erasure is a continuously-enforced invariant, not an event local to the
-    // forgetting device — any forget evidence visible to this fold shreds the residue key
-    // at the bank's universal consumption point, regardless of how the evidence arrived.
-    // Cost is one existsSync per forgotten id; the at-rest immediacy complement lives in
-    // the memory-sync import wiring.
+    // EXPLICIT INVARIANT-4 EXEMPTION RULING (campaign-2 round-5 M1 — doctrine alignment,
+    // not an ordinary implementation note): invariant-4 says the retrieval layer never
+    // writes back into the storage layer. This shred-on-scan is the single chartered
+    // exception: erasure-as-continuously-enforced-invariant (round-4 doctrine) makes
+    // forget evidence self-executing at every consumption point, because a forgotten
+    // memory that stays decryptable until someone bothers to shred is a forget that
+    // did not happen. The shred is NOT retrieval logic leaking into storage — it is the
+    // forgetting semantics enforcing themselves through whatever path observes them.
+    // DO NOT copy this shape: read-path writes are forbidden everywhere else, and any
+    // future exemption requires the same explicit ruling, not silent imitation.
     for (const id of forgotten.keys()) this.keys.shredKey(this.spaceId, id);
     const view = filter.view ?? 'full';
     const out: MemoryEntry[] = [];
@@ -2071,7 +2228,19 @@ export class MemoryBank {
     for (const pr of projections) {
       if (forgotten.has(pr.payload.projection_id)) continue;
       const entry = this.decryptProjection(pr.payload, pr.recorded_at);
-      if (!entry) continue;
+      if (!entry) {
+        // invariant-5: undecryptable projections surface as shells too — a compressed
+        // view hiding its undecryptable members would double-hide them
+        liveProjections.push({
+          memory_id: pr.payload.projection_id,
+          revision: 1,
+          category: 'general',
+          recorded_at: pr.recorded_at,
+          undecryptable: true,
+          kind: 'memory',
+        } as MemoryEntry);
+        continue;
+      }
       // trust annotation for projections too (r3 self-scan F1): the revision-chain loop
       // never touches projections, so a delegate-written compression summary previously
       // escaped ALL ceiling mechanics — unannotated is uncapped retrieval-side, and a
@@ -2232,8 +2401,34 @@ export class MemoryBank {
         // planning already excludes conflicted chains for the same reason; the projected
         // view was inconsistent with its own doctrine.
         if (view === 'projected' && !conflicted && (coverage.get(memoryId) ?? 0) >= p.revision) continue;
-        const entry = this.decryptEntry(p, node.recorded_at);
-        if (!entry) continue;
+        const decrypted = this.decryptEntry(p, node.recorded_at);
+        if (!decrypted) {
+          // invariant-5 (campaign-2 round-3): never silently swallow — the shell carries
+          // the ledger-visible metadata with content absent, so "cannot read" is never
+          // indistinguishable from "nothing there"
+          out.push({
+            memory_id: p.memory_id,
+            revision: p.revision,
+            importance: p.importance,
+            category: p.category,
+            tags: [...p.tags],
+            ...(p.entities ? { entities: [...p.entities] } : {}),
+            valid_from: p.valid_from,
+            valid_to: p.valid_to,
+            recorded_at: node.recorded_at,
+            undecryptable: true,
+            superseded: superseded && !isConflictBranch,
+            ...(conflicted ? { conflicted: true } : {}),
+            kind: 'memory',
+          } as MemoryEntry);
+          continue;
+        }
+        const entry = decrypted;
+        // birth-category evidence for coordination channel qualification (round-11-c):
+        // the guaranteed channel qualifies membership by what the memory was BORN as —
+        // a category mutated in later is a forged birthright and does not count
+        const rev1 = chain[0]?.payload;
+        if (rev1 && rev1.revision === 1) (entry as { birth_category?: string }).birth_category = rev1.category;
         entry.superseded = superseded && !isConflictBranch;
         if (conflicted) entry.conflicted = true;
         // trust annotation — re-derive with decrypted content so the human_authority
@@ -2335,7 +2530,13 @@ export function scanAcrossBanks(
   const byId = new Map<string, MemoryEntry>();
   for (const entry of merged) {
     const prior = byId.get(entry.memory_id);
-    if (!prior || prior.recorded_at < entry.recorded_at) byId.set(entry.memory_id, entry);
+    // campaign-2 round-18: numeric parse, not string comparison — timezone offsets make
+    // lexicographic ordering wrong across honest federated clocks (same defect class as
+    // the valid-time pre-round-11 comparisons). Unparseable timestamps sort as epoch 0 —
+    // corruption evidence never wins the merge over a parseable sibling.
+    const ta = Date.parse(entry.recorded_at);
+    const tb = prior ? Date.parse(prior.recorded_at) : Number.NaN;
+    if (!prior || (Number.isNaN(tb) ? 0 : tb) < (Number.isNaN(ta) ? 0 : ta)) byId.set(entry.memory_id, entry);
   }
   const deduped = [...byId.values()];
   // newest-first (round-2 MEDIUM-4 upgraded HIGH): operator intuition for scan order is

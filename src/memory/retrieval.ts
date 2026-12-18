@@ -301,6 +301,21 @@ function recordedMs(entry: MemoryEntry): number {
   return Number.isFinite(ms) ? ms : 0;
 }
 
+/** campaign-2 round-18 (doctrine v2.2 consumer closure): recorded_at is signer-claimed —
+ *  the coordination channel learned to distrust it in round-12, but scoring consumed it
+ *  unconditionally: a postdated entry clamped to age 0 and rode MAXIMUM freshness forever
+ *  (never aging is a unilateral cancellation of the forgetting curve). Consumer-closure
+ *  discipline: every consumer of an untrusted fact must hold it suspect. Gradient per
+ *  xiaoc sharpening: inside the honest skew window the clock is treated as drift; beyond
+ *  it the timestamp is manipulation evidence and postdating must be a BAD trade — the
+ *  entry scores as maximally old, never maximally fresh. */
+const RECENCY_CLOCK_SKEW_MS = 10 * 60 * 1000;
+function recencyAgeMs(entry: MemoryEntry, nowMs: number): number {
+  const t = recordedMs(entry);
+  if (t > nowMs + RECENCY_CLOCK_SKEW_MS) return Number.MAX_SAFE_INTEGER; // manipulation evidence — oldest possible
+  return Math.max(0, nowMs - t);
+}
+
 /**
  * Score one entry against query tokens.
  * overlap: fraction of *query* tokens covered (recall-oriented — we care that the
@@ -399,7 +414,7 @@ function scoreEntryDetailed(entry: MemoryEntry, queryTokens: Set<string>, nowMs:
   // bigram/word hits carry full weight; bare unigram overlap caps at half weight —
   // enough to surface a critical memory in-domain, never enough to outrank a real hit
   const overlap = coverage * (0.5 + 0.5 * multiTokenBonus) * (1 - 0.5 * unigramShare);
-  const ageMs = Math.max(0, nowMs - recordedMs(entry));
+  const ageMs = recencyAgeMs(entry, nowMs);
   const recencyPrior = 1 / (1 + ageMs / (30 * 24 * 3600 * 1000)); // half-life ~30d, bounded 0..1
   const importance = Math.min(1000, Math.max(0, entry.importance)) / 1000;
   const impFactor = options?.importanceInRanking === false ? 1 : importance;
@@ -648,7 +663,7 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     if (similarity === null || similarity < (options.semanticFloor ?? SEMANTIC_SIMILARITY_FLOOR)) return withCosine;
     // semantic path applies the same importance/recency shaping as lexical scoring,
     // so the two routes compete on retrieval quality alone
-    const ageMs = Math.max(0, nowMs - recordedMs(entry));
+    const ageMs = recencyAgeMs(entry, nowMs);
     const recencyPrior = 1 / (1 + ageMs / (30 * 24 * 3600 * 1000));
     const importance = Math.min(1000, Math.max(0, entry.importance)) / 1000;
     const semantic = similarity * (options.importanceInRanking === false ? 1 : importance) * (0.8 + 0.2 * recencyPrior);
@@ -961,7 +976,9 @@ export function formatInjectionBlock(ranked: readonly ScoredMemory[]): string {
     // xiaob s2 round-5: same fence-escape hole as the coordination channel — the newline
     // flattening above claims fence integrity but quotes were never neutralized, so
     // content carrying """ broke out of the data fence on the recall path too.
-    let safeContent = (entry.content ?? '').replace(/\s+/g, ' ').replace(/"/g, "'").trim();
+    // fence doctrine (campaign-2 round-4): ONE implementation, many references — the
+    // hand-copied variants diverged (recall dropped quote neutralization entirely)
+    let safeContent = sanitizeForScaffolding(entry.content ?? '');
     if (safeContent.length > INJECTION_ENTRY_CHAR_CAP) {
       safeContent = `${safeContent.slice(0, INJECTION_ENTRY_CHAR_CAP)}… [truncated — full text in memory store]`;
     }
@@ -1041,6 +1058,11 @@ export function selectCoordinationEntries(
     // (device_verified passes the trust gate) can commit garbage valid_to that survives
     // sync. xiaob's own argument applies: the guaranteed channel is where absent/broken
     // evidence must not ride, and a broken clock claim IS absent evidence.
+    // legacy no-lease claim ruling (campaign-2 round-10 sharpen): schema refuses NEW
+    // leaseless claims, but pre-doctrine ledger entries may carry category=claim with no
+    // valid_to — they read as immediately expired (zombie by construction, C1 original text),
+    // never injected through the guaranteed channel
+    if (e.category === 'claim' && typeof e.valid_to !== 'string') return false;
     if (e.valid_to) {
       // claim lease reader-cap (presence/claim v1 MEDIUM-4): writer leases are unbounded
       // by freedom, but reader trust is bounded by judgment — a lease longer than 30 days
@@ -1064,6 +1086,14 @@ export function selectCoordinationEntries(
   const active = entries.filter(
     (e) =>
       (COORDINATION_CATEGORIES as readonly string[]).includes(e.category) &&
+      // birthright qualification (campaign-2 round-11-c): when scan supplies rev-1 birth
+      // category, channel membership requires the memory was BORN into the family — a
+      // category mutated in later is a forged birthright. Entries without scan provenance
+      // (unit fixtures, single-revision reads) fall back to current category: for a
+      // single-revision chain birth category IS the current category, so the fallback is
+      // exact, never a loophole
+      (!(e as { birth_category?: string }).birth_category ||
+        (COORDINATION_CATEGORIES as readonly string[]).includes((e as { birth_category?: string }).birth_category as string)) &&
       inWindow(e) &&
       // trust gate (merged xiaob-r2 allow-list + xiaoc-r3 invariant-7 note): the
       // deterministic channel has no attenuation gradient — associative recall caps
@@ -1195,7 +1225,7 @@ export function formatCoordinationSection(entries: readonly CoordinationEntryLik
     // the exact tier a compromised-but-pinned fleet member holds). Double-quotes become
     // single in the RENDERING only; the stored memory is untouched (lossless doctrine —
     // this is display-layer frame hygiene, not data alteration).
-    let safe = (e.content ?? '').replace(/\s+/g, ' ').replace(/"/g, "'").trim();
+    let safe = sanitizeForScaffolding(e.content ?? '');
     if (safe.length > 200) safe = `${safe.slice(0, 200)}…`;
     const conflictNote = e.conflicted ? ' [CONFLICTED — unresolved divergent revisions]' : '';
     const tierNote = e.trust_tier ? `, trust=${e.trust_tier}` : "";

@@ -16,6 +16,7 @@ import { pinTrustedDeviceKey } from '../src/profile/local-offline/crypto-keys.js
 import { execFileSync } from 'node:child_process';
 import { ensureGenesisTrustAdminAuthorization, loadTrustedAdminRoots } from '../src/profile/local-offline/trust-evidence.js';
 import { encryptMemoryContent } from '../src/memory/keys.js';
+import { initDelegate, loadDelegation } from '../src/memory/delegate-init.js';
 
 function home(label: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `memsync-${label}-`));
@@ -191,7 +192,21 @@ test('crypto-shredding follows forget evidence fleet-wide: replicas shred on syn
     // device A forgets; the forget evidence syncs to B. Forgetting is real deletion —
     // the erasure must follow the evidence wherever it propagates, not just the
     // device where forget() happened to be invoked.
-    bankA.forget(w.memory_id, 'user requested erasure');
+    // campaign-2 round-16 ruling: destruction power is owner-family only — a bare
+    // device_verified forget no longer takes effect on replicas. The honest fleet
+    // shape is owner-delegated erasure: the endorsement replicates with the same
+    // ledger, the replica verifies the chain and shreds.
+    initDelegate(homeA, { days: 90 });
+    const delegation = loadDelegation(homeA)!;
+    pinTrustedDeviceKey(homeB, {
+      device_id: delegation.identity.device_id, namespace_id: 'memory', space_id: 'bank',
+      public_key_spki_b64: delegation.identity.public_key_spki_b64, status: 'active',
+    } as Parameters<typeof pinTrustedDeviceKey>[1]);
+    // two-stage ceremony: delegated request lands as pending-erasure, the owner
+    // confirmation writes the tombstone — delegation-signed so replicas derive
+    // owner_delegated and the erasure propagates with owner-family authority
+    bankA.forget(w.memory_id, 'user requested erasure', delegation);
+    bankA.confirmErasure(w.memory_id, delegation);
     const exportDir2 = path.join(homeA, 'pkg4b');
     exportSyncPackage(engineA, 'memory', 'bank', exportDir2);
     assert.equal(importSyncPackage(engineB, 'memory', 'bank', exportDir2).status, 'imported_verified');
@@ -286,8 +301,17 @@ test('revoked-device forget evidence must never trigger key erasure — shred mu
       'revoked-device forget must never shred victim keys — ungated erasure nullifies revocation as incident response',
     );
 
-    // control: the honest forget path must still erase — no overcorrection
-    bankA.forget(w.memory_id, 'genuine erasure');
+    // control: the honest forget path must still erase — no overcorrection.
+    // round-16: the honest path is owner-delegated erasure (bare device_verified
+    // destruction power is revoked fleet-wide by the ruling)
+    initDelegate(homeA, { days: 90 });
+    const delegation2 = loadDelegation(homeA)!;
+    pinTrustedDeviceKey(homeB, {
+      device_id: delegation2.identity.device_id, namespace_id: 'memory', space_id: 'bank',
+      public_key_spki_b64: delegation2.identity.public_key_spki_b64, status: 'active',
+    } as Parameters<typeof pinTrustedDeviceKey>[1]);
+    bankA.forget(w.memory_id, 'genuine erasure', delegation2);
+    bankA.confirmErasure(w.memory_id, delegation2);
     const exportDir2 = path.join(homeA, 'pkg5b');
     exportSyncPackage(engineA, 'memory', 'bank', exportDir2);
     // note: C's revoked resident txn classifies resident_revoked in fsck_statuses (round-10

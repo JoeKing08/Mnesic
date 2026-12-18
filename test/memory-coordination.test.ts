@@ -81,8 +81,12 @@ test('hard cap respected: beyond-cap entries omitted with honest marker', () => 
 });
 
 test('deterministic ordering: category block order then time ascending — stable across input permutation', () => {
-  const mk = (id: string, cat: string, at: string) => ({ memory_id: id, category: cat, content: id, recorded_at: at, trust_tier: 'owner_self' });
-  const a = [mk('m1', 'decision', '2026-01-02T00:00:00Z'), mk('m2', 'task-state', '2026-01-03T00:00:00Z'), mk('m3', 'claim', '2026-01-01T00:00:00Z')];
+  // lease-doctrine fixture upgrade (round-10): the claim entry carries a lease — and
+  // recorded_at must be recent enough that the 30-day reader-cap has not expired it
+  const mk = (id: string, cat: string, at: string, extra: object = {}) => ({ memory_id: id, category: cat, content: id, recorded_at: at, trust_tier: 'owner_self', ...extra });
+  const recent = new Date(Date.now() - 3600_000).toISOString();
+  const lease = new Date(Date.now() + 20 * 24 * 3600_000).toISOString();
+  const a = [mk('m1', 'decision', '2026-01-02T00:00:00Z'), mk('m2', 'task-state', '2026-01-03T00:00:00Z'), mk('m3', 'claim', recent, { valid_to: lease })];
   const b = [...a].reverse();
   const sa = selectCoordinationEntries(a).map((e) => e.memory_id).join(',');
   const sb = selectCoordinationEntries(b).map((e) => e.memory_id).join(',');
@@ -111,6 +115,7 @@ test('valid-time symmetry with associative recall: valid_from excluded pre-windo
   const mk = (id: string, extra: object) => ({
     memory_id: id,
     category: 'claim',
+    valid_to: '2027-06-01T00:00:00Z', // lease-doctrine fixture upgrade (round-10): claims must carry leases
     content: id,
     recorded_at: '2026-12-09T19:00:00Z',
     trust_tier: 'owner_self',
@@ -139,6 +144,7 @@ test('round-2: garbage valid-time strings fail CLOSED in the deterministic chann
   const mk = (id: string, extra: object) => ({
     memory_id: id,
     category: 'claim',
+    valid_to: '2027-06-01T00:00:00Z', // lease-doctrine fixture upgrade (round-10): claims must carry leases
     content: id,
     // fixed dates consistent with the test's now — wall-clock-relative dates would be
     // future-dated against '2026-12-09' and die at the round-12 clock-manipulation guard
@@ -189,6 +195,7 @@ test('round-12: future-dated and garbage recorded_at are clock-integrity failure
   const mk = (id: string, extra: object) => ({
     memory_id: id,
     category: 'claim',
+    valid_to: '2027-06-01T00:00:00Z', // lease-doctrine fixture upgrade (round-10): claims must carry leases
     content: id,
     recorded_at: '2026-12-09T19:00:00Z',
     trust_tier: 'owner_self',
@@ -253,4 +260,54 @@ test('coordination channel must neutralize triple-quote frame escape — comprom
   }] as never);
   const recallFences = (recallOut.match(/"""/g) ?? []).length;
   assert.equal(recallFences, 2, `recall channel frame escape: ${recallFences} fence tokens`);
+});
+test('campaign-2 round-11: lease-strip via update refused at schema + coordination-category mutation-in refused at write path', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coord-r11-'));
+  try {
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
+    const bank = new MemoryBank(engine);
+    // born as a coordination claim with an honest lease
+    const lease = new Date(Date.now() + 20 * 24 * 3600_000).toISOString();
+    const w = bank.write({ content: 'r11 probe claim', category: 'claim', importance: 300, tags: [], valid_to: lease });
+    // attack 1: strip the lease via update — schema must refuse (claim + null valid_to)
+    assert.throws(
+      () => bank.update(w.memory_id, { content: 'r11 probe claim revised', valid_to: null }),
+      /valid|lease|claim/i,
+      'lease-stripping update is schema-refused',
+    );
+    // attack 2: a noise-grade memory mutating INTO the coordination family — write-path refused
+    const n = bank.write({ content: 'r11 noise memory', category: 'preference', importance: 300, tags: [] });
+    assert.throws(
+      () => bank.update(n.memory_id, { content: 'r11 noise memory revised', category: 'task-state' }),
+      /coordination identity is birth identity/,
+      'mutation into coordination family refused',
+    );
+    // downgrade path stays free: claim -> preference is fine
+    bank.update(w.memory_id, { content: 'r11 probe claim downgraded', category: 'preference' });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+test('campaign-2 round-14: birthright judgment by rev-1 — step-out-and-return legal for born claims, still refused for born-noise', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coord-r14-'));
+  try {
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
+    const bank = new MemoryBank(engine);
+    const lease = new Date(Date.now() + 20 * 24 * 3600_000).toISOString();
+    const w = bank.write({ content: 'r14 born claim', category: 'claim', importance: 300, tags: [], valid_to: lease });
+    // step out — downgrade is free
+    bank.update(w.memory_id, { content: 'r14 stepped out', category: 'preference' });
+    // come home — blood does not disappear by leaving: birth-qualified re-entry is legal
+    const back = bank.update(w.memory_id, { content: 'r14 back home', category: 'claim' });
+    assert.equal(back.revision, 3, 're-entry writes a new revision');
+    // born-noise still refused — the doctrine is not repealed, only aligned
+    const n = bank.write({ content: 'r14 born noise', category: 'preference', importance: 300, tags: [] });
+    assert.throws(
+      () => bank.update(n.memory_id, { content: 'r14 noise v2', category: 'task-state' }),
+      /birth identity/,
+      'born-noise mutation-in still refused',
+    );
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });

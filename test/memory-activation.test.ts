@@ -84,10 +84,17 @@ test('activation consumer: replicated bytes come alive — genesis gate, activat
 
   // memory content keys travel by the separate secure channel (key backup), never in
   // replication — the operator restores them as part of disaster recovery. Without keys
-  // the scan honestly shows nothing: no key = cryptographically absent, the same
-  // semantics as forget-shred. With keys restored the memories decrypt alive.
+  // the scan honestly shows UNDECRYPTABLE SHELLS (invariant-5, campaign-2 round-3):
+  // "alive but unreadable here" must never be indistinguishable from "nothing there".
+  // This is NOT the forget-shred semantics — shredding is intentional audited destruction;
+  // key-absence is neither destruction nor emptiness. With keys restored the memories
+  // decrypt alive.
   const bank = new MemoryBank(dstEngine);
-  assert.equal(bank.scan({}).length, 0, 'no keys = cryptographically absent');
+  const keyless = bank.scan({});
+  assert.ok(keyless.length >= 2, 'invariant-5: undecryptable memories surface as shells, never silent');
+  assert.ok(keyless.every((e) => e.undecryptable === true), 'shells annotated undecryptable');
+  assert.ok(keyless.every((e) => e.content === undefined), 'shell content absent — honest unreadability');
+  assert.ok(keyless.every((e) => typeof e.memory_id === 'string' && typeof e.revision === 'number'), 'shells carry ledger-visible metadata');
   fs.cpSync(path.join(src, 'memory-keys'), path.join(dst, 'memory-keys'), { recursive: true });
   const bankKeyed = new MemoryBank(new LocalOfflineEngine({ homeDir: dst, registry: memoryRegistry() }));
   const scanned = bankKeyed.scan({});

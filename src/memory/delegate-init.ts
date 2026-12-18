@@ -74,7 +74,10 @@ export function initDelegate(homeDir: string, options: {
       // — a cert without it mints projections that scan as unverified_import (round-7's
       // delegation plumbing would be operationally dead). Renewal path for already-issued
       // certs: re-run this ceremony; the predecessor pin retires automatically
-      operation_kinds: ['mem:write', 'mem:update', 'mem:projection', 'mem:forget'],
+      // campaign-2 round-16: mem:pending-erasure must be in scope or every delegated
+      // erasure REQUEST derives unverified under the petition-gate trust filter — the
+      // round-13 lesson class (cert scope missing the kind = fix dead in deployment)
+      operation_kinds: ['mem:write', 'mem:update', 'mem:projection', 'mem:forget', 'mem:pending-erasure'],
       tier_ceiling: ceiling,
     },
     issued_at: nowIso,

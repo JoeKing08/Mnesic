@@ -5442,6 +5442,61 @@ export class LocalOfflineEngine {
     return this.readCommittedLineageLinesImpl(namespaceId, spaceId, lineageId, false);
   }
 
+  /**
+   * Causal floor per commit txn (campaign-2 round-13): the maximum anchor created_at among
+   * each txn's direct causal parents. A commit's recorded/created time MUST NOT predate its
+   * own causal ancestors — causal order is the only ledger-endogenous time anchor that needs
+   * no trusted clock. An adversarial writer can claim any absolute time but cannot insert a
+   * record before its own ancestry: in a federated fleet, honest foreign records interleave
+   * into the causal graph and pin the floor. (Solo-writer consistent backdating remains
+   * undetectable BY CONSTRUCTION — but solo fleets have no delegation adversary anyway;
+   * the exploit shape this defends exists only where foreign honest time anchors exist.)
+   * Precision ceiling (round-13 xiaoc supplement): the floor is only as sharp as the honest
+   * anchors' clocks — a federation honest anchor drifting +2h widens the attacker window by
+   * 2h. Same family as presence TTL's clock-drift-as-systematic-error: clock quality of
+   * honest participants is the irreducible error term of every ledger-endogenous time anchor.
+   */
+  causalFloorMsByTxn(namespaceId: string, spaceId: string): Map<string, number> {
+    const out = new Map<string, number>();
+    try {
+      const layout = this.getLayout(namespaceId, spaceId);
+      if (!fs.existsSync(layout.txnsCommittedDir)) return out;
+      const byTxn = new Map<string, { anchors: LineageAnchor[] }>();
+      const anchorToTxn = new Map<string, string>();
+      const anchorTime = new Map<string, number>();
+      for (const f of fs.readdirSync(layout.txnsCommittedDir)) {
+        if (!f.endsWith('.finalized.json')) continue;
+        const txnId = f.slice(0, -'.finalized.json'.length);
+        try {
+          const diagnosis = { pinnedBytesMissing: false };
+          const structural = this.loadStructurallyValidCommittedTxn(layout, namespaceId, spaceId, txnId, diagnosis);
+          if (!structural) continue;
+          byTxn.set(txnId, { anchors: structural.anchors });
+          for (const a of structural.anchors) {
+            anchorToTxn.set(a.anchor_id, txnId);
+            const ms = Date.parse((a as { created_at?: string }).created_at ?? '');
+            if (!Number.isNaN(ms)) anchorTime.set(a.anchor_id, ms);
+          }
+        } catch {
+          // unreadable txn contributes no floor evidence — cost never correctness
+        }
+      }
+      for (const [txnId, rec] of byTxn) {
+        let floor = 0;
+        for (const a of rec.anchors) {
+          for (const p of a.parents) {
+            const ms = anchorTime.get(p);
+            if (ms !== undefined && ms > floor) floor = ms;
+          }
+        }
+        if (floor > 0) out.set(txnId, floor);
+      }
+    } catch {
+      // floor evidence unavailable — callers treat absence as no-evidence, never as pass
+    }
+    return out;
+  }
+
   private readCommittedLineageLinesImpl(
     namespaceId: string,
     spaceId: string,

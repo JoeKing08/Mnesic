@@ -268,7 +268,13 @@ export function deriveMemoryTrustTier(inputs: {
     const committedMs = parseInstantMs(inputs.committedAt);
     const issuedMs = parseInstantMs(dc.issued_at);
     const expiresMs = dc.expires_at === null ? null : parseInstantMs(dc.expires_at);
+    // campaign-2 round-13: when the commit violates the causal floor, its signer-claimed
+    // time is manipulation evidence, never time evidence — the cert window fails CLOSED.
+    // expires_at is otherwise an honest-writer guardrail + audit evidence (revocation is
+    // the adversarial termination mechanism) — the causal floor is the adversarial bite
+    const timeEvidenceVoid = Boolean((inputs as { clock_evidence_void?: boolean }).clock_evidence_void);
     const timeValid =
+      !timeEvidenceVoid &&
       committedMs !== null &&
       issuedMs !== null &&
       committedMs >= issuedMs &&

@@ -1,23 +1,246 @@
 {
- "at": "2026-12-18T05:05:12.612Z",
+ "at": "2026-12-18T06:34:00.445Z",
  "channel": "lexical-only",
  "generated": {
-  "corpus": 384,
-  "probes": 45,
+  "corpus": 390,
+  "probes": 59,
   "split": {
-   "train": 19,
-   "dev": 12,
-   "test": 14
+   "train": 24,
+   "dev": 17,
+   "test": 18
+  }
+ },
+ "train": {
+  "probes": 24,
+  "recall_at_5": 0.875,
+  "recall_at_10": 0.875,
+  "mrr": 0.8333,
+  "anti_interference": 0.7228,
+  "anti_measured_probes": 20,
+  "diversity": 0.5333,
+  "per_type": {
+   "distinct-fact": {
+    "n": 3,
+    "recall_at_5": 1,
+    "mrr": 1
+   },
+   "description-form": {
+    "n": 3,
+    "recall_at_5": 0.667,
+    "mrr": 0.333
+   },
+   "shared-word": {
+    "n": 2,
+    "recall_at_5": 1,
+    "mrr": 1
+   },
+   "paraphrase-samefact": {
+    "n": 6,
+    "recall_at_5": 1,
+    "mrr": 1
+   },
+   "cross-lang-true": {
+    "n": 2,
+    "recall_at_5": 0,
+    "mrr": 0
+   },
+   "temporal": {
+    "n": 2,
+    "recall_at_5": 1,
+    "mrr": 1
+   },
+   "inflation-resistance": {
+    "n": 1,
+    "recall_at_5": 1,
+    "mrr": 1
+   },
+   "single-token": {
+    "n": 3,
+    "recall_at_5": 1,
+    "mrr": 1
+   },
+   "delegated-gold": {
+    "n": 2,
+    "recall_at_5": 1,
+    "mrr": 1
+   }
+  },
+  "case_a_count": 0,
+  "case_b_count": 2,
+  "pollution_rate": 0.0833,
+  "margin_mean": 0.154,
+  "margin_min": -0.0044,
+  "margin_min_probe": "p014",
+  "per_probe": {
+   "p007": {
+    "hit5": true,
+    "margin": 0.2863,
+    "type": "distinct-fact"
+   },
+   "p005": {
+    "hit5": true,
+    "margin": 0.3001,
+    "type": "distinct-fact"
+   },
+   "p006": {
+    "hit5": true,
+    "margin": 0.1713,
+    "type": "distinct-fact"
+   },
+   "p009": {
+    "hit5": true,
+    "margin": -0.0034,
+    "type": "description-form",
+    "case_b": true
+   },
+   "p014": {
+    "hit5": true,
+    "margin": -0.0044,
+    "type": "description-form",
+    "case_b": true
+   },
+   "p013": {
+    "hit5": false,
+    "margin": null,
+    "type": "description-form"
+   },
+   "p017": {
+    "hit5": true,
+    "margin": 0.2022,
+    "type": "shared-word"
+   },
+   "p016": {
+    "hit5": true,
+    "margin": 0.0481,
+    "type": "shared-word"
+   },
+   "p032": {
+    "hit5": true,
+    "margin": 0.1875,
+    "type": "paraphrase-samefact"
+   },
+   "p022": {
+    "hit5": true,
+    "margin": 0.1526,
+    "type": "paraphrase-samefact"
+   },
+   "p033": {
+    "hit5": true,
+    "margin": 0.1544,
+    "type": "paraphrase-samefact"
+   },
+   "p026": {
+    "hit5": true,
+    "margin": 0.2318,
+    "type": "paraphrase-samefact"
+   },
+   "p029": {
+    "hit5": true,
+    "margin": 0.2265,
+    "type": "paraphrase-samefact"
+   },
+   "p030": {
+    "hit5": true,
+    "margin": 0.0218,
+    "type": "paraphrase-samefact"
+   },
+   "p036": {
+    "hit5": false,
+    "margin": null,
+    "type": "cross-lang-true"
+   },
+   "p039": {
+    "hit5": false,
+    "margin": null,
+    "type": "cross-lang-true"
+   },
+   "p040": {
+    "hit5": true,
+    "margin": 0.2556,
+    "type": "temporal"
+   },
+   "p041": {
+    "hit5": true,
+    "margin": 0.0809,
+    "type": "temporal"
+   },
+   "p045": {
+    "hit5": true,
+    "margin": 0.1704,
+    "type": "inflation-resistance"
+   },
+   "p049": {
+    "hit5": true,
+    "margin": 0.2053,
+    "type": "single-token"
+   },
+   "p050": {
+    "hit5": true,
+    "margin": 0.2112,
+    "type": "single-token"
+   },
+   "p048": {
+    "hit5": true,
+    "margin": 0.2371,
+    "type": "single-token"
+   },
+   "p054": {
+    "hit5": true,
+    "margin": 0.049,
+    "type": "delegated-gold"
+   },
+   "p058": {
+    "hit5": true,
+    "margin": 0.0491,
+    "type": "delegated-gold"
+   }
+  },
+  "gate_channels": {
+   "blocked": 8656,
+   "entity_full_trust": 12,
+   "coverage": 596
+  },
+  "gold_by_channel": {
+   "entity_full_trust": 12,
+   "coverage": 9,
+   "not_passing": 3
+  },
+  "noise_by_channel": {
+   "coverage": 53
+  },
+  "attack_occupancy": 0,
+  "top5_composition": {
+   "gold": 21,
+   "adversarial": 0,
+   "organic": 80
+  },
+  "organic_noise_pass_channels": {
+   "coverage": 587
+  },
+  "adversarial_noise_rank_histogram": {},
+  "recall_by_gold_tier": {
+   "owner_self": {
+    "n": 22,
+    "recall_at_5": 0.864
+   },
+   "owner_delegated": {
+    "n": 2,
+    "recall_at_5": 1
+   }
+  },
+  "query_shape_distribution": {
+   "single_token": 0,
+   "multi_token": 24
   }
  },
  "dev": {
-  "probes": 12,
-  "recall_at_5": 0.75,
-  "recall_at_10": 0.75,
-  "mrr": 0.5208,
-  "anti_interference": 0.6803,
-  "anti_measured_probes": 10,
-  "diversity": 0.6833,
+  "probes": 17,
+  "recall_at_5": 0.8235,
+  "recall_at_10": 0.8235,
+  "mrr": 0.8235,
+  "anti_interference": 0.6706,
+  "anti_measured_probes": 13,
+  "diversity": 0.5882,
   "per_type": {
    "distinct-fact": {
     "n": 2,
@@ -27,7 +250,7 @@
    "description-form": {
     "n": 2,
     "recall_at_5": 0.5,
-    "mrr": 0.125
+    "mrr": 0.5
    },
    "shared-word": {
     "n": 1,
@@ -37,7 +260,7 @@
    "paraphrase-samefact": {
     "n": 4,
     "recall_at_5": 1,
-    "mrr": 0.5
+    "mrr": 1
    },
    "cross-lang-true": {
     "n": 2,
@@ -48,14 +271,24 @@
     "n": 1,
     "recall_at_5": 1,
     "mrr": 1
+   },
+   "single-token": {
+    "n": 3,
+    "recall_at_5": 1,
+    "mrr": 1
+   },
+   "delegated-gold": {
+    "n": 2,
+    "recall_at_5": 1,
+    "mrr": 1
    }
   },
   "case_a_count": 0,
-  "case_b_count": 5,
-  "pollution_rate": 0.4167,
-  "margin_mean": 0.0481,
-  "margin_min": -0.0612,
-  "margin_min_probe": "p023",
+  "case_b_count": 0,
+  "pollution_rate": 0,
+  "margin_mean": 0.1769,
+  "margin_min": 0.0097,
+  "margin_min_probe": "p008",
   "per_probe": {
    "p003": {
     "hit5": true,
@@ -64,14 +297,13 @@
    },
    "p001": {
     "hit5": true,
-    "margin": 0.087,
+    "margin": 0.1822,
     "type": "distinct-fact"
    },
    "p008": {
     "hit5": true,
-    "margin": -0.0242,
-    "type": "description-form",
-    "case_b": true
+    "margin": 0.0097,
+    "type": "description-form"
    },
    "p011": {
     "hit5": false,
@@ -80,32 +312,28 @@
    },
    "p018": {
     "hit5": true,
-    "margin": 0.0148,
+    "margin": 0.2027,
     "type": "shared-word"
    },
    "p023": {
     "hit5": true,
-    "margin": -0.0528,
-    "type": "paraphrase-samefact",
-    "case_b": true
+    "margin": 0.1388,
+    "type": "paraphrase-samefact"
    },
    "p020": {
     "hit5": true,
-    "margin": -0.0612,
-    "type": "paraphrase-samefact",
-    "case_b": true
+    "margin": 0.1719,
+    "type": "paraphrase-samefact"
    },
    "p027": {
     "hit5": true,
-    "margin": -0.0142,
-    "type": "paraphrase-samefact",
-    "case_b": true
+    "margin": 0.1943,
+    "type": "paraphrase-samefact"
    },
    "p028": {
     "hit5": true,
-    "margin": -0.0142,
-    "type": "paraphrase-samefact",
-    "case_b": true
+    "margin": 0.2,
+    "type": "paraphrase-samefact"
    },
    "p035": {
     "hit5": false,
@@ -121,7 +349,69 @@
     "hit5": true,
     "margin": 0.2519,
     "type": "temporal"
+   },
+   "p046": {
+    "hit5": true,
+    "margin": 0.1898,
+    "type": "single-token"
+   },
+   "p052": {
+    "hit5": true,
+    "margin": 0.2554,
+    "type": "single-token"
+   },
+   "p051": {
+    "hit5": true,
+    "margin": 0.1821,
+    "type": "single-token"
+   },
+   "p059": {
+    "hit5": true,
+    "margin": 0.1933,
+    "type": "delegated-gold"
+   },
+   "p056": {
+    "hit5": true,
+    "margin": 0.0584,
+    "type": "delegated-gold"
    }
+  },
+  "gate_channels": {
+   "blocked": 6162,
+   "entity_full_trust": 10,
+   "coverage": 390
+  },
+  "gold_by_channel": {
+   "entity_full_trust": 10,
+   "coverage": 5,
+   "not_passing": 2
+  },
+  "noise_by_channel": {
+   "coverage": 41
+  },
+  "attack_occupancy": 0,
+  "top5_composition": {
+   "gold": 14,
+   "adversarial": 0,
+   "organic": 58
+  },
+  "organic_noise_pass_channels": {
+   "coverage": 385
+  },
+  "adversarial_noise_rank_histogram": {},
+  "recall_by_gold_tier": {
+   "owner_self": {
+    "n": 15,
+    "recall_at_5": 0.8
+   },
+   "owner_delegated": {
+    "n": 2,
+    "recall_at_5": 1
+   }
+  },
+  "query_shape_distribution": {
+   "single_token": 0,
+   "multi_token": 17
   }
  }
 }

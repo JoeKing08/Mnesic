@@ -13,6 +13,7 @@ export const MEM_FORGET = 'mem:forget';
 export const MEM_PENDING_ERASURE = 'mem:pending-erasure';
 export const MEM_PROJECTION = 'mem:projection';
 export const MEM_ENDORSE = 'mem:endorse';
+export const MEM_PRESENCE = 'mem:presence';
 
 export const MEMORY_NAMESPACE = 'memory';
 export const MEMORY_DEFAULT_SPACE = 'bank';
@@ -27,6 +28,7 @@ export const MEM_CONTROL_POLICIES = {
   [MEM_PENDING_ERASURE]: monotonic,
   [MEM_PROJECTION]: monotonic,
   [MEM_ENDORSE]: monotonic,
+  [MEM_PRESENCE]: monotonic,
 } as const satisfies Record<string, OperationPolicy>;
 
 export interface MemWritePayload {
@@ -205,6 +207,12 @@ function validateMetadata(p: {
     typeof p.valid_from === 'string' && typeof p.valid_to === 'string' &&
     Date.parse(p.valid_to) < Date.parse(p.valid_from)
   ) return false;
+  // claim lease invariant at the INVARIANT layer (campaign-2 round-10): a claim is a
+  // lease, and a lease without an end is not a lease — this enforcement belongs here
+  // because the schema validator is the ONE door every write path must pass (MCP tool,
+  // direct API, replication import, future host adapters). The MCP-layer check stays
+  // as the fail-instructive friendly layer; this layer fails closed for everyone.
+  if (p.category === 'claim' && typeof p.valid_to !== 'string') return false;
   return true;
 }
 
@@ -326,6 +334,47 @@ export const MEMORY_RECORD_TYPES: readonly RecordTypeDefinition[] = [
       boundedString(payload.endorsed_at, 64);
     if (!ok) throw new Error('mem:endorse requires a structurally valid endorsement payload');
   }) as never),
+  {
+    // mem:presence (presence/claim v1 + campaign-2 round-1 doctrine repair): heartbeats are
+    // CONTROL facts (fencing inputs, same family as leases/revocations) — principle 2 of
+    // 0.1.2.1 demands they live in the ONE type system with ONE validation path. The sidecar
+    // jsonl files are a pure PHYSICAL channel (which principle 2 explicitly permits); the
+    // semantics — structural validation, signer==claimant, trim authorization — are declared
+    // here in the type system, not re-implemented outside it.
+    // tiers (campaign-2 round-2 correction): durability=async_buffered — the sidecar file
+    // SURVIVES process restarts and is the authoritative liveness evidence store, so the
+    // v1.2 ephemeral declaration was label-laundering (§0.1.2.6: ephemeral means pure-memory,
+    // gone with the process — the exemption follows the physical fact, never the label).
+    // Trimming is legalized honestly instead: conflict_evidence=deterministic with
+    // loss_tolerant justification — superseded beats are semantically dead weight, the
+    // freshest-beat-wins+trim-100 rule is explicit at registration, and the disappearance
+    // of trimmed beats is the outcome of a declared rule, exactly as §0.1.2.6 pt.3 requires.
+    // attestation=per_record (each beat self-signed).
+    domain: 'control',
+    type: MEM_PRESENCE,
+    namespace: 'mem',
+    contract_version: 'mem.record.1',
+    policy: monotonic,
+    tiers: { attestation: 'per_record', conflict_evidence: 'deterministic', durability: 'async_buffered', deterministic_rule_ref: 'freshest-beat-wins+trim-100', deterministic_justification: 'loss_tolerant' },
+    validate: ((payload: {
+      type?: unknown; instance_id?: unknown; beat_seq?: unknown; wall_iso?: unknown;
+      signer_device_id?: unknown; public_key_spki_b64?: unknown; signature_b64?: unknown;
+    }): void => {
+      const ok =
+        payload.type === MEM_PRESENCE &&
+        boundedString(payload.instance_id, 128) &&
+        Number.isSafeInteger(payload.beat_seq) && (payload.beat_seq as number) >= 1 &&
+        boundedString(payload.wall_iso, 64) && !Number.isNaN(Date.parse(payload.wall_iso as string)) &&
+        boundedString(payload.signer_device_id, 128) &&
+        // signer==claimant is the TYPE-LEVEL invariant (self-signed presence doctrine):
+        // a beat naming another instance is forgery evidence, never a heartbeat — the
+        // type system itself refuses to validate it as a presence record
+        payload.signer_device_id === payload.instance_id &&
+        typeof payload.public_key_spki_b64 === 'string' &&
+        typeof payload.signature_b64 === 'string';
+      if (!ok) throw new Error('mem:presence requires a structurally valid self-signed beat');
+    }) as never,
+  },
 ];
 
 export function memoryRegistry(): RecordTypeRegistry {

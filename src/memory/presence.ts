@@ -19,8 +19,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { signCanonicalObject, verifyCanonicalObjectSignature, type LocalDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
+import { MEM_PRESENCE, memoryRegistry } from './schema.js';
 
 export interface PresenceBeat {
+  readonly type: typeof MEM_PRESENCE;
   readonly instance_id: string; // device_id of the beating instance — MUST equal signer
   readonly beat_seq: number;
   readonly wall_iso: string;
@@ -38,6 +40,12 @@ export type FreshnessVerdict =
 const SKEW_TOLERANCE_MS = 10 * 60 * 1000; // round-12 window
 const TRIM_KEEP = 100;
 
+// the type system's own validator for mem:presence — scan and any future journal writer
+// share this exact validation path (principle 2: one validation path for control facts)
+const presenceValidator: (payload: unknown) => void = (payload) => {
+  memoryRegistry().get('control', MEM_PRESENCE, 'mem').validate?.(payload as never);
+};
+
 export function presenceDir(homeDir: string): string {
   return path.join(homeDir, 'presence');
 }
@@ -50,6 +58,7 @@ function streamPath(homeDir: string, instanceId: string): string {
 /** Write one self-signed heartbeat. signer must BE the instance — enforced structurally. */
 export function beatPresence(homeDir: string, identity: LocalDeviceIdentity, seq: number, wallIso?: string): PresenceBeat {
   const unsigned = {
+    type: MEM_PRESENCE,
     instance_id: identity.device_id, // self-signed by construction — cannot name another
     beat_seq: seq,
     wall_iso: wallIso ?? new Date().toISOString(),
@@ -109,12 +118,20 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
       try {
         const rec = JSON.parse(line) as PresenceBeat & { summary?: boolean };
         if (rec.summary) continue;
-        // self-signed doctrine: signer != claimant is forgery evidence, never a heartbeat
-        if (rec.signer_device_id !== rec.instance_id) {
-          forgerySeen = true;
+        // ONE validation path (campaign-2 round-1 doctrine repair): structural validation
+        // is the type system's own mem:presence registry validator — the sidecar is a pure
+        // physical channel, never a second semantic channel. Evidence classification
+        // (forgery vs corruption) is reader-side projection judgment, not validation.
+        try {
+          presenceValidator(rec);
+        } catch {
+          // signer/claimant mismatch and signature-shape failures both land here — the
+          // type system itself refuses them as presence records; for the fencing reader
+          // a refused beat bearing a claimant field is forgery evidence in the stream
+          if (typeof rec.instance_id === 'string') forgerySeen = true;
           continue;
         }
-        if (typeof rec.public_key_spki_b64 !== 'string' || !verifyCanonicalObjectSignature(rec as never, rec.public_key_spki_b64)) {
+        if (!verifyCanonicalObjectSignature(rec as never, rec.public_key_spki_b64)) {
           forgerySeen = true;
           continue;
         }
@@ -150,8 +167,14 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
  * evidence-shaped by design — never a truth claim about the holder being alive.
  */
 export function fenceAnnotation(holderInstanceId: string, liveness: readonly InstanceLiveness[]): string {
+  // quarantine is explicit evidence, never conflated with absence (round-6 prescription-b):
+  // a sybil/forged stream and a missing stream are different facts and read differently
+  const quar = liveness.find((l) => l.instance_id === holderInstanceId && l.quarantined);
+  if (quar) {
+    return `presence: stream QUARANTINED (${quar.quarantine_reason ?? 'admission failure'}) — holder liveness UNKNOWN`;
+  }
   const found = liveness.find((l) => l.instance_id === holderInstanceId && !l.quarantined);
-  if (!found) return 'no presence evidence';
+  if (!found) return 'presence: no data — heartbeat stream absent or unreplicated (federation not wired), holder liveness UNKNOWN';
   switch (found.verdict.kind) {
     case 'fresh': {
       const mins = Math.round(found.verdict.age_ms / 60000);
@@ -164,6 +187,6 @@ export function fenceAnnotation(holderInstanceId: string, liveness: readonly Ins
     case 'clock_manipulation':
       return 'clock-manipulation evidence — heartbeat future-dated beyond skew tolerance';
     default:
-      return 'no presence evidence';
+      return 'presence: no data — heartbeat stream absent or unreplicated (federation not wired), holder liveness UNKNOWN';
   }
 }

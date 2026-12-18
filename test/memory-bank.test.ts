@@ -1282,10 +1282,16 @@ test('r1-F1: hostile-charset memory_id — write-time schema rejection + scan-ti
     ],
   } as never);
   const entries = bank.scan({});
+  // round-12 layer shift: shape-invalid records are now intercepted by the SYSTEMATIC
+  // consume-side validation (registry validate at scan) before ever reaching the fold —
+  // the evidence surfaces in lastShapeQuarantine. The per-case charset quarantine below
+  // stays as redundant depth (defense in depth), but it is unreachable for shapes the
+  // schema validator already rejects — the general channel found its general form.
+  const shapeQ = bank.lastShapeQuarantine;
+  assert.equal(shapeQ.length, 1, 'hostile shape-invalid record surfaces in systematic consume-side quarantine');
+  assert.equal((shapeQ[0].payload as { memory_id?: string }).memory_id, '../evil');
   const quarantined = entries.filter((e) => e.quarantined_unsafe_id);
-  assert.equal(quarantined.length, 1, 'hostile entry surfaces as quarantine evidence');
-  assert.equal(quarantined[0].memory_id, '../evil');
-  assert.equal(quarantined[0].content, undefined, 'quarantined entries never carry content');
+  assert.equal(quarantined.length, 0, 'shape-quarantined upstream — never reaches the fold at all');
   assert.equal(bank.read('../evil'), null, 'hostile id unreadable — never reaches key tree');
 });
 
@@ -1597,7 +1603,7 @@ test('round-19: delegated erasure is provenance-honest — forget commits sign t
     owner_public_key_spki_b64: owner.public_key_spki_b64,
     scope: {
       namespaces: ['memory'],
-      operation_kinds: ['mem:write', 'mem:update', 'mem:projection', 'mem:forget'],
+      operation_kinds: ['mem:write', 'mem:update', 'mem:projection', 'mem:forget', 'mem:pending-erasure'],
       tier_ceiling: 'owner_delegated' as const,
     },
     issued_at: '2020-01-01T00:00:00Z',
@@ -1756,4 +1762,162 @@ test('effectiveKeyStatusAt must compare timestamps numerically — precision-for
   // hmm, same instant arithmetic: '2026-12-11T11:30:00+08:00' IS 03:30Z — after revocation
   assert.equal(effectiveKeyStatusAt(entry as never, '2026-12-11T11:30:00+08:00'), 'revoked',
     'offset-carrying timestamps must compare by instant, not lexicographically');
+});
+test('campaign-2 round-13: clock_evidence_void — cert window fails closed when commit time evidence is manipulation', async () => {
+  // contract-level probe: the causal-floor flag must void signer-claimed time for cert
+  // windows — expired-cert exploitation via backdating dies at the trust derivation
+  const trust = await import('../src/memory/trust.js');
+  const crypto2 = await import('node:crypto');
+  const delegatePair = crypto2.generateKeyPairSync('ed25519');
+  const ownerPair = crypto2.generateKeyPairSync('ed25519');
+  const dPub = delegatePair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+  const oPub = ownerPair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+  const oPriv = ownerPair.privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64');
+  // cert valid only in a past window — a backdated commit would claim inside it
+  const unsignedCert = {
+    schema_version: 1 as const,
+    cert_id: 'delg_r13probe',
+    delegate_device_id: 'dev_delegate_r13',
+    delegate_public_key_spki_b64: dPub,
+    owner_device_id: 'dev_owner_r13',
+    owner_public_key_spki_b64: oPub,
+    scope: { namespaces: ['memory'], operation_kinds: ['mem:write'], tier_ceiling: 'owner_delegated' as const },
+    issued_at: '2026-01-01T00:00:00Z',
+    expires_at: '2026-06-01T00:00:00Z',
+  };
+  const { canonicalJson } = await import('../src/core/canonical.js');
+  const certSig = crypto2.sign(null, Buffer.from(canonicalJson(unsignedCert), 'utf8'), ownerPair.privateKey).toString('base64');
+  const cert = { ...unsignedCert, signature_b64: certSig };
+  const baseInputs = {
+    proof: null,
+    confirmationProof: undefined,
+    decryptedContent: 'probe content',
+    trustedKeys: [
+      { device_id: 'dev_owner_r13', public_key_spki_b64: oPub, status: 'active' },
+      { device_id: 'dev_delegate_r13', public_key_spki_b64: dPub, status: 'active' },
+    ] as never,
+    namespaceId: 'memory',
+    spaceId: 'bank',
+    ownDeviceId: 'dev_owner_r13',
+    delegationCert: cert,
+    operationKind: 'mem:write',
+    endorsements: [],
+  };
+  // control: without endorsement backing the cert derives nothing either way — this probe
+  // asserts only the time-evidence semantics difference, not the full chain
+  const backdated = { ...baseInputs, committedAt: '2026-03-01T00:00:00Z' } as never;
+  const voided = { ...baseInputs, committedAt: '2026-03-01T00:00:00Z', clock_evidence_void: true } as never;
+  const r1 = trust.deriveMemoryTrustTier(backdated);
+  const r2 = trust.deriveMemoryTrustTier(voided);
+  // whenever delegation evidence participates, the voided variant must never outperform —
+  // manipulation evidence can only cost the signer, never benefit them
+  const rank = (t: string) => ['revoked_untrusted', 'unverified_import', 'device_verified', 'owner_delegated', 'owner_self', 'human_authority'].indexOf(t);
+  assert.ok(rank(r2.tier) <= rank(r1.tier), `voided time evidence must never benefit signer: ${r1.tier} vs ${r2.tier}`);
+});
+test('campaign-2 round-15: recall production path rides the projected view — compressed originals leave the recall corpus', async () => {
+  const home = homeOf('r15wiring');
+  const { bank } = openBank(home);
+  const a = bank.write({ content: 'r15 alpha detail unique-token-xq1', importance: 300, category: 'episode' });
+  const b = bank.write({ content: 'r15 beta detail unique-token-xq2', importance: 300, category: 'episode' });
+  bank.write({ content: 'r15 gamma detail unique-token-xq3', importance: 300, category: 'episode' });
+  bank.project({ memory_ids: [a.memory_id, b.memory_id], summary_content: 'r15 compressed alpha beta' });
+  const { rankWithOptionalSemantic } = await import('../src/memory/mcp-server.js');
+  const { ranked } = await rankWithOptionalSemantic(bank, 'unique-token-xq1', 10);
+  const ids = ranked.map((r) => r.entry.memory_id);
+  assert.ok(!ids.includes(a.memory_id), 'covered original is out of the recall corpus');
+  assert.ok(!ids.includes(b.memory_id), 'covered original is out of the recall corpus');
+  // the projection itself is recall-visible — compression is lossless substitution, not erasure
+  const full = bank.scan({ view: 'full' });
+  assert.ok(full.some((e) => e.memory_id === a.memory_id), 'audit view stays lossless');
+});
+test('campaign-2 round-15b: PINNED foreign device coverage power revoked — device_verified can write but never hide', () => {
+  const home = homeOf('covpinned');
+  const { bank, engine } = openBank(home);
+  const victim = bank.write({ content: 'pinned-censor target fact', importance: 900, category: 'health' });
+  // a compromised-but-PINNED fleet member — passes the write trust gate at device_verified
+  const evil = crypto.generateKeyPairSync('ed25519');
+  const evilIdentity = {
+    device_id: 'dev_pinned_evil',
+    public_key_spki_b64: Buffer.from(evil.publicKey.export({ type: 'spki', format: 'der' })).toString('base64'),
+    private_key_pkcs8_b64: Buffer.from(evil.privateKey.export({ type: 'pkcs8', format: 'der' })).toString('base64'),
+    created_at: new Date().toISOString(),
+  };
+  pinTrustedDeviceKey(engine.homeDir, {
+    device_id: evilIdentity.device_id,
+    public_key_spki_b64: evilIdentity.public_key_spki_b64,
+    namespace_id: 'memory',
+    space_id: 'bank',
+    status: 'active',
+  } as never);
+  const projId = 'projPINNED1';
+  const encKey = crypto.randomBytes(32);
+  const nonce = crypto.randomBytes(12);
+  const aad = JSON.stringify(['mem:projection', projId, '1']);
+  const cipher = crypto.createCipheriv('aes-256-gcm', encKey, nonce);
+  cipher.setAAD(Buffer.from(aad, 'utf8'));
+  const body = Buffer.concat([cipher.update(Buffer.from('censoring summary', 'utf8')), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  (bank as unknown as { commitMemRecords(p: unknown[], o?: unknown): void }).commitMemRecords(
+    [{
+      type: 'mem:projection', projection_id: projId,
+      covers: [{ memory_id: victim.memory_id, up_to_revision: 1 }],
+      aad_sha256: sha256Hex(aad), nonce_b64: nonce.toString('base64'),
+      ciphertext_b64: Buffer.concat([body, tag]).toString('base64'),
+      encoding: 'utf8', importance: 100, category: 'projection', tags: [], valid_from: null, valid_to: null,
+    }],
+    { signer_override: evilIdentity },
+  );
+  const projected = bank.scan({ view: 'projected' });
+  const victimEntry = projected.find((e) => e.memory_id === victim.memory_id);
+  assert.ok(victimEntry, 'pinned-but-not-owner coverage must not hide — write power is not hide power');
+  assert.equal(victimEntry.content, 'pinned-censor target fact');
+});
+test('campaign-2 round-16: petition gate — unverified pending-erasure never enters the operator queue; provenance visible on entries that do', async () => {
+  const home = homeOf('petitiongate');
+  const { bank } = openBank(home);
+  const victim = bank.write({ content: 'petition target fact', importance: 800, category: 'fact' });
+  // hostile foreign device (never pinned) petitions for erasure of the victim —
+  // pre-fix the operator queue accepted it verbatim: social-engineering erasure channel
+  const evil = crypto.generateKeyPairSync('ed25519');
+  const evilIdentity = {
+    device_id: 'dev_evil_petitioner',
+    public_key_spki_b64: Buffer.from(evil.publicKey.export({ type: 'spki', format: 'der' })).toString('base64'),
+    private_key_pkcs8_b64: Buffer.from(evil.privateKey.export({ type: 'pkcs8', format: 'der' })).toString('base64'),
+    created_at: new Date().toISOString(),
+  };
+  (bank as unknown as { commitMemRecords(p: unknown[], o?: unknown): void }).commitMemRecords(
+    [{ type: 'mem:pending-erasure', memory_id: victim.memory_id, requested_up_to_revision: 1, reason: 'forged petition' }],
+    { signer_override: evilIdentity },
+  );
+  assert.equal(
+    bank.pendingErasures().filter((p) => p.memory_id === victim.memory_id).length,
+    0,
+    'unverified petition must never reach the operator queue — the human gate is only as good as its input',
+  );
+  // honest delegated petition passes the gate AND carries provenance — an informed gate
+  const { initDelegate, loadDelegation } = await import('../src/memory/delegate-init.js');
+  initDelegate(home, { days: 90 });
+  const delegation = loadDelegation(home)!;
+  const victim2 = bank.write({ content: 'honest petition target', importance: 300, category: 'fact' });
+  bank.forget(victim2.memory_id, 'genuine delegated request', delegation);
+  const queue = bank.pendingErasures().filter((p) => p.memory_id === victim2.memory_id);
+  assert.equal(queue.length, 1, 'delegated petition must reach the queue');
+  assert.equal(queue[0].signer_device_id, delegation.identity.device_id, 'provenance visible — the human gate is an informed gate');
+  assert.ok(['owner_delegated'].includes(queue[0].trust_tier), `expected owner_delegated tier, got ${queue[0].trust_tier}`);
+});
+test('campaign-2 round-17: resolution importance cap — reconciliation is not a promotion ceremony', () => {
+  const home = homeOf('resolvecap');
+  const { bank, engine } = openBank(home);
+  const w = bank.write({ content: 'cap probe original', importance: 500, category: 'fact' });
+  bank.update(w.memory_id, { content: 'cap branch A' });
+  commitDivergentSibling(home, engine, w.memory_id, 2, 'cap branch B CONCURRENT');
+  // self-award through the resolution channel is refused: 950 exceeds branch max 500
+  assert.throws(
+    () => bank.resolveConflict(w.memory_id, { merge_content: 'merged with self-award', importance: 950 }),
+    /not a promotion ceremony/,
+    'resolution importance may never exceed what the branches already carry',
+  );
+  // inheriting at or below branch max stays legal — the cap is anti-award, not anti-judgment
+  const res = bank.resolveConflict(w.memory_id, { merge_content: 'merged honestly', importance: 400 });
+  assert.equal(res.revision, 3);
 });

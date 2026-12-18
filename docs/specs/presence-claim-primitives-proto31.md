@@ -124,3 +124,87 @@ round-10 per-signer 配额**明文覆盖** mem:presence/claim 类别——coordi
 - sidecar 剪裁意味着 presence 历史**设计上不可完整审计**——这是有意易腐的代价，
   与 lossless 教条的交易必须明说：我们选择心跳可腐，因为心跳的真相价值密度
   随时间指数衰减而存储/复制成本线性累积
+
+
+## v1.2 教义修复（第二轮战役 round-1）：同一验证路径回归
+
+round-1 攻击命中：初版实现把 presence 放在 type system 之外的独立语义通道——
+独立签名校验逻辑+独立剪裁语义，违反 0.1.2.1 原则2（控制事实与数据事实同一
+验证路径）。**认账**。修复形状：
+
+1. `mem:presence` 注册进 memoryRegistry——类型系统内的正式成员，tiers 显式声明：
+   durability=**ephemeral**（心跳易腐是类语义，剪裁由此合法授权——lossless 教条
+   本来就不适用于不持持久日志的类）；attestation=per_record；conflict_evidence=
+   deterministic/loss_tolerant（被超越的心跳语义上就是死重，类容忍丢弃）。
+2. signer==claimant 上提为**类型级不变量**——registry validator 拒绝验证任何
+   跨实例心跳：type system 本身不承认伪造品是 presence 记录。
+3. scanLiveness 的结构校验改调 registry validator——sidecar 降级为纯物理通道
+   （原则2明文允许），语义通道只有一条。证据分类（forgery vs corruption）留在
+   reader 侧投影判断——校验与判决分离。
+4. sidecar jsonl 保留为物理通道的理由（原则2性能分离条款的合法使用）：
+   ephemeral 类进 journal 的替代方案存在链式剪裁矛盾——journal 是哈希链，
+   中间记录不可裁，而心跳与记忆交错同链；ephemeral 语义授权剪裁在链式账本内
+   物理不可行。物理分离+语义同一是原则2明文预见的正解。
+5. 残留欠账（诚实挂账）：presence 跨设备联邦复制未走 sync-package——心跳的
+   易腐性使复制价值存疑（reader 判断的是本地读时新鲜度，跨设备心跳到达时
+   常已 stale），但若未来需要跨设备 fencing 输入，复制管道是现成的不需新设计。
+
+
+## v1.3 教义修复（round-2）：ephemeral 盗用纠正 + fencing 三态诚实化
+
+**ephemeral 盗用纠正**：v1.2 的 ephemeral 声明是标签洗钱——§0.1.2.6 的 ephemeral
+指纯内存态（进程终结即消失），豁免跟随物理事实而非标签。sidecar 文件跨重启存活、
+是 scanLiveness 的权威证据源——它就是一份持久日志。诚实重定档：
+durability=**async_buffered**；剪裁合法性改走 0.1.2.6 第3条正路——
+deterministic/loss_tolerant 显式声明 + trim 规则（freshest-beat-wins+trim-100）
+进类型注册。心跳证据的消失是显式规则结果，不再躲标签后面。
+
+**fencing 三态诚实化**：无心跳数据时注入行必须显式说"presence: no data ……
+liveness UNKNOWN"——静默即背叛：裸 claim 行让读者无法区分"holder 新鲜但没说"
+与"根本没有数据"与"holder 死透"。诚实状态契约要求降级可见不可推断。
+三条路径全部显式化：stream 缺席/signer 缺席/scan 失败各有措辞。
+联邦复制仍挂 wave-4，但沉默的背叛当即处死。
+
+
+## v1.4 措辞修正（round-3 终审记账）：trim 合法化依据是衰减不是无价值
+
+round-3 答辩中"旧心跳仍是那个时刻活着的历史证据"与 trim-100 并存构成表面矛盾——
+终审裁定不倒但措辞必须修正：心跳证据**价值密度随时间指数衰减**（v1 诚实边界
+本就如此定性）。trim 的合法化依据是衰减后的边际价值低于存储成本，不是"无价值"。
+被裁掉的不是无价值证据而是衰减证据——summary 行保留计数与时间范围正是衰减
+证据的压缩投影，审计窗不完全为空。
+
+
+## wave-4 立项书（campaign-2 二十轮终审判决确认，七项）
+
+1. **streaming trust-evidence piggyback 通道（HIGH）**：streaming 复制不携带
+   status_history transitions——revocation 时序证据在联邦场景整体还原，
+   'retroactive collective amnesia is doctrine suicide'（core/types.ts 原话）
+   的自杀语义复活：切 compromised 设备=连坐杀死它全部妥协前 honest 遗产。
+   形状：txn close 时将涉及的 pin/transition 证据引用拷贝进 space-local
+   mirror artifacts（带内 piggyback），接收端 admitTrustEvidence 重组。
+   **验收标准（原则1操作化检验）：streaming 激活库与 sync-package 激活库
+   在相同 pinning 状态下必须 derive 完全相同的 tier——双通道一致性 bench
+   是 wave-4 交付物，不是可选项。**
+2. **S1 instance≠device cert 链中间环（HIGH，部署前置条件）**：任何 host 形态
+   引入同 device 多 instance（多 agent 并发/嵌套子代理——黑板主路径场景）
+   前，presence instance 身份模型必须完成 cert 链中间环设计。当前
+   instance==device 是构造事实，validator 层形状不可构造 fail-closed。
+3. **tombstone confirmation_proof 形状**：CLI YES 仪式满足 typed_yes ceremony
+   构造——tombstone 携带 confirmation_proof（challenge 绑定 memory_id+内容
+   hash）derive human_authority，比 delegated 语义更真：擦除确实是 human
+   ratified。round-16 wave-4 候选确认立项。
+4. **压缩价值链 bench 指标**：round-15 接线后压缩降噪效果可测量化——
+   recall topK 变化/corpus 压缩率/精度回归三指标进 bench。
+5. **豁免⑦监控**：lease cap 的豁免形状是'上游防线覆盖'（parseableHonest
+   同通道上游）——防线移动时豁免静默失效风险入审计表，parseableHonest
+   任何修订必须连带 review 此豁免。
+6. **recorded_at 消费者全集审计表正式化（教义 v2.2 第一个操作化产物）**：
+   scoring/coordination/eviction/trust-derivation/dedup/display/lease-cap
+   七消费者逐行标注防御状态与豁免论证，豁免必须指认真实防线位置。
+7. **activation consumer apps 层迁移跟踪**：layering deviation 挂账收尾。
+
+教义库单独立卷建议（终审②）：enforcement 层教义四代（v1 必经层/v2 consume-side/
+v2.1 层间一致/v2.2 消费者闭合）+布线层缺陷家族+良性缺失+测试断言背叛第一现场+
+patch 后必验证+出生权+提请权三环+destruction 权力族+owner_self 不可联邦+
+诚实边界范本——wave-4 开工前全文 review 作开工纪律。
