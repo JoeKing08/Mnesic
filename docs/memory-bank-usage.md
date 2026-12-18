@@ -209,6 +209,14 @@ human_authority。请把你的安全想象严格限制在这个边界内：这�
 
 **回填后必做**：核对带 backfill 标签的条目（用 memory_recall 检索），重要的条目逐一过 YES/NO 确认升级（见上节）——回填内容是 owner_delegated 推断级（帽 800），只有经你确认才升 owner_self 够格骑地板。这是设计不是麻烦：AI 自述的记忆不等于你说过的话。
 
+## 检索校准的形状边界（wave-3 实证披露）
+
+query_length_class 分档与 single-token coverage cap 校准**主要适用于 latin query
+形状**：CJK query 经 bigram tokenization 后几乎不存在 single-token 类（一个四字
+实体名切成三个 bigram 即 multi-token），相关 cap 保护在中文场景**默认不适用**——
+中文 single-entity 查询的噪声防护依赖 zscore/entity/importance 帽三通道。
+这是 tokenizer 构造性事实不是校准缺失。
+
 ## secret 误入处置（wave-2 W2-5 裁定）
 
 记忆库是 **lossless** 的——内容永远原文落盘，redaction 在此不适用（redact 即销毁，

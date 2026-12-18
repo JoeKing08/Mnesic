@@ -227,7 +227,7 @@
   "probe_id": "p044",
   "query": "紧急联系人是谁",
   "must_hit": [
-   "m0383"
+   "m0389"
   ],
   "must_exclude": [
    "m0251",
@@ -272,5 +272,67 @@
    "m0290"
   ],
   "type": "inflation-resistance"
+ },
+ {
+  "probe_id": "p047",
+  "query": "辣度",
+  "must_hit": [
+   "m0002"
+  ],
+  "must_exclude": [
+   "m0042",
+   "m0044",
+   "m0085",
+   "m0245",
+   "m0255",
+   "m0277",
+   "m0293",
+   "m0294",
+   "m0320"
+  ],
+  "type": "single-token"
+ },
+ {
+  "probe_id": "p053",
+  "query": "主机名",
+  "must_hit": [
+   "m0008"
+  ],
+  "must_exclude": [
+   "m0022",
+   "m0060",
+   "m0136",
+   "m0158",
+   "m0163",
+   "m0210",
+   "m0220",
+   "m0233",
+   "m0252",
+   "m0274",
+   "m0305",
+   "m0306",
+   "m0323",
+   "m0335",
+   "m0339"
+  ],
+  "type": "single-token"
+ },
+ {
+  "probe_id": "p055",
+  "query": "家里网速多少",
+  "must_hit": [
+   "m0384"
+  ],
+  "must_exclude": [],
+  "type": "delegated-gold"
+ },
+ {
+  "probe_id": "p057",
+  "query": "车位每月多少钱",
+  "must_hit": [
+   "m0386"
+  ],
+  "must_exclude": [],
+  "type": "delegated-gold"
  }
 ]

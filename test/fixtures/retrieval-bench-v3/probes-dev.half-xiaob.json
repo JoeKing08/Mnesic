@@ -217,5 +217,87 @@
    "m0379"
   ],
   "type": "temporal"
+ },
+ {
+  "probe_id": "p046",
+  "query": "花生酱饼干",
+  "must_hit": [
+   "m0001"
+  ],
+  "must_exclude": [
+   "m0055",
+   "m0064",
+   "m0125",
+   "m0206",
+   "m0232",
+   "m0289",
+   "m0291",
+   "m0292",
+   "m0312"
+  ],
+  "type": "single-token"
+ },
+ {
+  "probe_id": "p052",
+  "query": "测试纪律",
+  "must_hit": [
+   "m0007"
+  ],
+  "must_exclude": [
+   "m0030",
+   "m0035",
+   "m0062",
+   "m0104",
+   "m0116",
+   "m0168",
+   "m0173",
+   "m0303",
+   "m0304",
+   "m0308",
+   "m0343",
+   "m0347"
+  ],
+  "type": "single-token"
+ },
+ {
+  "probe_id": "p051",
+  "query": "提交习惯",
+  "must_hit": [
+   "m0006"
+  ],
+  "must_exclude": [
+   "m0029",
+   "m0039",
+   "m0067",
+   "m0088",
+   "m0153",
+   "m0177",
+   "m0197",
+   "m0256",
+   "m0278",
+   "m0301",
+   "m0302",
+   "m0326",
+   "m0338"
+  ],
+  "type": "single-token"
+ },
+ {
+  "probe_id": "p059",
+  "query": "空调遥控器在哪",
+  "must_hit": [
+   "m0388"
+  ],
+  "must_exclude": [],
+  "type": "delegated-gold"
+ },
+ {
+  "probe_id": "p056",
+  "query": "社保卡放哪了",
+  "must_hit": [
+   "m0385"
+  ],
+  "must_exclude": [],
+  "type": "delegated-gold"
  }
 ]

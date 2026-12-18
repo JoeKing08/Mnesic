@@ -133,6 +133,21 @@ export interface RetrievalCalibration {
  * calibration bench run lands (wave-1 A.3 gate item), these are PLACEHOLDER values marked as
  * uncalibrated in provenance — consumers can read provenance to decide how much to trust them.
  */
+/**
+ * wave-3 lint defense (xiaoc-ratified after the fixture-key-'x' corruption): calibration
+ * model keys must look like real model identifiers — a placeholder key ('x', 'model',
+ * 'default', single-char) means the negative-control stats never resolve in production
+ * and the zscore channel silently dies. Validated once at module load; corruption this
+ * cheap does not deserve a second occurrence.
+ */
+function assertCalibrationKeysSane(cal: RetrievalCalibration): void {
+  for (const key of Object.keys(cal.semantic_negative_control)) {
+    if (key.length < 8 || /^(x|model|default|test|placeholder)$/i.test(key)) {
+      throw new Error(`calibration negative-control key ${JSON.stringify(key)} is a placeholder shape — the zscore channel would never resolve in production; use the real embedding model id`);
+    }
+  }
+}
+
 export const EMBEDDED_CALIBRATION: RetrievalCalibration = {
   version: 1,
   coverage_threshold_multi: 0.2,
@@ -145,6 +160,7 @@ export const EMBEDDED_CALIBRATION: RetrievalCalibration = {
     + 'negative-control p90 0.198 (xiaoc-ratified: organic-noise hygiene role, not adversarial discrimination); '
     + 'single-token cap directional only — zero single-token probes in dev half',
 };
+assertCalibrationKeysSane(EMBEDDED_CALIBRATION);
 
 export interface ScoredMemory {
   readonly entry: MemoryEntry;
@@ -203,7 +219,27 @@ export const CRITICAL_IMPORTANCE_FLOOR = 850;
 /** floored score equals the default minScore so critical memories just clear the bar */
 export const CRITICAL_SCORE_FLOOR = 0.05;
 
+/** per-channel gate diagnosis (wave-3): which channel carried each entry past the gate
+ *  or null when blocked — the bench's interception accounting consumes this so a gate
+ *  that never fires is visibly dead weight instead of silently decorative */
+export interface GateDiagnosis {
+  readonly memory_id: string;
+  readonly passed: boolean;
+  readonly channel:
+    | 'entity_full_trust'
+    | 'coverage'
+    | 'coverage_plus_entity_attenuated'
+    | 'zscore'
+    | 'hop2_anchor_guaranteed'
+    | 'floor_rider_only'
+    | null;
+}
+
 export interface InjectOptions {
+  /** when provided, per-entry gate verdicts are pushed here (wave-3 interception accounting) */
+  gateDiagnostics?: GateDiagnosis[];
+  /** weakest-chain demotion factor override — PROVISIONAL default 0.5 pending sensitivity sweep */
+  weakestChainDemotion?: number;
   readonly topK?: number; // default 5
   readonly minScore?: number; // default 0.05 — below this, silence beats noise
   readonly nowMs?: number; // testability seam
@@ -627,16 +663,26 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     // the same evidence (dist-verified: 0.75 fusion + 0.25 additive). The additive path
     // survives ONLY in lexical-only mode where it is the entity channel's sole voice.
     const entityInFusion = fusion === 'rrf' && options.semanticScorer && (weights.entities ?? 0) > 0;
-    if (!scored0.entry.content || entityInFusion) return scored0;
+    if (!scored0.entry.content) return scored0;
     const hits = matchEntities(scored0.entry, input.toLowerCase());
     if (hits.length === 0) return scored0;
+    // wave-3 bench-exposed kill: the annotation return-path was gated on the ADDITIVE boost
+    // being active, so in rrf fusion mode (the production default) entity hits were never
+    // annotated — evidence.entity_hit stayed null, the three-tier entity gate never engaged,
+    // and hop-2 expansion read an eternally empty first-hop set. The entity channel's RRF
+    // rank voice worked, but the entire gate/expansion machinery was dead code in production.
+    // Annotation is evidence, not scoring — it must exist regardless of which scoring voice
+    // carries the channel. The additive BOOST remains fusion-gated (double-counting the rank
+    // voice would be a bug in the other direction).
+    const annotated = { ...scored0, matched_entities: hits.sort(), entity_hop: 1 as const };
+    if (entityInFusion) return annotated;
     // round-8: the additive voice is trust-attenuated like every other entity-channel consumer —
     // a zero-factor entry keeps matched_entities annotation (honest evidence display)
     // but the score contribution vanishes
     const factor = entityTrustFactor(scored0.entry);
     const boost = Math.min(ENTITY_BOOST_CAP, hits.length * ENTITY_HIT_BOOST) * factor;
-    if (boost === 0) return scored0;
-    return { ...scored0, raw: scored0.raw + boost, matched_entities: hits.sort(), entity_hop: 1 as const };
+    if (boost === 0) return annotated;
+    return { ...annotated, raw: scored0.raw + boost };
   });
   // P4b lateral expansion (second hop): memories sharing an entity with a first-hop hit are
   // associatively relevant even when they share zero lexical overlap with the query — this is
@@ -727,6 +773,76 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
     }
     return false;
   };
+  // wave-3: per-channel diagnosis — one verdict per entry, attributed to the FIRST
+  // carrying channel in precedence order (entity-full-trust > coverage(+attenuated) >
+  // zscore > hop2-anchor > floor-rider-only). Precedence is honest accounting, not
+  // mechanism: multiple channels often fire together, the diagnosis names the strongest.
+  if (options.gateDiagnostics) {
+    for (const sc of finalized) {
+      const ev = sc.evidence;
+      const factor = factorOf(sc.entry);
+      let channel: GateDiagnosis['channel'] = null;
+      let passed = false;
+      const verdict = pass1.get(sc);
+      if (ev.entity_hit === 1 && factor >= 1 && verdict?.passes) {
+        channel = 'entity_full_trust'; passed = true;
+      } else if (verdict?.passes) {
+        const boost = ev.entity_hit === 1 && factor > 0 ? ENTITY_ATTENUATED_COVERAGE_CAP * factor : 0;
+        const base = ev.query_length_class === 'single_token'
+          ? Math.min(ev.lexical_coverage, calibration.coverage_cap_single)
+          : ev.lexical_coverage;
+        if (base + boost >= coverageThreshold) {
+          channel = boost > 0 && base < coverageThreshold ? 'coverage_plus_entity_attenuated' : 'coverage';
+          passed = true;
+        } else if (ev.semantic_zscore !== null && ev.semantic_zscore >= calibration.zscore_threshold) {
+          channel = 'zscore'; passed = true;
+        }
+      }
+      if (!passed && sc.evidence.entity_hit === 2 && (sc.matched_entities ?? []).some((e) => anchoredEntitySet.has(e))) {
+        channel = 'hop2_anchor_guaranteed'; passed = true;
+      }
+      if (!passed && ev.floor_rider) {
+        channel = 'floor_rider_only'; passed = true;
+      }
+      options.gateDiagnostics.push({ memory_id: sc.entry.memory_id, passed, channel });
+    }
+  }
+  // wave-3 weakest-chain demotion (proto3.1 amendment, xiaoc union-weakest-link finding):
+  // union semantics mean the gate system's strength equals its WEAKEST channel — noise
+  // passing coverage-only inherits full injection rights. Demotion narrows to entries
+  // passing ONLY through coverage with NO zscore/entity/floor corroboration AND trust
+  // below owner_self: their ordering-track score halves. Not a gate rejection (recall
+  // doctrine untouched — they still pass and may still enter topK), an ordering
+  // preference for multi-channel evidence. Entries with a second channel's backing are
+  // not weakest-chain and are never demoted.
+  const isLowTrust = (entry: MemoryEntry): boolean => {
+    const tier = (entry as { trust_tier?: string }).trust_tier;
+    return tier !== 'owner_self' && tier !== 'human_authority';
+  };
+  for (const sc of finalized) {
+    const verdict = pass1.get(sc);
+    if (!verdict?.passes || !isLowTrust(sc.entry)) continue;
+    const ev = sc.evidence;
+    const hasZscore = ev.semantic_zscore !== null && ev.semantic_zscore >= calibration.zscore_threshold;
+    // entity corroboration counts only at FULL trust — an attenuated-trust entity hit is
+    // writer-self-attested evidence the gate itself refuses to treat as decisive, so it
+    // cannot exempt the entry from weakest-chain demotion either (xiaoc attack realism:
+    // attacker hubs named 用户/系统 ride common query tokens into hop-1 'backing' otherwise)
+    const factor = factorOf(sc.entry);
+    const hasEntityBacking = ev.entity_hit === 1 && factor >= 1;
+    if (hasZscore || hasEntityBacking || ev.floor_rider) continue;
+    // coverage-only + low trust — weakest-chain shape, demote the ordering evidence.
+    // PROVISIONAL factor (xiaoc-ratified): 0.5 is a prior-shaped number pending the
+    // bench sensitivity sweep — if occupancy proves insensitive the structure carries
+    // the defense, not the value; the factor then stays at 0.5 as a round number, honestly.
+    // IN-PLACE mutation is deliberate: pass1/evidencePasses key on object identity, and
+    // the first version of this clause mapped to fresh objects — demoted entries silently
+    // lost their verdicts and died at the gate (object-identity aliasing is a mechanism,
+    // not an implementation detail). finalize() objects are owned by this scope, so
+    // mutation is safe; copying them is a bug.
+    const demotionFactor = options.weakestChainDemotion ?? 0.5;
+    (sc as { score: RankScore }).score = rankScore(sc.score.value * demotionFactor);
+  }
   const passing = finalized
     .filter((sc) => evidencePasses(sc) || sc.evidence.floor_rider)
     .sort((a, b) => compareRank(a.score, b.score));
@@ -878,6 +994,8 @@ export function formatInjectionBlock(ranked: readonly ScoredMemory[]): string {
 // ---------------------------------------------------------------------------
 
 export const COORDINATION_CATEGORIES = ['task-state', 'claim', 'decision'] as const;
+/** reader-side lease sanity cap for claims — writer freedom, reader judgment (v1 MEDIUM-4) */
+export const CLAIM_LEASE_CAP_MS = 30 * 24 * 3600 * 1000;
 export const COORDINATION_ENTRY_CAP = 20;
 export const COORDINATION_CHAR_CAP = 2000;
 
@@ -892,6 +1010,9 @@ export interface CoordinationEntryLike {
   trust_tier?: string;
   /** Scan-derived signer evidence (round-10) — the per-signer survival quota keys on this. */
   signer_device_id?: string | null;
+  /** presence/claim v1 C2 fencing evidence — precomputed by the caller from the presence
+   *  sidecar, evidence-shaped always ('last heartbeat N min ago'), never a truth claim */
+  fencing_note?: string;
 }
 
 // Tiers whose coordination claims may surface deterministically. revoked_untrusted is
@@ -921,7 +1042,17 @@ export function selectCoordinationEntries(
     // sync. xiaob's own argument applies: the guaranteed channel is where absent/broken
     // evidence must not ride, and a broken clock claim IS absent evidence.
     if (e.valid_to) {
-      const end = Date.parse(e.valid_to);
+      // claim lease reader-cap (presence/claim v1 MEDIUM-4): writer leases are unbounded
+      // by freedom, but reader trust is bounded by judgment — a lease longer than 30 days
+      // counts as 30 days FROM RECORDING. Unbounded lease = no expiry semantics = the
+      // lease concept dead; the cap revives it without eating the writer's evidence
+      let end = Date.parse(e.valid_to);
+      if (e.category === 'claim') {
+        const rec = Date.parse((e as { recorded_at?: string }).recorded_at ?? '');
+        if (!Number.isNaN(rec) && !Number.isNaN(end) && end - rec > CLAIM_LEASE_CAP_MS) {
+          end = rec + CLAIM_LEASE_CAP_MS;
+        }
+      }
       if (Number.isNaN(end) || nowMs > end) return false;
     }
     if (e.valid_from) {
@@ -1068,7 +1199,8 @@ export function formatCoordinationSection(entries: readonly CoordinationEntryLik
     if (safe.length > 200) safe = `${safe.slice(0, 200)}…`;
     const conflictNote = e.conflicted ? ' [CONFLICTED — unresolved divergent revisions]' : '';
     const tierNote = e.trust_tier ? `, trust=${e.trust_tier}` : "";
-    const line = `- [${e.category}${tierNote}]${conflictNote} """${safe}"""`;
+    const fenceNote = e.category === 'claim' && e.fencing_note ? ` [${e.fencing_note}]` : '';
+    const line = `- [${e.category}${tierNote}]${conflictNote}${fenceNote} """${safe}"""`;
     if (lines.length > 0 && line.length > budget) {
       omitted += 1;
       continue;

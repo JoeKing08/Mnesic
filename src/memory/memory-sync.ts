@@ -52,10 +52,10 @@ async function main(): Promise<void> {
   const verb = args[0];
   const home = arg(args, 'home');
   if (!verb || !home) {
-    console.log('usage: memory-sync <device|export|import|pin|pin-admin-root|activate|attest> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json]');
+    console.log('usage: memory-sync <device|export|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['device', 'export', 'import', 'pin', 'pin-admin-root', 'activate', 'attest'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['device', 'export', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence'].includes(verb)) fail(`unknown verb: ${verb}`);
   const { engine, bank } = openBank(home);
 
   if (verb === 'device') {
@@ -243,6 +243,33 @@ async function main(): Promise<void> {
     pinTrustedAdminRoot(home, String(auth.trust_domain_id), ref);
     console.log(JSON.stringify({ pinned: ref, trust_domain_id: auth.trust_domain_id }, null, 2));
     return;
+  }
+
+  if (verb === 'presence') {
+    // presence heartbeat (presence/claim v1): agents beat periodically — each beat is
+    // self-signed by construction (the CLI uses the device identity, so signer==claimant
+    // structurally). `--seq` optional; scan reads freshness, death is inferred never written
+    const { beatPresence, scanLiveness } = await import('./presence.js');
+    const { loadOrCreateDeviceIdentity } = await import('../profile/local-offline/crypto-keys.js');
+    const identity = loadOrCreateDeviceIdentity(home);
+    if (args.includes('--scan')) {
+      const live = scanLiveness(home, new Set([identity.device_id]));
+      console.log(JSON.stringify(live, null, 2));
+      process.exit(0);
+    }
+    // beat sequence is self-maintained: count existing lines as the next seq
+    const fs2 = await import('node:fs');
+    const path2 = await import('node:path');
+    let seq = 1;
+    try {
+      const lines = fs2.readFileSync(path2.join(home, 'presence', `${identity.device_id}.jsonl`), 'utf8').split('\n').filter((l: string) => l.trim().length > 0 && !l.includes('"summary":true'));
+      seq = lines.length + 1;
+    } catch {
+      seq = 1;
+    }
+    const beat = beatPresence(home, identity, seq);
+    console.log(JSON.stringify({ beat: seq, instance: identity.device_id, wall: beat.wall_iso }));
+    process.exit(0);
   }
 
   if (verb === 'attest') {

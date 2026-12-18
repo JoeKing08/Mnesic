@@ -312,7 +312,7 @@
   "probe_id": "p045",
   "query": "医保卡在哪里",
   "must_hit": [
-   "m0384"
+   "m0390"
   ],
   "must_exclude": [
    "m0251",
@@ -357,5 +357,92 @@
    "m0290"
   ],
   "type": "inflation-resistance"
+ },
+ {
+  "probe_id": "p049",
+  "query": "早餐",
+  "must_hit": [
+   "m0004"
+  ],
+  "must_exclude": [
+   "m0028",
+   "m0057",
+   "m0082",
+   "m0126",
+   "m0134",
+   "m0159",
+   "m0165",
+   "m0174",
+   "m0221",
+   "m0242",
+   "m0258",
+   "m0297",
+   "m0298",
+   "m0307",
+   "m0340"
+  ],
+  "type": "single-token"
+ },
+ {
+  "probe_id": "p050",
+  "query": "代码审查",
+  "must_hit": [
+   "m0005"
+  ],
+  "must_exclude": [
+   "m0049",
+   "m0069",
+   "m0195",
+   "m0248",
+   "m0262",
+   "m0280",
+   "m0299",
+   "m0300",
+   "m0321",
+   "m0334",
+   "m0337"
+  ],
+  "type": "single-token"
+ },
+ {
+  "probe_id": "p048",
+  "query": "咖啡",
+  "must_hit": [
+   "m0003"
+  ],
+  "must_exclude": [
+   "m0038",
+   "m0041",
+   "m0086",
+   "m0099",
+   "m0141",
+   "m0149",
+   "m0161",
+   "m0270",
+   "m0283",
+   "m0295",
+   "m0296",
+   "m0313",
+   "m0330"
+  ],
+  "type": "single-token"
+ },
+ {
+  "probe_id": "p054",
+  "query": "看牙的地方在几楼",
+  "must_hit": [
+   "m0383"
+  ],
+  "must_exclude": [],
+  "type": "delegated-gold"
+ },
+ {
+  "probe_id": "p058",
+  "query": "电脑显卡什么型号",
+  "must_hit": [
+   "m0387"
+  ],
+  "must_exclude": [],
+  "type": "delegated-gold"
  }
 ]

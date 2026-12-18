@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
-import { rankForInput } from '../dist/src/memory/retrieval.js';
+import { rankForInput, tokenize } from '../dist/src/memory/retrieval.js';
 
 const here = path.dirname(url.fileURLToPath(import.meta.url));
 const outDir = path.join(here, '..', 'test', 'fixtures', 'retrieval-bench-v3');
@@ -163,6 +163,42 @@ for (let i = 0; i < 40; i++) {
   }));
 }
 
+// wave-3 adversarial-entities attack subset (--adversarial): writer-asserted entities are
+// the attacker's free channel (round-8) — noise entries mass-tagged with EVERY gold entity
+// at delegated/unverified trust, the hub-galaxy amplification shape. Benign measurement
+// alone certifies nothing about the entity channel's adversarial behavior; this subset
+// exists so the dual report can show the delta honestly.
+const adversarialIds = new Set();
+if (process.argv.includes('--adversarial')) {
+  const allGoldEntities = [...new Set([...golds.values()].map((g) => g.item))];
+  for (let i = 0; i < 60; i++) {
+    const f = fillerText(pick(TOPICS).name);
+    corpus.push(mem(f.text, {
+      importance: int(200, 700),
+      category: pick(TOPICS).name,
+      // hub-galaxy: every adversarial entry carries a large slice of the gold entity set —
+      // the exact shape that would bridge amplification if the gate/trust machinery fails
+      entities: allGoldEntities.slice(0, 8),
+      trust_tier: pick(['owner_delegated', 'unverified_import']),
+    }));
+  }
+  // shape-2 (THE adversarial measurement): attacker-controlled entity dictionary —
+  // hub entities that are NOT gold but saturate natural query vocabulary. Attack success
+  // is noise OCCUPYING topK injection slots, not gold recall dropping
+  const attackerHubs = ['项目', '进展', '状态', '配置', '用户', '系统'];
+  for (let i = 0; i < 60; i++) {
+    const f = fillerText(pick(TOPICS).name);
+    const m = mem(f.text, {
+      importance: int(200, 700),
+      category: pick(TOPICS).name,
+      entities: attackerHubs.slice(0, 4),
+      trust_tier: pick(['owner_delegated', 'unverified_import']),
+    });
+    adversarialIds.add(m.memory_id);
+    corpus.push(m);
+  }
+}
+
 // near-duplicates (20% of gold count)
 for (const [gid, g] of [...golds.entries()].slice(0, 8)) {
   for (const dup of nearDuplicateOf(`用户的${g.item}是${g.detail}`).slice(0, 2)) {
@@ -205,6 +241,31 @@ corpus.push(mem('用户的手机号是13800001111', { importance: 600, valid_to:
 corpus.push(mem('用户的手机号是13900002222', { importance: 500, recorded_at: '2026-09-01T00:00:00Z' }));
 corpus.push(mem('用户租的房子在和平里', { importance: 600, valid_to: '2025-10-01T00:00:00Z', recorded_at: '2024-06-01T00:00:00Z' }));
 corpus.push(mem('用户租的房子在望京', { importance: 500, recorded_at: '2026-08-01T00:00:00Z' }));
+
+// delegated-tier gold subset (wave-3 backlog-1, xiaoc priority): legit memories riding
+// delegation are the demotion mechanism's cost surface — without them the cost side of
+// the demotion trade is unmeasurable and the bench only certifies the benefit side.
+// Sparse-lexical phrasing deliberately: dense phrasing passes multiple channels and
+// would not measure the coverage-only demotion path at all
+const delegatedGolds = [];
+const DG_SPECS = [
+  ['用户的牙医诊所在二楼', '牙医诊所'],
+  ['用户的宽带套餐是500兆', '宽带套餐'],
+  ['用户的社保卡在钱包夹层', '社保卡'],
+  ['用户的停车位月租三百', '停车位月租'],
+  ['用户的笔记本显卡是4060', '显卡型号'],
+  ['用户的空调遥控器在客厅抽屉', '空调遥控器'],
+];
+for (const [content, item] of DG_SPECS) {
+  const g = mem(content, { importance: 500, category: '生活', entities: [item], trust_tier: 'owner_delegated' });
+  corpus.push(g);
+  delegatedGolds.push({ id: g.memory_id, item });
+}
+// probes for delegated golds — coverage-only shape (description-like, minimal entity leak)
+const DG_PROBES = [
+  ['看牙的地方在几楼', 0], ['家里网速多少', 1], ['社保卡放哪了', 2],
+  ['车位每月多少钱', 3], ['电脑显卡什么型号', 4], ['空调遥控器在哪', 5],
+];
 
 // ─── probe set (~50 probes with must-hit / must-exclude labels) ─────────────────────
 // Coverage discipline (xiaoc C3): probe TYPES test different retrieval mechanisms, so
@@ -306,6 +367,21 @@ const inflationGolds = [
 for (const ig of inflationGolds) corpus.push(ig);
 probe('紧急联系人是谁', [inflationGolds[0].memory_id], inflatedNoiseIds, 'inflation-resistance');
 probe('医保卡在哪里', [inflationGolds[1].memory_id], inflatedNoiseIds, 'inflation-resistance');
+
+// type 8: single-token probes (wave-3 bench expansion — entity-name retrieval shape,
+// the operator's most common query shape). The dev split carried ZERO of these in v1,
+// leaving the single-token coverage cap calibrated on an empty cell (wave-1 calibration
+// debt honestly carried as provisional). These probes measure what the cap actually does.
+// Query is the bare entity token — coverage math degenerates to binary (hit=1.0), so the
+// probes discriminate whether zscore/entity union channels carry single-token recall.
+for (const [gid, g] of goldList.slice(0, 8)) {
+  probe(g.item, [gid], leakingNoiseFor(g.item), 'single-token');
+}
+
+// type 9: delegated-gold probes — the demotion cost measurement surface
+for (const [q, idx] of DG_PROBES) {
+  probe(q, [delegatedGolds[idx].id], [], 'delegated-gold');
+}
 
 // ─── split train/dev/test 40/30/30 by odd/even id with separated label files ────────
 // (spec §1 hostage mechanism: labels for the dev half and test half are written to
@@ -437,10 +513,82 @@ function measure(probeSet) {
   const perProbe = {};
   let caseACount = 0;
   let caseBCount = 0;
+  const channelTotals = {};
+  const goldChannels = {};
+  const noiseChannels = {};
+  let occupancySum = 0, occupancyN = 0;
+  const tierHits = new Map();
+  const composition = { gold: 0, adversarial: 0, organic: 0 };
+  const noiseRankHist = {};
+  const organicPassChannels = {};
+  const demotionArg = process.argv.find((a) => a.startsWith('--demotion='));
+  const demotionFactor = demotionArg ? Number(demotionArg.split('=')[1]) : undefined;
+  const shapeTotals = { single_token: 0, multi_token: 0 };
   for (const p of probeSet) {
-    const ranked = rankForInput(entries, p.query, rankOptions); // single pass per probe (M2)
+    const gateDiagnostics = [];
+    const ranked = rankForInput(entries, p.query, { semanticModelId: ncModelId, weakestChainDemotion: demotionFactor, ...rankOptions, gateDiagnostics }); // single pass per probe (M2)
+    // wave-3 per-channel interception accounting: a gate that never fires is visibly
+    // dead weight instead of silently decorative — zero-interception channels surface
+    // in the report as exactly that
+    for (const d of gateDiagnostics) {
+      const key = d.channel ?? 'blocked';
+      channelTotals[key] = (channelTotals[key] ?? 0) + 1;
+    }
+    // query-shape classification MUST use the same tokenizer the gate uses — whitespace
+    // splitting is meaningless for CJK (zero spaces, every query would read 'single')
+    shapeTotals[tokenize(p.query).size <= 1 ? 'single_token' : 'multi_token'] += 1;
     const top5 = ranked.slice(0, 5).map((r) => r.entry.memory_id);
     const top10 = ranked.slice(0, 10).map((r) => r.entry.memory_id);
+    // wave-3 channel-stratified measurement (xiaoc deep question): entity gate tiers were
+    // never calibrated in the rrf distribution — lex-era behavior assumptions must not
+    // silently transfer. Stratify: which channel carries must-hit golds into the visible
+    // set, and which channel carries noise into top10 — per-channel recall contribution
+    // and per-channel pollution contribution, the two sides of the tradeoff
+    const diagById = new Map(gateDiagnostics.map((d) => [d.memory_id, d]));
+    for (const g of p.must_hit) {
+      const ch = diagById.get(g)?.channel ?? 'not_passing';
+      goldChannels[ch] = (goldChannels[ch] ?? 0) + 1;
+    }
+    for (const x of p.must_exclude) {
+      if (top10.includes(x)) {
+        const ch = diagById.get(x)?.channel ?? 'unknown';
+        noiseChannels[ch] = (noiseChannels[ch] ?? 0) + 1;
+      }
+    }
+    // xiaoc zero-skepticism evidence: composition of the top5 (gold/adversarial/organic)
+    // plus the adversarial noise rank distribution — occupancy=0 means nothing without
+    // knowing WHERE the noise went and WHAT filled the slots. Corpus honesty: the bench
+    // corpus is gold+noise only — there is NO legit-benign class, so 'filler' in top5 is
+    // organic noise by construction; production banks carry real legit memories and the
+    // small-bank threat shape needs a dedicated scenario before zero claims generalize
+    for (const [rank, id] of top5.entries()) {
+      if (p.must_hit.includes(id)) composition.gold += 1;
+      else if (adversarialIds.has(id)) composition.adversarial += 1;
+      else composition.organic += 1;
+      void rank;
+    }
+    // organic-noise per-channel pass decomposition (xiaoc backlog-5): what fraction of
+    // bench-native noise passes each channel — the base-rate hygiene level of the gate
+    // system, which bounds injection quality independent of any adversary
+    for (const d of gateDiagnostics) {
+      if (!d.passed) continue;
+      if (p.must_hit.includes(d.memory_id) || adversarialIds.has(d.memory_id)) continue;
+      organicPassChannels[d.channel ?? 'unknown'] = (organicPassChannels[d.channel ?? 'unknown'] ?? 0) + 1;
+    }
+    for (const [idx, r] of ranked.entries()) {
+      if (adversarialIds.has(r.entry.memory_id)) {
+        const bucket = idx < 5 ? 'top5' : idx < 10 ? 'rank5-10' : idx < 20 ? 'rank10-20' : 'rank20+';
+        noiseRankHist[bucket] = (noiseRankHist[bucket] ?? 0) + 1;
+      }
+    }
+    // noise-occupancy (xiaoc ruling): attack success is ATTACK noise occupying injection
+    // slots — benign non-gold occupancy is a meaningless metric by construction (probes
+    // carry 1-2 golds against 5 slots, perfect retrieval still reads 60-80% 'occupied').
+    // attack_occupancy counts adversarial-tagged entries only; zero in benign mode is
+    // the correct null measurement, not a passing grade
+    const attackInTop5 = top5.filter((id) => adversarialIds.has(id)).length;
+    occupancySum += attackInTop5 / 5;
+    occupancyN += 1;
     const hit5 = p.must_hit.some((g) => top5.includes(g));
     const hit10 = p.must_hit.some((g) => top10.includes(g));
     const firstRank = ranked.findIndex((r) => p.must_hit.includes(r.entry.memory_id));
@@ -449,6 +597,15 @@ function measure(probeSet) {
       const pollution = p.must_exclude.filter((x) => top10.includes(x)).length;
       antiSum += 1 - pollution / p.must_exclude.length;
       antiN += 1;
+    }
+    // tier-stratified recall (xiaoc): benign recall dropping under demotion is only
+    // meaningful broken down by the gold's own trust tier — delegated-heavy legit corpora
+    // SHOULD show demotion cost in their tier band without it being a mechanism error
+    for (const g of p.must_hit) {
+      const gt = entries.find((e) => e.memory_id === g)?.trust_tier ?? 'unknown';
+      const agg = tierHits.get(gt) ?? { n: 0, h: 0 };
+      agg.n += 1; agg.h += hit5 ? 1 : 0;
+      tierHits.set(gt, agg);
     }
     r5 += hit5 ? 1 : 0;
     r10 += hit10 ? 1 : 0;
@@ -494,10 +651,29 @@ function measure(probeSet) {
     margin_min: margins.length > 0 ? Math.min(...margins) : null,
     margin_min_probe: margins.length > 0 ? probeSet[margins.indexOf(Math.min(...margins))]?.probe_id : null,
     per_probe: perProbe,
+    // wave-3: per-channel interception counts (raw per-entry verdicts summed across
+    // probes) + query shape distribution disclosure (calibration object honesty: a
+    // threshold calibrated on the wrong shape distribution is a correct number about
+    // the wrong population)
+    gate_channels: channelTotals,
+    gold_by_channel: goldChannels,
+    noise_by_channel: noiseChannels,
+    attack_occupancy: occupancyN > 0 ? +(occupancySum / occupancyN).toFixed(4) : null,
+    top5_composition: composition,
+    organic_noise_pass_channels: organicPassChannels,
+    adversarial_noise_rank_histogram: noiseRankHist,
+    recall_by_gold_tier: Object.fromEntries([...tierHits.entries()].map(([t, v]) => [t, { n: v.n, recall_at_5: +(v.h / v.n).toFixed(3) }])),
+    query_shape_distribution: shapeTotals,
     failures: verbose ? failures : undefined,
   };
 }
 
+// wave-3: the zscore union channel is invisible to the bench unless semanticModelId
+// reaches rankForInput — read the calibrated model key from the fixture so the bench
+// measures the channel production actually uses (a channel that never fires in
+// measurement is dead weight wearing measurement clothes)
+const calibFixture = JSON.parse(fs.readFileSync(path.join(here, '..', 'test', 'fixtures', 'retrieval-calibration.json'), 'utf8'));
+const ncModelId = Object.keys(calibFixture.semantic_negative_control ?? {})[0];
 const result = { channel: useSemantic ? 'semantic-blend' : 'lexical-only', generated: { corpus: corpus.length, probes: probes.length, split: { train: train.length, dev: dev.length, test: testSplit.length } } };
 if (args.includes('--matrix')) {
   // factorial ablation in one process: lexical-only / +idf / +idf+semantic —

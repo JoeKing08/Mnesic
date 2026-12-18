@@ -111,6 +111,16 @@ export interface MemoryWriteSpec {
   content: string;
   importance: number;
   category: string;
+  /**
+   * wave-3 caller-generated memory_id: hosts that maintain their own dedup/reference
+   * space may mint the id instead of accepting a random one. Idempotency semantics are
+   * exact: re-writing the SAME id with byte-identical content+metadata is a no-op
+   * returning the existing id (retries across host crashes must not duplicate facts);
+   * same id with DIFFERENT content is a hard error — a memory_id is a name, and
+   * silent rewrites of what a name means are how federated stores rot. Charset/length
+   * validation is the schema's existing write-shape discipline.
+   */
+  memory_id?: string;
   tags?: string[];
   entities?: string[];
   valid_from?: string | null;
@@ -471,7 +481,24 @@ export class MemoryBank {
     // forever and every scan on every replica parses it for the lifetime of the bank;
     // even forget cannot remove the bytes. Memory entries are facts, not file storage.
     assertMemoryContentSize(spec.content);
-    const memoryId = newId('mem', 12);
+    const memoryId = spec.memory_id ?? newId('mem', 12);
+    if (spec.memory_id !== undefined) {
+      // caller-generated id semantics: identical rewrite is an idempotent no-op;
+      // divergent rewrite is refused as name-rot evidence
+      const existing = this.read(spec.memory_id);
+      if (existing) {
+        if (
+          existing.content === spec.content &&
+          existing.category === spec.category &&
+          existing.importance === spec.importance
+        ) {
+          return { memory_id: spec.memory_id, revision: 1, txn_id: 'idempotent-noop' };
+        }
+        throw new Error(
+          `memory_id ${spec.memory_id} already exists with different content — a caller-generated id is a name, and silently rewriting what a name means is how federated stores rot. Use memory_update for revisions or choose a fresh id`,
+        );
+      }
+    }
     const keyExistedBefore = this.keys.hasKey(this.spaceId, memoryId);
     const key = this.keys.getOrCreateKey(this.spaceId, memoryId);
     if (
@@ -1425,6 +1452,41 @@ export class MemoryBank {
     // valid, structurally present, but scan-time rejected — still shredded victim keys,
     // nullifying revocation as incident response exactly when it matters most.
     return new Set(this.fold().forgotten.keys());
+  }
+
+  /**
+   * wave-3 anomalous-entity audit surface: writer-asserted entities are the attacker's
+   * free input channel (round-8), and the hub-galaxy shape (one entity bridging hundreds
+   * of memories) is the amplification weapon — trust attenuation scales its score weight
+   * but nothing scales its structural connectivity. This audit makes the connectivity
+   * visible: per-entity degree across live entries, with hub flags where degree exceeds
+   * the organic distribution. Honest threshold note: the flag line is heuristic
+   * (degree > max(10, 5x median)) — a report line for operator visibility, never a
+   * gate; lossless doctrine forbids the audit channel eating entries.
+   */
+  entityAudit(): {
+    total_entities: number;
+    hubs: Array<{ entity: string; degree: number }>;
+    degree_median: number;
+    top: Array<{ entity: string; degree: number }>;
+  } {
+    const degree = new Map<string, number>();
+    for (const e of this.scan()) {
+      if (e.forgotten || e.superseded) continue;
+      for (const ent of (e as { entities?: string[] }).entities ?? []) {
+        degree.set(ent, (degree.get(ent) ?? 0) + 1);
+      }
+    }
+    const degrees = [...degree.values()].sort((a, b) => a - b);
+    const median = degrees.length > 0 ? degrees[Math.floor(degrees.length / 2)] : 0;
+    const hubLine = Math.max(10, median * 5);
+    const ranked = [...degree.entries()].sort((a, b) => b[1] - a[1]);
+    return {
+      total_entities: degree.size,
+      hubs: ranked.filter(([, d]) => d > hubLine).map(([entity, d]) => ({ entity, degree: d })),
+      degree_median: median,
+      top: ranked.slice(0, 20).map(([entity, d]) => ({ entity, degree: d })),
+    };
   }
 
   exportWrappedKeys(params: {

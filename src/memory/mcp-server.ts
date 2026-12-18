@@ -32,6 +32,7 @@ import { formatInjectionBlock, rankForInput, selectCoordinationEntries, formatCo
 import { loadDelegation } from './delegate-init.js';
 import { loadOrCreateDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
 import { detectSecretPatterns } from '../profile/local-offline/redaction.js';
+import { scanLiveness, fenceAnnotation } from './presence.js';
 
 const PROTOCOL_VERSION = '2024-11-05';
 
@@ -79,9 +80,24 @@ export function openMemoryContext(homeDir: string, scanSpaces?: readonly string[
 export function collectCoordinationSection(
   engine: LocalOfflineEngine,
   scanSpaces: readonly string[],
+  homeDir?: string,
 ): string {
   const entries = scanAcrossBanks(engine, scanSpaces, {});
   const selected = selectCoordinationEntries(entries);
+  // presence/claim v1 C2: claims carry fencing evidence — holder presence liveness from
+  // the sidecar, evidence-shaped ('last heartbeat N min ago'), the receiving agent judges
+  if (homeDir) {
+    try {
+      const liveness = scanLiveness(homeDir, new Set(selected.map((e) => e.signer_device_id).filter((x): x is string => typeof x === 'string')));
+      for (const e of selected) {
+        if (e.category === 'claim' && e.signer_device_id) {
+          (e as { fencing_note?: string }).fencing_note = fenceAnnotation(e.signer_device_id, liveness);
+        }
+      }
+    } catch {
+      // presence sidecar unreadable is cost, never correctness — claims inject unfenced
+    }
+  }
   return formatCoordinationSection(selected);
 }
 
@@ -101,6 +117,7 @@ const TOOLS = [
         valid_from: { type: 'string', description: 'ISO-8601 start of when the fact is true in the world; omit for open-ended' },
         valid_to: { type: 'string', description: 'ISO-8601 end of validity; omit for open-ended' },
         allow_secrets: { type: 'boolean', description: 'explicit operator-informed opt-in to store content that matched secret patterns — the memory stores VERBATIM (lossless doctrine) with a permanent secret_pattern_warning annotation' },
+        memory_id: { type: 'string', description: 'optional caller-generated id for idempotent writes — rewriting the same id with identical content is a no-op, with different content is refused' },
       },
       required: ['content', 'category', 'importance'],
     },
@@ -523,6 +540,17 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           // a permanent secret_pattern_warning annotation — honest surface, signpost effect
           // operator-disclosed in usage docs. Remediation channel: owner-tier forget shreds
           // immediately; this is the ONLY erasure path once the bytes federate.
+          // claim lease doctrine (presence/claim v1 C1): a claim is a lease, and a lease
+          // without an end is not a lease — category 'claim' REQUIRES valid_to, missing
+          // fails closed. This upgrades claims from writer-self-discipline to mechanism
+          if (String(args.category ?? 'general') === 'claim' && typeof args.valid_to !== 'string') {
+            return textResult(
+              'refused — category claim is a lease and REQUIRES valid_to (the lease end). ' +
+                'A claim without an expiry is a zombie by construction: presence-fencing needs the lease window. ' +
+                'Re-call with valid_to set to the lease end (reader-side caps beyond 30 days apply).',
+              true,
+            );
+          }
           const writeContent = String(args.content ?? '');
           const secretHits = detectSecretPatterns(writeContent);
           let secretWarningEcho = '';
@@ -549,6 +577,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
             valid_to: typeof args.valid_to === 'string' ? args.valid_to : null,
             source: 'mcp-client',
             ...(secretHits.length > 0 ? { secret_pattern_warning: true } : {}),
+            ...(typeof args.memory_id === 'string' && args.memory_id.length > 0 ? { memory_id: args.memory_id } : {}),
             ...(delegation ? { delegation } : {}),
           });
           warmEmbedCache(homeDir, [`${String(args.content ?? '')} ${(Array.isArray(args.tags) ? (args.tags as string[]) : []).join(' ')} ${String(args.category ?? 'general')}`]);

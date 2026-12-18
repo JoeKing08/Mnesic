@@ -1,13 +1,13 @@
 {
-  "version": 1,
-  "coverage_threshold_multi": 0.2,
-  "coverage_cap_single": 0.2,
-  "zscore_threshold": 2.914,
-  "semantic_negative_control": {
-    "x": {
-      "mean": 0.2009,
-      "std": 0.1584
-    }
-  },
-  "provenance": "calibrate-retrieval dev-split sweep 2026-12-18 + lexnc-measure lexical negative-control anchor: nc zero_share 71.5% p90 0.198 p99 1.0 — coverage threshold 0.2 anchored at nc p90 (xiaoc-ratified role: organic-noise hygiene not adversarial discrimination; adversarial shared-frequency noise is coverage-indistinguishable from gold). single-token cap directional only — zero single-token probes in dev half. asymmetric risk: lexical-only degraded mode may cut sparse lexical hits in (0,0.2], unmeasured cost — disclosed per usage obligation"
+ "version": 1,
+ "coverage_threshold_multi": 0.2,
+ "coverage_cap_single": 0.2,
+ "zscore_threshold": 2.914,
+ "semantic_negative_control": {
+  "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2": {
+   "mean": 0.2009,
+   "std": 0.1584
+  }
+ },
+ "provenance": "calibrate-retrieval dev-split sweep 2026-12-18 + lexnc-measure lexical negative-control anchor: nc zero_share 71.5% p90 0.198 p99 1.0 — coverage threshold 0.2 anchored at nc p90 (xiaoc-ratified role: organic-noise hygiene not adversarial discrimination; adversarial shared-frequency noise is coverage-indistinguishable from gold). single-token cap directional only — zero single-token probes in dev half. asymmetric risk: lexical-only degraded mode may cut sparse lexical hits in (0,0.2], unmeasured cost — disclosed per usage obligation | model-id key corrected from placeholder x (fixture generation bug — key must match production embed model id or zscore channel never resolves)"
 }

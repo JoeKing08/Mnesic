@@ -5906,6 +5906,108 @@
  },
  {
   "memory_id": "m0383",
+  "content": "用户的牙医诊所在二楼",
+  "importance": 500,
+  "category": "生活",
+  "tags": [],
+  "entities": [
+   "牙医诊所"
+  ],
+  "valid_from": null,
+  "valid_to": null,
+  "trust_tier": "owner_delegated",
+  "recorded_at": "2026-12-01T00:00:00Z",
+  "kind": "memory",
+  "forgotten": false,
+  "revision": 1
+ },
+ {
+  "memory_id": "m0384",
+  "content": "用户的宽带套餐是500兆",
+  "importance": 500,
+  "category": "生活",
+  "tags": [],
+  "entities": [
+   "宽带套餐"
+  ],
+  "valid_from": null,
+  "valid_to": null,
+  "trust_tier": "owner_delegated",
+  "recorded_at": "2026-12-01T00:00:00Z",
+  "kind": "memory",
+  "forgotten": false,
+  "revision": 1
+ },
+ {
+  "memory_id": "m0385",
+  "content": "用户的社保卡在钱包夹层",
+  "importance": 500,
+  "category": "生活",
+  "tags": [],
+  "entities": [
+   "社保卡"
+  ],
+  "valid_from": null,
+  "valid_to": null,
+  "trust_tier": "owner_delegated",
+  "recorded_at": "2026-12-01T00:00:00Z",
+  "kind": "memory",
+  "forgotten": false,
+  "revision": 1
+ },
+ {
+  "memory_id": "m0386",
+  "content": "用户的停车位月租三百",
+  "importance": 500,
+  "category": "生活",
+  "tags": [],
+  "entities": [
+   "停车位月租"
+  ],
+  "valid_from": null,
+  "valid_to": null,
+  "trust_tier": "owner_delegated",
+  "recorded_at": "2026-12-01T00:00:00Z",
+  "kind": "memory",
+  "forgotten": false,
+  "revision": 1
+ },
+ {
+  "memory_id": "m0387",
+  "content": "用户的笔记本显卡是4060",
+  "importance": 500,
+  "category": "生活",
+  "tags": [],
+  "entities": [
+   "显卡型号"
+  ],
+  "valid_from": null,
+  "valid_to": null,
+  "trust_tier": "owner_delegated",
+  "recorded_at": "2026-12-01T00:00:00Z",
+  "kind": "memory",
+  "forgotten": false,
+  "revision": 1
+ },
+ {
+  "memory_id": "m0388",
+  "content": "用户的空调遥控器在客厅抽屉",
+  "importance": 500,
+  "category": "生活",
+  "tags": [],
+  "entities": [
+   "空调遥控器"
+  ],
+  "valid_from": null,
+  "valid_to": null,
+  "trust_tier": "owner_delegated",
+  "recorded_at": "2026-12-01T00:00:00Z",
+  "kind": "memory",
+  "forgotten": false,
+  "revision": 1
+ },
+ {
+  "memory_id": "m0389",
   "content": "用户的紧急联系人是母亲",
   "importance": 500,
   "category": "fact",
@@ -5919,7 +6021,7 @@
   "revision": 1
  },
  {
-  "memory_id": "m0384",
+  "memory_id": "m0390",
   "content": "用户的医保卡在医院前台",
   "importance": 500,
   "category": "fact",

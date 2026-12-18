@@ -112,10 +112,12 @@ test('valid-time symmetry with associative recall: valid_from excluded pre-windo
     memory_id: id,
     category: 'claim',
     content: id,
-    recorded_at: '2026-01-01T00:00:00Z',
+    recorded_at: '2026-12-09T19:00:00Z',
     trust_tier: 'owner_self',
     ...extra,
   });
+  // presence/claim v1 lease reader-cap: fixtures upgraded — a year-long lease now counts
+  // as 30 days from recording (doctrine), so leases here are written honestly short
   const now = '2026-12-09T20:00:00.000Z';
   const entries = [
     // not yet valid — must not ride the guaranteed channel before its window opens
@@ -138,14 +140,18 @@ test('round-2: garbage valid-time strings fail CLOSED in the deterministic chann
     memory_id: id,
     category: 'claim',
     content: id,
-    recorded_at: '2026-01-01T00:00:00Z',
+    // fixed dates consistent with the test's now — wall-clock-relative dates would be
+    // future-dated against '2026-12-09' and die at the round-12 clock-manipulation guard
+    recorded_at: '2026-12-09T19:00:00Z',
     trust_tier: 'owner_self',
     ...extra,
   });
   const entries = [
     mk('drop-garbage-to', { valid_to: 'not-a-date' }),
     mk('drop-garbage-from', { valid_from: '###' }),
-    mk('keep-live', { valid_to: '2027-01-01T00:00:00Z' }),
+    // honest lease: within the 30-day reader-cap from recording (v1 doctrine) — a lease
+    // stretching past the cap is dead-by-design 30 days after writing regardless
+    mk('keep-live', { valid_to: '2026-12-29T00:00:00Z' }),
   ];
   // a compromised-but-pinned device (device_verified passes the trust gate) can commit
   // garbage timestamps that survive sync — unparseable must never ride guaranteed injection
