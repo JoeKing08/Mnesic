@@ -183,8 +183,11 @@ test('S1: multi-instance same device — fencing computes distinct streams, no c
   const id = loadOrCreateDeviceIdentity(h);
   const inst1 = bootstrapInstance(id);
   const inst2 = bootstrapInstance(id);
+  // distinct seqs — C-2 fork detection (round-1) correctly reads same-seq-different-content
+  // as fork evidence; reusing a seq was always writer corruption, the detector just
+  // finally exists to say so
   beatPresence(h, id, 1, undefined, inst1);
-  beatPresence(h, id, 1, undefined, inst1);
+  beatPresence(h, id, 2, undefined, inst1);
   beatPresence(h, id, 1, undefined, inst2);
   const live = scanLiveness(h, new Set([id.device_id]));
   assert.equal(live.length, 2, 'two instances two streams — the middle ring makes them distinct');
@@ -210,5 +213,51 @@ test('S1: tampered cert in-stream is forgery evidence, never a heartbeat', () =>
   const live = scanLiveness(h, new Set([id.device_id]));
   assert.equal(live[0].quarantined, true);
   assert.match(live[0].quarantine_reason ?? '', /forgery/);
+  fs.rmSync(h, { recursive: true, force: true });
+});
+
+test('C-2 round-1: same-seq-different-content is fork evidence — the seq finally has teeth', () => {
+  const h = home('seqfork');
+  const id = loadOrCreateDeviceIdentity(h);
+  beatPresence(h, id, 1);
+  // forge a divergent body at the same seq — replay/fork attack shape: honest writers
+  // cannot produce this even under federated reordering
+  beatPresence(h, id, 1, new Date(Date.now() - 5000).toISOString());
+  const live = scanLiveness(h, new Set([id.device_id]));
+  assert.equal(live[0].quarantined, true, 'fork evidence quarantines the stream');
+  assert.match(live[0].quarantine_reason ?? '', /fork evidence/);
+  fs.rmSync(h, { recursive: true, force: true });
+});
+
+test('C-1 round-1: remote-provenance liveness carries the unfalsifiable-lag annotation', () => {
+  // provenance is computed from scan evidence location; unit-level: annotation shape
+  // for a remote-only entry must declare the waterline boundary (signed v1.0 §3.5)
+  const remoteEntry = {
+    instance_id: 'ins_x',
+    verdict: { kind: 'stale' as const, age_ms: 45 * 60 * 1000 },
+    quarantined: false,
+    provenance: 'remote' as const,
+  };
+  const note = fenceAnnotation('ins_x', [remoteEntry]);
+  assert.match(note, /replication lag unfalsifiable/, 'remote judgments declare themselves as-of-waterline, never fact');
+  const localEntry = { ...remoteEntry, provenance: 'local' as const };
+  const localNote = fenceAnnotation('ins_x', [localEntry]);
+  assert.ok(!/unfalsifiable/.test(localNote), 'local evidence needs no transport disclaimer');
+  fs.rmSync(home('unused'), { recursive: true, force: true });
+});
+
+test('C5-1: issuer instance-stream quota — count-flood quarantines even when bytes are tiny', () => {
+  const h = home('countflood');
+  const id = loadOrCreateDeviceIdentity(h);
+  // one pinned issuer mints 10 cert-chain instances — zero-cost flood shape
+  for (let i = 0; i < 10; i++) {
+    const inst = bootstrapInstance(id);
+    beatPresence(h, id, 1, undefined, inst);
+  }
+  const live = scanLiveness(h, new Set([id.device_id]));
+  const admitted = live.filter((l) => !l.quarantined);
+  const drowned = live.filter((l) => l.quarantined && /quota/.test(l.quarantine_reason ?? ''));
+  assert.equal(admitted.length, 8, 'cap holds at M=8 per issuer');
+  assert.equal(drowned.length, 2, 'overflow streams quarantine as count-flood evidence — the dimension bytes-quotas cannot see');
   fs.rmSync(h, { recursive: true, force: true });
 });

@@ -38,7 +38,8 @@ export type ArtifactKind =
   | 'blob'
   | 'trust_evidence'
   | 'presence_stream'
-  | 'sync_reconcile';
+  | 'sync_reconcile'
+  | 'ctl_ack';
 
 export interface RepAnnounce {
   op: 'REP_ANNOUNCE';
@@ -154,6 +155,11 @@ export function classifyArtifact(relPath: string): { kind: ArtifactKind; born_se
   // inside the space scan root is refused classification — visible rejection, never
   // silent carriage.
   if (/^presence\/.+\.jsonl$/.test(relPath)) return { kind: 'presence_stream', born_sealed: false };
+  // pipe-batch R1-2 repair: waterline receipts are home-level control artifacts — small,
+  // immutable at emission, one batch per file (monotone absorption downstream makes
+  // duplication harmless). They ride the SAME pipe as everything else (signed design:
+  // the return channel reuses the pipe, ctl/ is a reserved prefix alongside presence/).
+  if (/^ctl\/ack\/.+\.json$/.test(relPath)) return { kind: 'ctl_ack', born_sealed: true };
   return null;
 }
 
@@ -219,6 +225,11 @@ export function qosBucket(kind: ArtifactKind): QosBucket {
     case 'trust_evidence':
     case 'finalization_cert':
     case 'txn_manifest':
+    case 'ctl_ack':
+      // waterline receipts are deletion-authorization evidence — NOT perishable
+      // (xiaoc round-1 hardening: if ctl bytes fell under presence-style retention,
+      // the deletion mechanism would delete its own authorization — suicide loop).
+      // Small, security-critical: evidence bucket.
       return 'evidence';
     case 'history_shard':
     case 'journal_shard':
@@ -232,6 +243,64 @@ export function qosBucket(kind: ArtifactKind): QosBucket {
 
 /** default bucket shares of the total quota: evidence largest, perishable smallest */
 export const QOS_BUCKET_SHARES: Record<QosBucket, number> = { evidence: 0.5, record: 0.35, perishable: 0.15 };
+
+// ─── pipe-batch R1-2: ctl channel plumbing — the physical return path ─────────────
+
+/**
+ * Emit this receiver's waterline receipts as a pipe-carriable ctl artifact: one batch
+ * file per emission, immutable at birth, written into the home-level ctl/ack/ scan
+ * domain. The pipe then carries it like any other artifact — no new transport, no new
+ * frame shape on the wire (the artifact bytes ARE the ack frames, JSON-lines).
+ */
+export function emitAckArtifact(homeDir: string, receiver: ReplicationReceiver, sign?: (acks: readonly RepAck[]) => readonly RepAck[]): string | null {
+  let acks = receiver.emitAcks();
+  if (acks.length === 0) return null;
+  if (sign) acks = [...sign(acks)];
+  const dir = path.join(homeDir, 'ctl', 'ack');
+  fs.mkdirSync(dir, { recursive: true });
+  const name = `ack-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.json`;
+  const lines = acks.map((a) => JSON.stringify(a)).join('\n') + '\n';
+  fs.writeFileSync(path.join(dir, name), lines);
+  return `ctl/ack/${name}`;
+}
+
+/**
+ * Drain replicated ctl artifacts into the ack ledger: enumerate ctl/ack/* through the
+ * waterline ledger (same digest-inbox layout as presence), parse the batches, feed
+ * monotone absorption. Returns absorption report. Verification is INJECTED — the pipe
+ * stays transport-pure (memory-layer cert logic never enters the pipe).
+ */
+export function drainCtlInbox(
+  homeDir: string,
+  opts: { verifyWitness?: (ack: RepAck) => boolean } = {},
+): { adopted: number; fork_evidence: string[]; batches: number } {
+  const acks: RepAck[] = [];
+  let batches = 0;
+  try {
+    const ledgerRaw = fs.readFileSync(path.join(homeDir, 'rep-waterline-ledger.jsonl'), 'utf8');
+    const ctlPaths = new Set<string>();
+    for (const line of ledgerRaw.split('\n').filter((l) => l.trim().length > 0)) {
+      try {
+        const e = JSON.parse(line) as { artifact_path?: string; tombstone?: boolean };
+        if (e.artifact_path?.startsWith('ctl/ack/') && !e.tombstone) ctlPaths.add(e.artifact_path);
+      } catch { /* malformed line */ }
+    }
+    for (const ap of ctlPaths) {
+      const digest = crypto.createHash('sha256').update(ap).digest('hex').slice(0, 32);
+      try {
+        const raw = fs.readFileSync(path.join(homeDir, 'rep-inbox', digest), 'utf8');
+        batches++;
+        for (const line of raw.split('\n').filter((l) => l.trim().length > 0)) {
+          try {
+            acks.push(JSON.parse(line) as RepAck);
+          } catch { /* malformed ack line — skipped, not adopted */ }
+        }
+      } catch { /* bytes missing — waterline re-pulls */ }
+    }
+  } catch { /* no ledger — standalone deployment */ }
+  const r = ingestAcks(homeDir, acks, opts);
+  return { ...r, batches };
+}
 
 // ─── pipe-batch Q1: ack ledger (sender side) ─────────────────────────────────────
 
@@ -285,6 +354,15 @@ export function ingestAcks(
   const state = loadAckLedger(homeDir);
   let adopted = 0;
   const fork_evidence: string[] = [];
+  if (state.corrupt) {
+    // corruption fail-closed in BOTH directions: the ledger reads as zero
+    // authorization (loadAckLedger) AND refuses further adoption — appending to a
+    // broken chain would either fail verification forever (permanent availability
+    // death) or require chain surgery. Corruption is evidence; evidence demands an
+    // operator, not silent self-healing
+    fork_evidence.push('ack ledger chain corrupt — all adoption refused until operator intervention');
+    return { adopted: 0, fork_evidence };
+  }
   for (const ack of acks) {
     // xiaoc transition discipline: an ack without a verifiable witness signature is
     // INERT — rejected outright, never even ledgered. A poisoned entry would be
@@ -328,18 +406,33 @@ export function ingestAcks(
   return { adopted, fork_evidence };
 }
 
-export function loadAckLedger(homeDir: string): { latest: Map<string, number>; tail: string } {
+export function loadAckLedger(homeDir: string): { latest: Map<string, number>; tail: string; corrupt: boolean } {
   const latest = new Map<string, number>();
   let tail = 'genesis';
+  let corrupt = false;
   try {
     const raw = fs.readFileSync(path.join(homeDir, 'rep-ack-ledger.jsonl'), 'utf8');
+    let prev = 'genesis';
     for (const line of raw.split('\n').filter((l) => l.trim().length > 0)) {
       const e = JSON.parse(line) as AckLedgerEntry;
+      // C2-2 chain verification (round-2 xiaoc): ack-ledger corruption is strictly
+      // worse than waterline corruption — the waterline worst case is retransmission,
+      // this one's worst case is forged deletion authorization = irreversible data
+      // loss. A hash chain that is written but never verified is decoration, not
+      // defense. Any broken link (half-written crash line, bug, or tampering) fails
+      // CLOSED: the whole ledger reads as zero authorization — never delete on
+      // unverifiable evidence
+      const expect = crypto.createHash('sha256')
+        .update(`${e.receiver_device_id}|${e.artifact_path}:${e.confirmed_offset}:${e.bytes_sha256}:${prev}`)
+        .digest('hex');
+      if (e.prev_hash !== prev || e.chain_hash !== expect) { corrupt = true; break; }
       latest.set(`${e.receiver_device_id}|${e.artifact_path}`, e.confirmed_offset);
+      prev = e.chain_hash;
       tail = e.chain_hash;
     }
   } catch { /* no ledger yet */ }
-  return { latest, tail };
+  if (corrupt) return { latest: new Map(), tail: 'genesis', corrupt: true };
+  return { latest, tail, corrupt: false };
 }
 
 /**
@@ -363,6 +456,45 @@ export function quorumAcked(
     if ((latest.get(`${r}|${artifactPath}`) ?? 0) < len) return false;
   }
   return true;
+}
+
+/**
+ * C5-2 ack garbage collection (round-5 xiaoc): witness evidence is transient by
+ * semantics but was permanent by physics — every ack batch replicated fleet-wide
+ * forever, and monotone absorption makes old batches worthless the moment newer
+ * offsets absorb them. Deletion authority here is the ledger itself: once every
+ * ack in a batch is absorbed-or-superseded (ledger offset >= the ack's own), the
+ * batch carries zero unwitnessed information and is collectible. Operator-invoked
+ * ceremony, never silent time-based deletion — the doctrine's exact shape
+ */
+export function gcAckArtifacts(homeDir: string): { collected: string[]; retained: string[] } {
+  const ctlDir = path.join(homeDir, 'ctl', 'ack');
+  const { latest } = loadAckLedger(homeDir);
+  const collected: string[] = [];
+  const retained: string[] = [];
+  let files: string[] = [];
+  try {
+    files = fs.readdirSync(ctlDir).filter((f) => f.endsWith('.json'));
+  } catch { return { collected, retained }; }
+  for (const f of files) {
+    const fp = path.join(ctlDir, f);
+    let allAbsorbed = true;
+    let any = false;
+    try {
+      for (const line of fs.readFileSync(fp, 'utf8').split('\n').filter((l) => l.trim().length > 0)) {
+        const a = JSON.parse(line) as RepAck;
+        any = true;
+        const cur = latest.get(`${a.receiver_device_id}|${a.artifact_path}`) ?? 0;
+        if (a.confirmed_offset > cur) { allAbsorbed = false; break; }
+      }
+    } catch { allAbsorbed = false; }
+    if (any && allAbsorbed) {
+      try { fs.rmSync(fp, { force: true }); collected.push(f); } catch { retained.push(f); }
+    } else {
+      retained.push(f);
+    }
+  }
+  return { collected, retained };
 }
 
 function monotoneWindowFloor(homeDir: string, wallWindow: number): number {
@@ -396,6 +528,16 @@ export function scanArtifacts(spaceRootDir: string, homeDir?: string): Discovere
         walk(p);
       } else if (e.isFile()) {
         const rel = path.relative(spaceRootDir, p).split(path.sep).join('/');
+        // C4-1 reserved-word enforcement (round-4 xiaoc): presence/ and ctl/ are
+        // pipe-reserved CHANNEL prefixes — inside a space they are forgeries of
+        // channel identity riding below the signature layer. Refuse classification
+        // VISIBLY (console evidence — scan has no report channel; silence was the
+        // original sin), never carry. Legitimate presence/ctl artifacts live at
+        // home level and enter through the second walk roots below
+        if (/^(presence|ctl)\//.test(rel)) {
+          process.stderr.write(`[replication] reserved-prefix forgery refused in space scan: ${rel}\n`);
+          continue;
+        }
         const cls = classifyArtifact(rel);
         if (cls) {
           out.push({
@@ -416,6 +558,28 @@ export function scanArtifacts(spaceRootDir: string, homeDir?: string): Discovere
   // replicated arrivals land in presence-inbox/ and never re-enter this scan, so loops
   // are constructively impossible (the export directory never contains imports).
   if (homeDir) {
+    // ctl/ack artifacts: home-level control plane (R1-2 repair) — egress isolation
+    // applies here exactly as to presence/: only locally-emitted ctl is scanned,
+    // arrivals live in rep-inbox and never re-emit.
+    const ctlRoot = path.join(homeDir, 'ctl', 'ack');
+    const walkCtl = (dir: string): void => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        const p = path.join(dir, ent.name);
+        if (ent.isDirectory()) { walkCtl(p); continue; }
+        if (!ent.name.endsWith('.json')) continue;
+        const rel = `ctl/ack/${path.relative(ctlRoot, p).split(path.sep).join('/')}`;
+        try {
+          out.push({ artifact_path: rel, kind: 'ctl_ack', size: fs.statSync(p).size, born_sealed: true });
+        } catch { /* vanished mid-scan */ }
+      }
+    };
+    walkCtl(ctlRoot);
     const presenceRoot = path.join(homeDir, 'presence');
     const walkPresence = (dir: string): void => {
       let entries: fs.Dirent[];
@@ -474,14 +638,22 @@ export class ReplicationSender {
     if (this.trustEvidenceHomeDir) mirrorTrustEvidence(this.trustEvidenceHomeDir, this.spaceRootDir);
     const artifacts = scanArtifacts(this.spaceRootDir, this.trustEvidenceHomeDir);
     const frames: RepFrame[] = [];
+    // C2-3 sender-side scheduling (round-2 xiaoc): priority must implement the signed
+    // contract evidence > record > perishable — the pre-fix flat prio put presence floods
+    // and revocation evidence in the same class, so bandwidth scarcity made heartbeats
+    // compete head-to-head with the evidence the QoS matrix exists to protect. Bucket
+    // order is the sender-side half of the same contract the receiver-side matrix enforces
     const prio = (a: DiscoveredArtifact): number =>
-      a.kind === 'finalization_cert' || a.kind === 'txn_manifest' ? 0 : a.kind === 'blob' ? 2 : 1;
+      a.kind === 'finalization_cert' || a.kind === 'txn_manifest' ? 0
+        : qosBucket(a.kind) === 'evidence' ? 0
+        : qosBucket(a.kind) === 'record' ? (a.kind === 'blob' ? 2 : 1)
+        : 3;
     for (const art of [...artifacts].sort((a, b) => prio(a) - prio(b))) {
       const water = waterlines.get(art.artifact_path) ?? 0;
       if (art.size <= water && (!art.born_sealed || sealedPaths.has(art.artifact_path))) continue;
       // presence artifacts resolve against homeDir, not the space root — the second
       // walk root scans where heartbeats actually live (wave-5 direction-b)
-      const abs = art.kind === 'presence_stream' && this.trustEvidenceHomeDir
+      const abs = (art.kind === 'presence_stream' || art.kind === 'ctl_ack') && this.trustEvidenceHomeDir
         ? path.join(this.trustEvidenceHomeDir, ...art.artifact_path.split('/'))
         : path.join(this.spaceRootDir, ...art.artifact_path.split('/'));
       const announce: RepAnnounce = {
@@ -583,6 +755,8 @@ interface QuarantineState {
   first_seen_ms: number;
   /** artifact is referenced by a received manifest — scheduling priority class */
   manifest_referenced: boolean;
+  /** fork-evidence freeze (C3-1): artifact-scoped quarantine — inert until operator, never global death */
+  frozen?: boolean;
 }
 
 function mergeRanges(ranges: ByteRange[], start: number, end: number): ByteRange[] {
@@ -646,6 +820,10 @@ export class ReplicationReceiver {
       maxOpenArtifactsPerDevice?: number;
       trustedDevices?: ReadonlySet<string>;
       stallMs?: number;
+      // R2-2 first-class identity (round-2): receiver identity is not optional plumbing —
+      // the ack ledger keys by it and quorum semantics derive from it. A cast-shaped
+      // backdoor parameter was the type system resisting exactly the mistake it prevented
+      deviceId?: string;
     } = {},
   ) {
     this.quarantineDir = path.join(homeDir, 'rep-quarantine');
@@ -920,8 +1098,30 @@ export class ReplicationReceiver {
     } catch {
       return;
     }
-    if (digest !== st.seal_sha256) return; // byte-level re-pull is the recovery path
-    fs.copyFileSync(this.stagingPath(st.artifact_path), this.inboxPath(st.artifact_path));
+    if (digest !== st.seal_sha256) {
+      // C4-2 (round-4 xiaoc): hash-mismatch at the seal boundary is corruption evidence
+      // AND a liveness wedge — the waterline already advanced past these bytes, so the
+      // sender believes delivery complete while the artifact rots at the quarantine
+      // edge forever. Retransmission is the safe direction: tombstone the waterline
+      // (the eviction mechanism's exact shape) so the sender re-pulls from zero, and
+      // surface the conflict for the operator. Bit rot and implementation bugs are
+      // not adversarial here — the wedge existed for honest failure modes too
+      report.conflicts.push({ artifact_path: st.artifact_path, reason: 'completion_hash_mismatch — waterline tombstoned for re-pull' });
+      this.recordWaterline(st.artifact_path, 0, 'completion-mismatch', true);
+      st.ranges = [];
+      try { fs.rmSync(this.stagingPath(st.artifact_path), { force: true }); } catch { /* already gone */ }
+      return;
+    }
+    // C3-2 atomic completion (round-3 xiaoc): copy-then-rename — a crash mid-copy
+    // previously left a partial inbox byte stream indistinguishable from a complete
+    // artifact, and presence/ctl classes carry no downstream integrity backstop.
+    // The .tmp residue a crash leaves is distinguishable garbage (startup-cleanable),
+    // never a silent half-artifact
+    const tmpPath = this.inboxPath(st.artifact_path) + '.tmp';
+    fs.copyFileSync(this.stagingPath(st.artifact_path), tmpPath);
+    const tfd = fs.openSync(tmpPath, 'r+'); // writable handle — Windows EPERMs fsync on read-only fds
+    try { fs.fsyncSync(tfd); } finally { fs.closeSync(tfd); }
+    fs.renameSync(tmpPath, this.inboxPath(st.artifact_path));
     // completion migrates the artifact out of quarantine accounting (xiaoc HIGH-6):
     // staging bytes are redundant once the inbox copy exists — keeping both double-counts
     // quota forever and leaks disk on every completed artifact
@@ -942,9 +1142,24 @@ export class ReplicationReceiver {
       stalled: [],
     };
     if (this.failClosed) return report;
+    // C3-1 scope discipline (round-3 xiaoc): fork evidence scopes to ONE artifact —
+    // the punishment must too. Receiver-global death turned a single poisoned frame
+    // into whole-pipe DoS (memory/presence/trust-evidence all collateral), exactly the
+    // amplification a compromised pinned device wants. Artifact freeze + conflict
+    // surfacing holds the safety waterline; global fail-closed is reserved for
+    // ledger-self corruption, the only genuinely global scope
     const fail = (reason: string): void => {
       this.failClosed = true;
       this.failReason = reason;
+    };
+    void fail; // ledger-corruption path retains global death; fork paths freeze per-artifact below
+    const freezeArtifact = (artifactPath: string): void => {
+      const st = this.state.get(artifactPath);
+      if (st) {
+        st.complete = false;
+        st.ranges = [];
+        st.frozen = true;
+      }
     };
 
     for (const frame of frames) {
@@ -1012,6 +1227,7 @@ export class ReplicationReceiver {
           }
           continue;
         }
+        if (st.frozen) continue; // fork-evidence freeze: artifact held inert for operator, never silently healed
         const bytes = Buffer.from(frame.bytes_b64, 'base64');
         if (bytes.length !== frame.len) continue;
         const frameEnd = frame.offset + frame.len;
@@ -1022,8 +1238,8 @@ export class ReplicationReceiver {
           // which is report-only forensic evidence (xiaoc a-ruling)
           if (frameEnd > st.declared_len) {
             report.conflicts.push({ artifact_path: frame.artifact_path, reason: 'bytes_beyond_seal' });
-            fail(`rep_conflict_fail_closed: bytes beyond sealed length on ${frame.artifact_path}`);
-            return report;
+            freezeArtifact(frame.artifact_path);
+            continue;
           }
           try {
             const fd = fs.openSync(this.inboxPath(frame.artifact_path), 'r');
@@ -1046,8 +1262,8 @@ export class ReplicationReceiver {
         // evidence regardless of completion state
         if (st.sealed && st.seal_sha256 !== null && frameEnd > st.declared_len) {
           report.conflicts.push({ artifact_path: frame.artifact_path, reason: 'bytes_beyond_seal' });
-          fail(`rep_conflict_fail_closed: bytes beyond sealed length on ${frame.artifact_path}`);
-          return report;
+          freezeArtifact(frame.artifact_path);
+          continue;
         }
 
         // overlap verification: bytes overlapping held ranges must match exactly —
@@ -1066,8 +1282,8 @@ export class ReplicationReceiver {
               const got = fs.readSync(fd, existing, 0, overlapLen, os);
               if (got === overlapLen && !existing.equals(bytes.subarray(os - frame.offset, oe - frame.offset))) {
                 report.conflicts.push({ artifact_path: frame.artifact_path, reason: 'overlap_content_mismatch' });
-                fail(`rep_conflict_fail_closed: overlapping bytes differ on ${frame.artifact_path}`);
-                return report;
+                freezeArtifact(frame.artifact_path);
+                continue;
               }
             } finally {
               fs.closeSync(fd);
@@ -1131,11 +1347,12 @@ export class ReplicationReceiver {
           this.orphans.set(frame.artifact_path, buf);
           continue;
         }
+        if (st.frozen) continue;
         // second conflicting SEAL on the same path — forked artifact evidence (spec §2)
         if (st.sealed && st.seal_sha256 !== null && st.seal_sha256 !== frame.final_sha256) {
           report.conflicts.push({ artifact_path: frame.artifact_path, reason: 'conflicting_seal' });
-          fail(`rep_conflict_fail_closed: conflicting seals on ${frame.artifact_path}`);
-          return report;
+          freezeArtifact(frame.artifact_path);
+          continue;
         }
         st.sealed = true;
         st.seal_sha256 = frame.final_sha256;
@@ -1173,12 +1390,25 @@ export class ReplicationReceiver {
    */
   emitAcks(): RepAck[] {
     const out: RepAck[] = [];
+    // R2-2 (round-2): anonymous witness is not a witness. Without a device identity the
+    // ack would ledger under a shared 'unknown-receiver' key — every anonymous receiver
+    // overwriting every other, quorum semantics silently collapsing to single-ack.
+    // Refusing emission is the fail-closed direction: replication proceeds fine (acks
+    // gate deletion authorization only), but no unverifiable authority is ever minted
+    if (!this.opts.deviceId) return out;
     for (const [artifactPath, offset] of this.waterlines) {
       if (offset <= 0) continue;
       let sha = '';
       try {
-        const buf = this.readInbox(artifactPath);
-        if (buf) sha = crypto.createHash('sha256').update(buf.subarray(0, offset)).digest('hex');
+        // C2-4 (round-2 xiaoc): digest evidence matters MOST for partially-replicated
+        // artifacts (lie/corruption detection window is open), yet the inbox only holds
+        // completed bytes — pre-fix the digest was empty exactly when needed. Read the
+        // confirmed prefix from wherever the bytes actually live: staging/quarantine
+        // for in-flight artifacts, inbox for completed ones
+        let buf: Buffer | null = null;
+        try { buf = fs.readFileSync(this.stagingPath(artifactPath)); } catch { buf = null; }
+        if (!buf) buf = this.readInbox(artifactPath);
+        if (buf && buf.length >= offset) sha = crypto.createHash('sha256').update(buf.subarray(0, offset)).digest('hex');
       } catch { /* bytes unreadable — offset confirmation still honest without digest */ }
       out.push({
         op: 'REP_ACK',
@@ -1193,7 +1423,7 @@ export class ReplicationReceiver {
   }
 
   private optsDeviceId(): string {
-    return (this.opts as { deviceId?: string }).deviceId ?? 'unknown-receiver';
+    return this.opts.deviceId ?? 'unknown-receiver';
   }
 
   /** read a completed artifact's bytes from the inbox (activation handoff input) */

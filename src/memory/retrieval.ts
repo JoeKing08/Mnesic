@@ -1117,6 +1117,14 @@ export function selectCoordinationEntries(
       // exact, never a loophole
       (!(e as { birth_category?: string }).birth_category ||
         (COORDINATION_CATEGORIES as readonly string[]).includes((e as { birth_category?: string }).birth_category as string)) &&
+      // C2-1 closure (round-2 xiaoc): memory life-death invariant must close on EVERY
+      // injection path in the equivalence class, not just associative recall. forgotten
+      // (tombstone) = total-time extinction; superseded = extinction on this channel
+      // outright, because deterministic coordination injection carries no temporal
+      // annotation context — a superseded task-state injected unconditionally reads as
+      // current truth (historical visibility is an associative-query feature only)
+      !(e as { forgotten?: boolean }).forgotten &&
+      !(e as { superseded?: boolean }).superseded &&
       inWindow(e) &&
       // trust gate (merged xiaob-r2 allow-list + xiaoc-r3 invariant-7 note): the
       // deterministic channel has no attenuation gradient — associative recall caps

@@ -43,7 +43,6 @@ export type FreshnessVerdict =
   | { kind: 'no_evidence' };
 
 const SKEW_TOLERANCE_MS = 10 * 60 * 1000; // round-12 window
-const TRIM_KEEP = 100;
 
 // the type system's own validator for mem:presence — scan and any future journal writer
 // share this exact validation path (principle 2: one validation path for control facts)
@@ -65,12 +64,11 @@ function safeInstance(instanceId: string): void {
 }
 
 /**
- * wave-5 P2: append-only segment rotation replaces whole-file trim rewriting.
- * trimStream's writeFileSync breaks append-only waterline semantics (byte offsets are
- * the replication contract — a rewritten file makes every offset a lie). Rotation
- * instead: the active segment accrues up to TRIM_KEEP beats, then seals and the next
- * segment starts; sealed segments are born_sealed-shaped bytes the pipe already knows
- * how to carry. Audit continuity is the segment sequence itself.
+ * wave-5 P2/P2b: append-only TIME-WINDOW rotation replaced whole-file trim rewriting
+ * (trimStream itself is dead code, deleted round-1 C-3 — it rewrote files and broke
+ * waterline offsets: a rewritten file makes every byte offset a lie). Segments are
+ * named by wall-clock window; sealing is a monotone clock fact; audit continuity is
+ * the segment sequence itself. No file is ever rewritten.
  */
 function activeSegmentPath(homeDir: string, instanceId: string, nowMs = Date.now()): string {
   safeInstance(instanceId);
@@ -80,7 +78,18 @@ function activeSegmentPath(homeDir: string, instanceId: string, nowMs = Date.now
   // lag a function of heartbeat frequency — a slow-beating instance would replicate
   // nothing for hours and fencing would read dead-but-alive.
   const WINDOW_MS = 5 * 60 * 1000;
-  const w = Math.floor(nowMs / WINDOW_MS);
+  // R4-1 single-clock discipline (round-4 signed shape): writer and sealer MUST read
+  // the same clock, and the ratcheted one wins. Pre-fix the writer chose windows by raw
+  // wall clock while the pipe sealed by the monotone high-water floor — after an NTP
+  // correction the writer kept writing a window the pipe had already sealed: the armor
+  // against re-sealing itself became a fork generator. Cost accounting: heartbeat
+  // timing accuracy is worthless (perishables), replication consistency is everything —
+  // so the writer sacrifices wall-clock correctness, never the other way round
+  let w = Math.floor(nowMs / WINDOW_MS);
+  try {
+    const hw = parseInt(fs.readFileSync(path.join(presenceDir(homeDir), '.window-high-water'), 'utf8').trim(), 10);
+    if (!Number.isNaN(hw) && hw > w) w = hw;
+  } catch { /* no ratchet yet — wall clock is the only clock that exists */ }
   return path.join(presenceDir(homeDir), `${instanceId}.seg${w}.jsonl`);
 }
 
@@ -103,7 +112,6 @@ export function beatPresence(homeDir: string, identity: LocalDeviceIdentity, seq
     const signedInstanceBeat = signAsInstance(instance.identity, unsignedInstanceBeat) as unknown as PresenceBeat;
     fs.mkdirSync(presenceDir(homeDir), { recursive: true });
     fs.appendFileSync(activeSegmentPath(homeDir, instance.identity.instance_id), JSON.stringify(signedInstanceBeat) + '\n');
-    trimStream(homeDir, instance.identity.instance_id);
     return signedInstanceBeat;
   }
 
@@ -118,29 +126,16 @@ export function beatPresence(homeDir: string, identity: LocalDeviceIdentity, seq
   const signed = signCanonicalObject(identity, unsigned) as unknown as PresenceBeat;
   fs.mkdirSync(presenceDir(homeDir), { recursive: true });
   fs.appendFileSync(activeSegmentPath(homeDir, identity.device_id), JSON.stringify(signed) + '\n');
-  trimStream(homeDir, identity.device_id);
   return signed;
-}
-
-function trimStream(homeDir: string, instanceId: string): void {
-  const p = streamPath(homeDir, instanceId);
-  try {
-    const lines = fs.readFileSync(p, 'utf8').split('\n').filter((l) => l.trim().length > 0);
-    if (lines.length <= TRIM_KEEP) return;
-    const kept = lines.slice(-TRIM_KEEP);
-    // summary line preserves the audit window before trimming — coordination history
-    // auditable, heartbeat dust not immortal
-    const first = JSON.parse(lines[0]) as PresenceBeat;
-    const summary = JSON.stringify({ summary: true, instance_id: instanceId, trimmed_before: first.wall_iso, trimmed_count: lines.length - TRIM_KEEP });
-    fs.writeFileSync(p, summary + '\n' + kept.join('\n') + '\n');
-  } catch {
-    // trim failure is cost, never correctness — next beat retries
-  }
 }
 
 export interface InstanceLiveness {
   readonly instance_id: string;
   readonly verdict: FreshnessVerdict;
+  /** provenance of the evidence bytes — 'remote' when the stream is visible ONLY through
+   *  replication: liveness judgments over it are as-of-my-waterline, never fact
+   *  (signed v1.0 §3.5: replication lag is unfalsifiable, the annotation must say so) */
+  readonly provenance?: 'local' | 'remote' | 'both';
   readonly last_beat_iso?: string;
   readonly quarantined: boolean;
   readonly quarantine_reason?: string;
@@ -151,8 +146,19 @@ export interface InstanceLiveness {
  * admission surface: instances outside the set quarantine out of fencing computation.
  * nowMs is the READER's clock — freshness is the reader's judgment, never the writer's.
  */
+
+/** minimal stable-shape serialization for beat body comparison (fork detection input —
+ * key order variance in JSON lines must not manufacture phantom forks) */
+function canonicalJsonOf(rec: unknown): string {
+  if (rec === null || typeof rec !== 'object') return JSON.stringify(rec);
+  if (Array.isArray(rec)) return `[${rec.map(canonicalJsonOf).join(',')}]`;
+  const obj = rec as Record<string, unknown>;
+  return `{${Object.keys(obj).sort().map((k) => `${JSON.stringify(k)}:${canonicalJsonOf(obj[k])}`).join(',')}}`;
+}
+
 export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<string>, nowMs = Date.now(), freshWindowMs = 30 * 60 * 1000): InstanceLiveness[] {
   const out: InstanceLiveness[] = [];
+  const issuerOfInstance = new Map<string, string | null>();
   let files: string[] = [];
   try {
     files = fs.readdirSync(presenceDir(homeDir)).filter((f) => f.endsWith('.jsonl'));
@@ -204,6 +210,9 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
   } catch { /* no ledger — local-only deployment */ }
   const allInstances = new Set([...grouped.keys(), ...inboxGrouped.keys()]);
   for (const instanceId of allInstances) {
+    const hasLocal = (grouped.get(instanceId) ?? []).length > 0;
+    const hasRemote = (inboxGrouped.get(instanceId) ?? []).length > 0;
+    const provenance: 'local' | 'remote' | 'both' = hasLocal && hasRemote ? 'both' : hasRemote ? 'remote' : 'local';
     const lines: string[] = [];
     for (const f of (grouped.get(instanceId) ?? []).sort()) {
       try {
@@ -219,6 +228,8 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
     }
     let lastBeat: PresenceBeat | null = null;
     let forgerySeen = false;
+    const seqBodies = new Map<number, string>();
+    let seqForkSeen = false;
     for (const line of lines) {
       try {
         const rec = JSON.parse(line) as PresenceBeat & { summary?: boolean };
@@ -252,6 +263,18 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
             continue;
           }
         }
+        // C-2 seq consumption (round-1 ruling): seq was write-only decoration — the
+        // replay/fork detection layer existed in spec but was never born in code.
+        // Detection shape: same-seq-different-content is fork evidence (honest writers
+        // cannot produce it even under federated reordering — reordering permutes
+        // delivery order, never duplicates a seq with a different body).
+        const seqKey = typeof rec.beat_seq === 'number' ? rec.beat_seq : null;
+        if (seqKey !== null) {
+          const bodyHash = crypto.createHash('sha256').update(canonicalJsonOf(rec)).digest('hex').slice(0, 16);
+          const prev = seqBodies.get(seqKey);
+          if (prev !== undefined && prev !== bodyHash) seqForkSeen = true;
+          seqBodies.set(seqKey, bodyHash);
+        }
         lastBeat = rec;
       } catch {
         // malformed line is corruption evidence — skip, never crash the scan
@@ -268,17 +291,21 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
       if (typeof c.issuer_device_id === 'string') issuerDeviceId = c.issuer_device_id;
     }
     const admitted = knownInstanceIds.has(instanceId) || (issuerDeviceId !== null && knownInstanceIds.has(issuerDeviceId));
-    const quarantined = !admitted || forgerySeen;
+    issuerOfInstance.set(instanceId, issuerDeviceId ?? (knownInstanceIds.has(instanceId) ? instanceId : null));
+    const quarantined = !admitted || forgerySeen || seqForkSeen;
     // forgery evidence outranks admission failure in the reason surface: a stream
     // bearing forged beats is active malice evidence, while unknown-instance is mere
     // absence of admission — the operator reads the more specific signal first
     const reason = forgerySeen
-      ? 'forgery evidence in stream — signer/claimant mismatch or bad signature'
+      || seqForkSeen
+      ? seqForkSeen && !forgerySeen
+        ? 'fork evidence in stream — same-seq-different-content, replay/fork attack or writer corruption'
+        : 'forgery evidence in stream — signer/claimant mismatch or bad signature'
       : !admitted
         ? 'unknown instance — no cert chain to a pinned device (sybil admission)'
         : undefined;
     if (!lastBeat) {
-      out.push({ instance_id: instanceId, verdict: { kind: 'no_evidence' }, quarantined, quarantine_reason: reason });
+      out.push({ instance_id: instanceId, verdict: { kind: 'no_evidence' }, quarantined, quarantine_reason: reason, provenance });
       continue;
     }
     const beatMs = Date.parse(lastBeat.wall_iso);
@@ -288,7 +315,32 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
     else if (delta < -SKEW_TOLERANCE_MS) verdict = { kind: 'clock_manipulation', future_by_ms: -delta };
     else if (delta <= freshWindowMs) verdict = { kind: 'fresh', age_ms: Math.max(0, delta) };
     else verdict = { kind: 'stale', age_ms: delta };
-    out.push({ instance_id: instanceId, verdict, last_beat_iso: lastBeat.wall_iso, quarantined, quarantine_reason: reason });
+    out.push({ instance_id: instanceId, verdict, last_beat_iso: lastBeat.wall_iso, quarantined, quarantine_reason: reason, provenance });
+  }
+  // C5-1 count-quota (round-5 xiaoc — signed v0.3 §3 enforcement finally born):
+  // instance certs cost a compromised-but-pinned device NOTHING to mint, so stream
+  // COUNT is a flood dimension bytes-quotas cannot see — N tiny streams cost KBs
+  // yet multiply scan CPU, fencing computation and operator attention linearly.
+  // Cap live streams per issuer device; overflow quarantines wholesale with the
+  // evidence surfaced, deterministic by instance-id order (no input-order lottery)
+  const MAX_STREAMS_PER_ISSUER = 8;
+  const admitByIssuer = new Map<string, string[]>();
+  for (const e of out) {
+    if (e.quarantined) continue;
+    const issuer = issuerOfInstance.get(e.instance_id) ?? 'unknown-issuer';
+    admitByIssuer.set(issuer, [...(admitByIssuer.get(issuer) ?? []), e.instance_id]);
+  }
+  const overflowSet = new Set<string>();
+  for (const ids of admitByIssuer.values()) {
+    const sorted = [...ids].sort();
+    for (const excess of sorted.slice(MAX_STREAMS_PER_ISSUER)) overflowSet.add(excess);
+  }
+  for (const e of out) {
+    if (overflowSet.has(e.instance_id)) {
+      const m = e as { quarantined: boolean; quarantine_reason?: string };
+      m.quarantined = true;
+      m.quarantine_reason = 'issuer instance-stream quota exceeded — count-flood evidence (cert minting is zero-cost; bytes quota cannot see this dimension)';
+    }
   }
   return out;
 }
@@ -298,6 +350,13 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
  * evidence-shaped by design — never a truth claim about the holder being alive.
  */
 export function fenceAnnotation(holderInstanceId: string, liveness: readonly InstanceLiveness[]): string {
+  // replication-lag honesty (signed v1.0 §3.5 — the clause that round-1 found missing):
+  // a remote holder's liveness is a judgment about MY WATERLINE, not about the holder.
+  // 'dead' and 'in transit' are unfalsifiable from here — the annotation must carry that
+  // or fencing reads transport delay as death evidence (and discriminates against remote
+  // instances structurally: local fresh, remote always suspect = liveness oligarchy).
+  const lagNote = (l: InstanceLiveness | undefined): string =>
+    l?.provenance === 'remote' ? ' — replication lag unfalsifiable: liveness as-of-my-waterline, not fact' : '';
   // quarantine is explicit evidence, never conflated with absence (round-6 prescription-b):
   // a sybil/forged stream and a missing stream are different facts and read differently
   const quar = liveness.find((l) => l.instance_id === holderInstanceId && l.quarantined);
@@ -305,19 +364,19 @@ export function fenceAnnotation(holderInstanceId: string, liveness: readonly Ins
     return `presence: stream QUARANTINED (${quar.quarantine_reason ?? 'admission failure'}) — holder liveness UNKNOWN`;
   }
   const found = liveness.find((l) => l.instance_id === holderInstanceId && !l.quarantined);
-  if (!found) return 'presence: no data — heartbeat stream absent or unreplicated (federation not wired), holder liveness UNKNOWN';
+  if (!found) return 'presence: no data — heartbeat stream absent or unreplicated — holder liveness UNKNOWN';
   switch (found.verdict.kind) {
     case 'fresh': {
       const mins = Math.round(found.verdict.age_ms / 60000);
-      return `last heartbeat ${mins} min ago`;
+      return `last heartbeat ${mins} min ago${lagNote(found)}`;
     }
     case 'stale': {
       const mins = Math.round(found.verdict.age_ms / 60000);
-      return `last heartbeat ${mins} min ago (stale)`;
+      return `last heartbeat ${mins} min ago (stale)${lagNote(found)}`;
     }
     case 'clock_manipulation':
       return 'clock-manipulation evidence — heartbeat future-dated beyond skew tolerance';
     default:
-      return 'presence: no data — heartbeat stream absent or unreplicated (federation not wired), holder liveness UNKNOWN';
+      return 'presence: no data — heartbeat stream absent or unreplicated — holder liveness UNKNOWN';
   }
 }

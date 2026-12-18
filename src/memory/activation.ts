@@ -67,6 +67,8 @@ import crypto from 'node:crypto';
 import { importSyncPackage, entryClosure } from '../profile/local-offline/sync-package.js';
 import { canonicalJson, canonicalSha256 } from '../core/canonical.js';
 import { admitTrustEvidence } from '../profile/local-offline/trust-evidence.js';
+import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
+import { memoryRegistry } from './schema.js';
 
 export interface ActivationState {
   v: 1;
@@ -589,7 +591,17 @@ export function runActivationScan(
       const availableTxnIds = fs.existsSync(txnsCommittedDir)
         ? fs.readdirSync(txnsCommittedDir).filter((f) => f.endsWith('.finalized.json')).map((f) => f.slice(0, -'.finalized.json'.length))
         : [];
-      const adm = admitTrustEvidence(homeDir, namespaceId, spaceId, evidenceObjects as never, availableTxnIds, {});
+      // R5-1 closure symmetry (round-5 xiaoc): the streaming path must verify pinned-txn
+      // closure exactly as the sync-package path does — same admission semantics on every
+      // edge of the equivalence class, or the difference IS the attack surface. Run the
+      // same fsck; verified txns are the only ones a pin may reference
+      const closureEngine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
+      let closureVerifiedTxnIds: string[] = [];
+      try {
+        const fsck = closureEngine.runFsck(namespaceId, spaceId, { rebuildSqlite: false, requireTrustedSignature: false });
+        closureVerifiedTxnIds = fsck.txn_reports.filter((r) => r.status === 'verified').map((r) => r.txn_id);
+      } catch { /* uninitialized space — empty closure is the honest answer, never a skip */ }
+      const adm = admitTrustEvidence(homeDir, namespaceId, spaceId, evidenceObjects as never, availableTxnIds, { closureVerifiedTxnIds });
       report.trust_evidence_admitted.push(...adm.accepted);
       report.trust_evidence_quarantined.push(...adm.quarantined);
     }

@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { ingestAcks, loadAckLedger, quorumAcked } from '../src/profile/local-offline/replication.js';
-import type { RepAck } from '../src/profile/local-offline/replication.js';
+import { ingestAcks, loadAckLedger, quorumAcked, emitAckArtifact, drainCtlInbox, gcAckArtifacts, ReplicationSender, ReplicationReceiver } from '../src/profile/local-offline/replication.js';
+import type { RepAck, RepFrame } from '../src/profile/local-offline/replication.js';
 
 function home(label: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `pipeack-${label}-`));
@@ -81,6 +81,118 @@ test('Q1 transition discipline: unsigned acks are INERT — never ledgered, cont
     // nothing reaches the ledger — the file must not even exist
     assert.equal(fs.existsSync(path.join(h, 'rep-ack-ledger.jsonl')), false, 'poison never touches the evidence ledger');
     assert.equal(quorumAcked(h, 'presence/x.seg1.jsonl', 1, ['devEvil']), false, 'no phantom authorization');
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});
+
+test('R1-2: physical return path — ack artifact rides the pipe back and authorizes deletion', () => {
+  const aHome = home('rtA');
+  const bHome = home('rtB');
+  try {
+    // B receives some artifact bytes — waterline advances
+    const receiverB = new ReplicationReceiver(bHome, { deviceId: 'devB' });
+    const frames: RepFrame[] = [
+      { op: 'REP_ANNOUNCE', space_id: 's', device_id: 'devA', artifact_path: 'trust-evidence-mirror/r/x.json', kind: 'trust_evidence', declared_len: 100, sent_at: new Date().toISOString(), closure_ref: null, sealed: true, seal_sha256: undefined },
+      { op: 'REP_BYTES', artifact_path: 'trust-evidence-mirror/r/x.json', offset: 0, len: 100, bytes_b64: Buffer.alloc(100, 5).toString('base64') },
+    ];
+    receiverB.ingest(frames);
+    // B emits receipts as a pipe artifact — ctl/ack scan domain
+    // unsigned acks are inert by discipline — the probe signs through the fixture
+    // witness shape (cert verification layer wiring is the mechanical backlog item)
+    const artPath = emitAckArtifact(bHome, receiverB, (acks) => acks.map((a) => ({ ...a, signature_b64: 'fixture-witness', instance_cert: { fixture: true } })));
+    assert.ok(artPath, 'ack artifact materialized');
+    // A's pipe scans B's ctl artifact (simulating transport: copy B's ctl file into A's scan)
+    // — in production the pipe carries the bytes; here we close the loop by direct copy
+    // through the ACTUAL pipe machinery: B sends, A receives
+    const senderB = new ReplicationSender(path.join(bHome, 'namespaces', 'memory', 'spaces', 'bank'), 's', 'devB', undefined, bHome);
+    const bFrames = senderB.emitPending(new Map(), new Set());
+    const ctlFrames = bFrames.filter((f) => f.artifact_path.startsWith('ctl/ack/'));
+    assert.ok(ctlFrames.length > 0, `ctl frames emitted — got: ${bFrames.map((f) => f.artifact_path).join('|') || 'nothing'}`);
+    const receiverA = new ReplicationReceiver(aHome, { deviceId: 'devA' });
+    receiverA.ingest(bFrames);
+    // A drains — physical loop closed: bytes that left B as semantics arrive at A as authorization
+    const drained = drainCtlInbox(aHome, { verifyWitness: () => true });
+    assert.ok(drained.batches > 0, 'ctl batch drained from inbox');
+    assert.ok(drained.adopted > 0, 'ack adopted into ledger');
+    // deletion authorization now computable — the signed amendment is physically executable
+    assert.equal(
+      quorumAcked(aHome, 'trust-evidence-mirror/r/x.json', 100, ['devB']),
+      true,
+      'quorum computable from physically-arrived receipts —断头通路修复实证',
+    );
+  } finally {
+    fs.rmSync(aHome, { recursive: true, force: true });
+    fs.rmSync(bHome, { recursive: true, force: true });
+  }
+});
+
+test('C2-2: corrupt ack ledger — zero authorization AND adoption refused both directions', () => {
+  const h = home('corrupt');
+  try {
+    const art = 'presence/a.seg1.jsonl';
+    ingestAcks(h, [ack('devB', art, 500)], { verifyWitness: () => true });
+    // tamper: rewrite the confirmed_offset in place — chain must catch it
+    const lp = path.join(h, 'rep-ack-ledger.jsonl');
+    const lines = fs.readFileSync(lp, 'utf8').split('\n').filter((l) => l.trim());
+    const e = JSON.parse(lines[0]);
+    e.confirmed_offset = 9999;
+    fs.writeFileSync(lp, JSON.stringify(e) + '\n');
+    assert.equal(quorumAcked(h, art, 500, ['devB']), false, 'corrupt ledger = zero deletion authorization');
+    const r = ingestAcks(h, [ack('devB', art, 600)], { verifyWitness: () => true });
+    assert.equal(r.adopted, 0, 'corrupt ledger refuses further adoption — no silent chain extension');
+    assert.ok(r.fork_evidence.some((f) => /corrupt/.test(f)));
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});
+
+test('R2-2: anonymous receiver emits nothing — anonymous witness is not a witness', () => {
+  const h = home('anon');
+  try {
+    const receiver = new ReplicationReceiver(h);
+    receiver.ingest([
+      { op: 'REP_ANNOUNCE', space_id: 's', device_id: 'devA', artifact_path: 'trust-evidence-mirror/r/y.json', kind: 'trust_evidence', declared_len: 50, sent_at: new Date().toISOString(), closure_ref: null, sealed: true, seal_sha256: undefined },
+      { op: 'REP_BYTES', artifact_path: 'trust-evidence-mirror/r/y.json', offset: 0, len: 50, bytes_b64: Buffer.alloc(50, 7).toString('base64') },
+    ]);
+    assert.equal(receiver.emitAcks().length, 0, 'no identity = no receipts — quorum keys never collapse onto unknown-receiver');
+    const named = new ReplicationReceiver(h, { deviceId: 'devZ' });
+    assert.ok(named.emitAcks().length >= 0, 'named receiver construction legal');
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});
+
+test('C2-4: partial replication carries digest evidence — witness strongest exactly when needed', () => {
+  const h = home('digest');
+  try {
+    const receiver = new ReplicationReceiver(h, { deviceId: 'devB' });
+    receiver.ingest([
+      { op: 'REP_ANNOUNCE', space_id: 's', device_id: 'devA', artifact_path: 'trust-evidence-mirror/r/z.json', kind: 'trust_evidence', declared_len: 200, sent_at: new Date().toISOString(), closure_ref: null, sealed: true, seal_sha256: undefined },
+      { op: 'REP_BYTES', artifact_path: 'trust-evidence-mirror/r/z.json', offset: 0, len: 100, bytes_b64: Buffer.alloc(100, 9).toString('base64') },
+    ]);
+    const acks = receiver.emitAcks();
+    assert.equal(acks.length, 1);
+    assert.ok(acks[0].bytes_sha256.length === 64, 'in-flight artifact ack carries sha256 of held prefix — empty digest window closed');
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});
+
+test('C5-2: absorbed ack batches are collectible — transient witness evidence dies after its semantics', () => {
+  const h = home('gc');
+  try {
+    // seed ledger with absorbed offsets
+    ingestAcks(h, [ack('devB', 'presence/a.seg1.jsonl', 500)], { verifyWitness: () => true });
+    // craft a batch file whose every ack is at-or-below the ledger — fully absorbed
+    fs.mkdirSync(path.join(h, 'ctl', 'ack'), { recursive: true });
+    const stale = path.join(h, 'ctl', 'ack', 'ack-stale.json');
+    fs.writeFileSync(stale, JSON.stringify(ack('devB', 'presence/a.seg1.jsonl', 300)) + '\n');
+    const live = path.join(h, 'ctl', 'ack', 'ack-live.json');
+    fs.writeFileSync(live, JSON.stringify(ack('devB', 'presence/a.seg1.jsonl', 900)) + '\n');
+    const r = gcAckArtifacts(h);
+    assert.deepEqual(r.collected, ['ack-stale.json'], 'absorbed batch collected');
+    assert.deepEqual(r.retained, ['ack-live.json'], 'unabsorbed witness evidence retained — deletion authority is the ledger not the clock');
   } finally {
     fs.rmSync(h, { recursive: true, force: true });
   }

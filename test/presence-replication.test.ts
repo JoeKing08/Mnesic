@@ -49,7 +49,7 @@ test('P5a: presence streams replicate — remote heartbeat becomes liveness evid
     const presenceFrames = frames.filter((f) => f.artifact_path.startsWith('presence/'));
     assert.ok(presenceFrames.length > 0, `presence frames emitted, got kinds: ${frames.map((f) => f.artifact_path).join('|')}`);
     // receiver on B ingests — bytes land in rep-inbox/presence/
-    const receiver = new ReplicationReceiver(bHome, {});
+    const receiver = new ReplicationReceiver(bHome, { deviceId: 'devB' });
     receiver.ingest(frames);
     // inbox is digest-named flat files (collision-proof layout) — the ledger is the
     // path namespace; completion is asserted through scanLiveness below
@@ -71,7 +71,7 @@ test('P5b: egress isolation — replicated arrivals never re-emit (loop storm co
     beatPresence(aHome, aId, 1);
     const senderA = new ReplicationSender(path.join(aHome, 'namespaces', 'memory', 'spaces', 'bank'), 'spaceS', 'devA', undefined, aHome);
     const frames = senderA.emitPending(new Map(), new Set());
-    const receiverB = new ReplicationReceiver(bHome, {});
+    const receiverB = new ReplicationReceiver(bHome, { deviceId: 'devB' });
     receiverB.ingest(frames);
     // B's sender scans its own home — the replicated stream lives in rep-inbox/presence/
     // which is NOT a walk root. If egress isolation holds, zero presence frames re-emit.
@@ -136,8 +136,14 @@ test('P5d: clock rollback never unseals — monotone window floor survives wall-
     // direction: evidence replicates sooner, never later
     beatPresence(h, id, 2);
     const third = scanArtifacts(spaceRoot, h);
-    const currentSeg = third.find((a) => a.artifact_path.includes(`seg${currentWindow}.`));
-    assert.equal(currentSeg?.born_sealed, true, 'ratcheted floor seals even the wall-current window — fail-safe');
+    // R4-1 single-clock semantics (round-4 signed shape): the writer follows the SAME
+    // ratchet — after rollback the beat lands in the ratcheted window, not the wall
+    // window. One clock means the pipe can never seal a window the writer still
+    // considers active: the armor no longer forks itself
+    const ratcheted = third.find((a) => a.artifact_path.includes(`seg${currentWindow + 10}.`));
+    assert.ok(ratcheted, 'writer follows the ratchet — single clock, no live-window mis-seal');
+    const wallWindowGone = third.find((a) => a.artifact_path.includes(`seg${currentWindow}.`));
+    assert.equal(wallWindowGone, undefined, 'wall window never written after rollback — writer and sealer share one clock');
   } finally {
     fs.rmSync(h, { recursive: true, force: true });
   }

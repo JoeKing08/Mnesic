@@ -398,7 +398,11 @@ export function admitTrustEvidence(
   spaceId: string,
   evidence: Array<DeviceTrustTransition | DeviceTrustAdminAuthorization>,
   availableTxnIds: readonly string[],
-  options: { trustedRootAuthorizationRefs?: readonly string[]; closureVerifiedTxnIds?: readonly string[] } = {},
+  // R5-1 (round-5 signed shape): closure verification is not optional. An optional
+  // parameter whose absence skips the check is a graveyard — every caller must face
+  // the decision explicitly, and the compiler enforces what doctrine cannot. Pass []
+  // if you must, but never pass nothing
+  options: { trustedRootAuthorizationRefs?: readonly string[]; closureVerifiedTxnIds: readonly string[] },
 ): TrustAdmissionResult {
   const accepted: string[] = [];
   const quarantined: Array<{ ref: string; reason: string }> = [];

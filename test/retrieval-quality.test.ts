@@ -3,7 +3,7 @@
 // scores — ranking scores live in the v3 bench, quality assertions live here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rankForInput, formatInjectionBlock } from '../src/memory/retrieval.js';
+import { rankForInput, formatInjectionBlock, selectCoordinationEntries } from '../src/memory/retrieval.js';
 import type { MemoryEntry } from '../src/memory/bank.js';
 
 function entry(content: string, opts: { id?: string; tier?: string; writer?: string; superseded?: boolean; forgotten?: boolean } = {}): MemoryEntry {
@@ -75,4 +75,22 @@ test('A1: injection fidelity — top-ranked gold survives into the injection tex
   const noise = Array.from({ length: 20 }, (_, i) => entry(`unrelated filler content number ${i}`, { id: `m_n${i}` }));
   const ranked = rankForInput([gold, ...noise], 'penicillin allergy');
   assert.ok(formatInjectionBlock(ranked).includes('penicillin'), 'top-5 is not enough — the prompt itself must carry it');
+});
+
+test('C2-1: deterministic coordination channel — tombstone/superseded extinction closes on EVERY injection path', () => {
+  // equivalence-class closure (round-2 xiaoc): memory life-death is a consume-side
+  // invariant over the whole injection equivalence class {associative, deterministic},
+  // not over one edge of it. The deterministic channel has no temporal annotation
+  // context, so superseded is extinction here — stricter than associative, correctly
+  const base = {
+    category: 'task-state',
+    trust_tier: 'owner_self',
+    recorded_at: new Date().toISOString(),
+  };
+  const alive = selectCoordinationEntries([{ ...base, content: 'live task' } as never]);
+  assert.equal(alive.length, 1, 'live coordination entry injects');
+  const dead = selectCoordinationEntries([{ ...base, content: 'dead task', forgotten: true } as never]);
+  assert.equal(dead.length, 0, 'tombstoned coordination entry extinct — deterministic path no longer the open edge');
+  const stale = selectCoordinationEntries([{ ...base, content: 'old truth', superseded: true } as never]);
+  assert.equal(stale.length, 0, 'superseded extinct on deterministic channel — unconditional injection cannot carry annotation');
 });

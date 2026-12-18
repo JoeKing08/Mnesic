@@ -145,7 +145,19 @@ test('SEAL conflict: bytes after seal fail-closed as fork evidence', () => {
   };
   const conflictReport = receiver.ingest([forged]);
   assert.ok(conflictReport.conflicts.length > 0);
-  assert.equal(receiver.isFailClosed(), true, 'fork evidence fail-closes the receiver');
+  // C3-1 semantics (round-3 signed shape): fork evidence freezes the ARTIFACT, never
+  // the receiver — punishment scope must match evidence scope, or one poisoned frame
+  // is whole-pipe DoS. Assert both halves: receiver alive, artifact frozen inert
+  assert.equal(receiver.isFailClosed(), false, 'artifact-scoped evidence must not kill the receiver');
+  const after = receiver.ingest([forged]);
+  assert.equal(after.accepted_artifacts.length, 0, 'frozen artifact refuses further bytes — inert for operator, never silently healed');
+  // other artifacts still flow — pipe availability survived the attack frame
+  const other: RepFrame[] = [
+    { op: 'REP_ANNOUNCE', space_id: 'bank', device_id: 'dev_sender', artifact_path: 'history/committed/mem_main/other.jsonl', kind: 'history_shard', declared_len: 4, sent_at: new Date().toISOString(), closure_ref: null, sealed: false, seal_sha256: undefined },
+    { op: 'REP_BYTES', artifact_path: 'history/committed/mem_main/other.jsonl', offset: 0, len: 4, bytes_b64: Buffer.from('good').toString('base64') },
+  ];
+  const otherReport = receiver.ingest(other);
+  assert.ok(otherReport.accepted_artifacts.length > 0, 'unrelated artifacts unaffected — single-frame DoS amplification dead');
 });
 
 test('flood: per-device open-artifact cap bounds disk consumption', () => {
@@ -355,4 +367,35 @@ test('decodeFrames resilience: malformed wire noise skips without killing the ba
   const decoded = decodeFrames(good + '{garbage-truncated\n' + good);
   assert.equal(decoded.frames.length, 2, 'good frames survive');
   assert.equal(decoded.errors.length, 1, 'noise reported not fatal');
+});
+
+test('C4-1: reserved presence//ctl/ prefixes inside a space are refused — channel identity forgery below the signature layer', async () => {
+  const { scanArtifacts } = await import('../src/profile/local-offline/replication.js');
+  const src = homeOf('src-reserved');
+  const root = spaceRoot(src);
+  fs.mkdirSync(path.join(root, 'presence'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'ctl', 'ack'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'presence', 'forged.jsonl'), 'evil');
+  fs.writeFileSync(path.join(root, 'ctl', 'ack', 'forged.json'), '{}');
+  const found = scanArtifacts(root);
+  assert.equal(found.filter((a) => a.artifact_path.startsWith('presence/')).length, 0, 'space-level presence/ never classified — reserved word is enforcement fact not comment wish');
+  assert.equal(found.filter((a) => a.artifact_path.startsWith('ctl/')).length, 0, 'space-level ctl/ never classified');
+  fs.rmSync(src, { recursive: true, force: true });
+});
+
+test('C4-2: completion hash mismatch tombstones the waterline — re-pull is the safe direction', () => {
+  const dst = homeOf('dst-mismatch');
+  const receiver = new ReplicationReceiver(dst);
+  // correct announce+seal, corrupted bytes — digest can never match
+  const frames: RepFrame[] = [
+    { op: 'REP_ANNOUNCE', space_id: 'bank', device_id: 'dev_sender', artifact_path: 'history/committed/mem_main/m.jsonl', kind: 'history_shard', declared_len: 4, sent_at: new Date().toISOString(), closure_ref: null, sealed: false, seal_sha256: undefined },
+    { op: 'REP_BYTES', artifact_path: 'history/committed/mem_main/m.jsonl', offset: 0, len: 4, bytes_b64: Buffer.from('dead').toString('base64') },
+    { op: 'REP_SEAL', artifact_path: 'history/committed/mem_main/m.jsonl', final_sha256: 'f'.repeat(64), byte_len: 4 },
+  ];
+  const report = receiver.ingest(frames);
+  assert.equal(report.completed_artifacts.length, 0, 'corrupt completion never migrates to inbox');
+  assert.ok(report.conflicts.some((c) => /completion_hash_mismatch/.test(c.reason)), 'mismatch is conflict evidence not silence');
+  const ledger = fs.readFileSync(path.join(dst, 'rep-waterline-ledger.jsonl'), 'utf8');
+  assert.ok(ledger.includes('"offset":0'), 'waterline tombstoned — sender re-pulls from zero, artifact unwedged');
+  fs.rmSync(dst, { recursive: true, force: true });
 });

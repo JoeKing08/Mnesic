@@ -313,10 +313,23 @@ async function main(): Promise<void> {
     // beat sequence is self-maintained: count existing lines as the next seq
     const fs2 = await import('node:fs');
     const path2 = await import('node:path');
+    // wave-5 time-window rotation repair (round-1 R1-1): the legacy single-file stream
+    // never exists anymore — seq derived from it collapsed to a constant 1, killing fork
+    // detection mathematics (same-seq-different-content is THE fork evidence). Derivation
+    // now enumerates every segment: seq = total beats across the whole chain + 1.
     let seq = 1;
     try {
-      const lines = fs2.readFileSync(path2.join(home, 'presence', `${identity.device_id}.jsonl`), 'utf8').split('\n').filter((l: string) => l.trim().length > 0 && !l.includes('"summary":true'));
-      seq = lines.length + 1;
+      const dir = path2.join(home, 'presence');
+      const segFiles = fs2.readdirSync(dir).filter((f: string) => f.startsWith(`${identity.device_id}.seg`) && f.endsWith('.jsonl'));
+      let total = 0;
+      for (const f of segFiles) {
+        total += fs2.readFileSync(path2.join(dir, f), 'utf8').split('\n').filter((l: string) => l.trim().length > 0 && !l.includes('"summary":true')).length;
+      }
+      // legacy pre-rotation stream counts too if it exists — migration residue
+      try {
+        total += fs2.readFileSync(path2.join(dir, `${identity.device_id}.jsonl`), 'utf8').split('\n').filter((l: string) => l.trim().length > 0).length;
+      } catch { /* no legacy stream — expected post-rotation */ }
+      seq = total + 1;
     } catch {
       seq = 1;
     }
