@@ -1178,14 +1178,14 @@ STEP 3 — extract facts one at a time.
 For EACH discrete durable fact in the current channel (user preferences, personal facts, decisions, project directions):
 - call memory_write with the fact as content
 - set tags to ["backfill", "<channel-name>"]
-- set importance: 900+ only for health/safety facts the user stated, 700-850 for explicit decisions, 400-700 for preferences, else 300
+- set importance: cap at 800 (birth writes physically cannot exceed 800 — critical facts are upgraded in a second stage); health/safety facts the user stated get 800, explicit decisions 700-800, preferences 400-700, else 300. Keep a list of every health/safety fact you wrote
 One memory_write call per fact. Do not batch. Do not merge facts.
 
 STEP 4 — repeat step 3 until the channel is exhausted.
 
 STEP 5 — move to the next channel, go back to step 2. When all channels are done, go to step 6.
 
-STEP 6 — report.
+STEP 6 — report. The report MUST list every health/safety fact from your kept list as upgrade candidates: these are the memories the user should review and confirm with memory_confirm_upgrade (confirmation YES) to place on the critical floor. Without that confirmation they stay below 850 — say so plainly.
 Output one line per channel: "<channel>: N facts written" or "<channel>: SKIPPED". Then stop.
 
 Rules: never invent facts you cannot point to in a channel. Never write the same fact twice — if unsure whether it is already written, write it anyway; the bank absorbs duplicates. Facts you are uncertain about still get written with lower importance.`;
