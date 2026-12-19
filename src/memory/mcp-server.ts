@@ -279,6 +279,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         turn_seq: { type: 'number', description: 'client-side monotonic turn counter, required' },
+        top_k: { type: 'number', description: 'fused recall breadth, default 5' },
         user_msg_digest: { type: 'string', description: 'short digest of the user message this turn' },
         prev_reply_digest: { type: 'string', description: 'digest of your previous reply (piggybacked)' },
         prev_reply_hash: { type: 'string', description: 'content hash of the previous digest — idempotency key' },
@@ -630,7 +631,6 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
     const due = staging.dueForDistillation(Date.now(), { turnRhythm: TURN_RHYTHM, idleMs: IDLE_MS });
     for (const bucket of due) {
       const transcript = staging.transcriptOf(bucket);
-      staging.markDistilled(bucket.key); // mark first — a failed run leaves honest extraction_status, never loops forever on a poisoned bucket
       void distillTranscript(bank, transcript, {
         // nail-1: promotion MUST sign with the delegate sub-identity — the signing key
         // states 'who signed', and promotion content semantically originates from
@@ -640,11 +640,42 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
         // sits level with organic memories, never crushes them.
         ...(isEdgeChannel ? { importanceCap: 500 } : {}),
       }).then((r) => {
+        // xiaoc round-1 A-ruling corrected shape: the distiller absorbs endpoint failures
+        // into extraction_status by design (it never throws for a 500) — so RETRYABILITY
+        // LIVES IN THE STATUS, not the rejection. endpoint_error/parse_error are transient-
+        // shaped: consume an attempt, stay undistilled, retry next window. disabled means
+        // the operator never configured an endpoint — nothing to retry against, settle
+        // honest. ok/empty are completed work.
+        if (r.extraction_status === 'endpoint_error' || r.extraction_status === 'parse_error') {
+          bucket.attempts += 1;
+          if (bucket.attempts >= 3) {
+            bucket.permanent_failure = `extraction ${r.extraction_status} x${bucket.attempts}`;
+            staging.markDistilled(bucket.key);
+            console.error(`memory-mcp: PERMANENT FAILURE distilling bucket ${bucket.key} after ${bucket.attempts} attempts (${r.extraction_status}) — bucket content stays OUT of the bank; operator intervention required`);
+          } else {
+            console.error(`memory-mcp: distillation of bucket ${bucket.key} ${r.extraction_status} (attempt ${bucket.attempts}/3, retry next trigger window)`);
+          }
+          return;
+        }
+        staging.markDistilled(bucket.key);
         if (r.written.length > 0 || r.rejected.length > 0) {
           console.error(`memory-mcp: distillation bucket ${bucket.key}: ${r.written.length} promoted, ${r.rejected.length} rejected, extraction=${r.extraction_status}`);
         }
       }).catch((err) => {
-        console.error(`memory-mcp: distillation of bucket ${bucket.key} failed (delay-never-death, retry next window): ${err instanceof Error ? err.message : String(err)}`);
+        // bounded retry <=3 (xiaoc round-1 A+J merged): transient failure retries next
+        // trigger window because distilled stays false; exhaustion is permanent_failure,
+        // loud and honest. The catch itself is ALSO the unhandled-rejection wall — an
+        // escaped rejection here would crash the whole daemon process, and daemon value
+        // is availability (spec section 4 best-effort doctrine).
+        bucket.attempts += 1;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (bucket.attempts >= 3) {
+          bucket.permanent_failure = msg;
+          staging.markDistilled(bucket.key);
+          console.error(`memory-mcp: PERMANENT FAILURE distilling bucket ${bucket.key} after ${bucket.attempts} attempts: ${msg} — bucket content stays OUT of the bank; operator intervention required`);
+        } else {
+          console.error(`memory-mcp: distillation of bucket ${bucket.key} failed (attempt ${bucket.attempts}/3, retry next trigger window): ${msg}`);
+        }
       });
     }
   }
@@ -660,8 +691,16 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
   }
   function egressRedactText(text: string): string {
     if (!isEdgeChannel) return text;
-    // detection-shaped patterns replaced with a fixed tombstone — never echo the material
-    return text.replace(/(gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})/g, '[REDACTED-EGRESS]');
+    // five families minimum (xiaoc round-1 C-ruling): the threat model is owner-mistake-
+    // driven leakage — the owner stored a key once and forgot to categorize it. Missing
+    // standard shapes is residual-protection theater; over-redaction costs recall quality,
+    // under-redaction costs real keys in cloud hosts. Asymmetric, no argument space.
+    return text
+      .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED-EGRESS]')
+      .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g, '[REDACTED-EGRESS]')
+      .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b/g, '[REDACTED-EGRESS]')
+      .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b/gi, '[REDACTED-EGRESS]')
+      .replace(/\b[0-9a-f]{64,}\b/gi, '[REDACTED-EGRESS]')
   }
   return async function handleToolCall(name: string, args: Record<string, unknown>): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
     try {
@@ -1059,7 +1098,7 @@ ${fenced}`,
           if (finalDigest) {
             const cur = staging.get(sessionKey);
             const nextSeq = cur && cur.turns.length > 0 ? Math.max(...cur.turns.map((t) => t.turn_seq)) + 1 : 1;
-            staging.ingest(sessionKey, { turn_seq: nextSeq, user_msg_digest: `[final reply digest] ${finalDigest.slice(0, 2000)}` });
+            staging.ingest(sessionKey, { turn_seq: nextSeq, user_msg_digest: `[final reply digest] ${finalDigest.slice(0, 2000)}`, close_origin: true });
           }
           const closed = staging.close(sessionKey);
           fireDueDistillation();

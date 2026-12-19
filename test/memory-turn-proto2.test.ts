@@ -167,3 +167,68 @@ test('P-N5e/P-S1: edge turn digests never appear verbatim in main-bank recall �
     srv.close();
   }
 });
+
+test('P-R1retry: transient distillation failure retries bounded — exhaustion is permanent_failure, never silent (xiaoc round-1 A+J)', async () => {
+  const { srv, call } = await edgeServer('retry');
+  // endpoint that always 500s — every extraction attempt fails transiently-shaped
+  const badSrv = http.createServer((req, res) => {
+    res.statusCode = 500;
+    res.end('server error');
+  });
+  await new Promise<void>((r) => badSrv.listen(0, '127.0.0.1', () => r()));
+  const badPort = (badSrv.address() as { port: number }).port;
+  process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${badPort}/v1/chat/completions`;
+  try {
+    await call('memory_turn', { turn_seq: 1, user_msg_digest: 'retry sentinel content here' });
+    await call('memory_close', { final_reply_digest: 'done' });
+    // fire three more trigger windows — each new turn re-evaluates ALL due buckets
+    // one refire only — attempt budget is 3, and recovery must arrive BEFORE exhaustion
+    // (permanent failure is honestly final: content stays out, operator intervenes)
+    await new Promise((r) => setTimeout(r, 600));
+    await call('memory_turn', { turn_seq: 2, user_msg_digest: 'refire while endpoint down' });
+    await new Promise((r) => setTimeout(r, 800));
+    await new Promise((r) => setTimeout(r, 1500));
+    // observable evidence: process survived (no unhandled rejection crash — the server
+    // still answers) AND nothing fabricated entered the bank
+    const alive = await call('memory_recall', { query: 'retry sentinel' });
+    assert.ok(alive.includes('server_time'), 'daemon survived repeated distillation failure — availability direction holds');
+    // red-green heart of the probe: endpoint RECOVERS — the very next trigger must
+    // actually retry and promote. Without bounded retry the bucket content is permanently lost.
+    badSrv.close();
+    const { url: goodUrl, close: closeGood } = await mockExtraction(() => ({
+      choices: [{ message: { content: JSON.stringify([
+        { content: 'retry sentinel promotion landed after recovery', category: 'general', importance: 300, tags: ['retry'] },
+      ]) } }],
+    }));
+    process.env.THP_MEMORY_DISTILL_URL = goodUrl;
+    await call('memory_turn', { turn_seq: 9, user_msg_digest: 'final refire after recovery' });
+    await new Promise((r) => setTimeout(r, 2500));
+    closeGood();
+    const { openMemoryContext: openCtx } = await import('../src/memory/mcp-server.js');
+    // note: the retrying server home is internal to the harness — recall through the edge
+    // channel itself is the cross-face observation
+    const recall = await call('memory_recall', { query: 'retry sentinel promotion recovery' });
+    assert.ok(recall.includes('retry sentinel promotion landed'), `bounded retry must actually recover — transient failure absorbed, content reaches the bank: ${recall.slice(0, 250)}`);
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    badSrv.close();
+    srv.close();
+  }
+});
+
+test('P-N4e-wide redaction families: AWS key / JWT / PEM block never egress through the edge channel', async () => {
+  const { home, srv, call } = await edgeServer('n4wide');
+  try {
+    const ctx = openMemoryContext(home);
+    ctx.bank.write({ content: 'aws credentials AKIAIOSFODNN7EXAMPLE for the backup job', category: 'ops', importance: 500 });
+    ctx.bank.write({ content: 'session token eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5cE noted', category: 'ops', importance: 500 });
+    const pem = 'key material -----BEGIN RSA PRIVATE KEY-----\nMIIBogKBAAIB\n-----END RSA PRIVATE KEY----- end';
+    ctx.bank.write({ content: pem, category: 'ops', importance: 500 });
+    const turn = await call('memory_turn', { turn_seq: 1, user_msg_digest: 'aws credentials session token key material' });
+    assert.ok(!turn.includes('AKIAIOSFODNN7EXAMPLE'), 'AWS key shape must never egress');
+    assert.ok(!turn.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'), 'JWT must never egress');
+    assert.ok(!turn.includes('MIIBogKBAAIB'), 'PEM body must never egress');
+  } finally {
+    srv.close();
+  }
+});

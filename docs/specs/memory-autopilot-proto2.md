@@ -85,6 +85,8 @@ edge-ingress 的 distiller 擢升写入**必须铸 delegation 子身份签名**�
 
 实证：`distiller.ts:251` 仪式墙 importance>=850，cap 849——800-849 有缝，operator 显式决定类记忆（700-850）恰住此区间。处方：擢升路径 dup-update **命中 importance>500 的既有记忆时机械拒绝更新**，降级为新建条目**不带 supersedes**——双条目独立共存，重复关系用非破坏性 related/conflict 标注（冲突分支有不被隐藏的保护语义，`bank.ts:1623-1625` 在案）。
 
+> 修正案 2026-12-20（小C round-1 裁决）：本缝闭合**universal 适用**不只 edge 路径——edge 存在后任何 transcript 都可能是对抗载具，本地提炼同样是模型中介推断；方向符合 core freeze 教义'更 general 更纯'。
+
 **禁止 supersedes 的论据**：superseded 非 tip 修订在 live-view scan 被隐藏（`bank.ts:1625`）——supersedes 不是中性版本标记，是召回遮蔽机器。攻击者种近似内容→dup-update→新建低权+supersedes→原记忆召回消失=压制+替换双得。真合并是 operator human 仪式的权，不是 distiller 的权。
 
 ### 钉3：edge importance cap 500
@@ -96,7 +98,9 @@ cap 800 是安慰剂：operator 日常写 300-500，攻击者顶格 800 在 reca
 传输形态锚（stdio/HTTP）会被 tunnel 骗。更硬的锚：**认证凭证身份**——每宿主集成独立凭证（ChatGPT-tunnel/Grok/Gemini 各一），egress 等级 = 该凭证注册时 operator 显式配置。机械且不可被 session 自申报伪造。
 
 - fail-closed 方向：edge 凭证错配进本地 harness=egress 降档，良性。
-- **operator 纪律（进 skill 文档）**：本地凭证永不进任何云配置——凭证若存云端集成配置即云持。
+- > 诚实边界补记 2026-12-20（小C round-2 观察归档）：egress redaction 的 64+hex 族与系统自体 digest（artifact hash/证据链引用）撞型——云宿主侧 recall 载荷里这些 digest 被打码，**审计交叉引用断链是知情接受的已知成本**（密钥泄漏 >> 引用断链的不对称论证成立）。备选形状：digest 词表豁免（桶内已知 hash 不打码）——立案不做，operator 反馈断链真碍事时再议。
+
+**operator 纪律（进 skill 文档）**：本地凭证永不进任何云配置——凭证若存云端集成配置即云持。
 - 诚实边界写进文档：物理上无法证明字节不到云——"stdio=local"的正确语义是"交付给本地进程"，该进程下游再披露不在服务端物理射程。
 
 **egress 过滤分层**：edge 通道召回集排除 secret 分类 + operator 标记 no-egress 条目；召回结果过 redaction 层（密钥材料/token 形态字符串永不出站，纵深防御）。

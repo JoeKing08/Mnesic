@@ -61,3 +61,12 @@ test('trigger evaluation: count rhythm, idle timeout, close signal — the only 
   st2.markDistilled('idle-sess');
   assert.equal(st2.dueForDistillation(now, { turnRhythm: 50, idleMs: 600_000 }).length, 0);
 });
+
+test('close_origin synthetic turns are auditable in the transcript (xiaoc round-1 B-ruling)', () => {
+  const st = new TurnStaging();
+  st.ingest('s', { turn_seq: 1, user_msg_digest: 'real turn' });
+  st.ingest('s', { turn_seq: 2, user_msg_digest: '[final reply digest] wrap', close_origin: true });
+  const t = st.transcriptOf(st.get('s')!);
+  assert.ok(t.includes('CLOSE_ORIGIN synthetic-final'), 'synthetic close turn must be marked — gap accounting semantics otherwise dilute');
+  assert.ok(!t.split('\n')[0].includes('CLOSE_ORIGIN'), 'real turns carry no such mark');
+});

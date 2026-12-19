@@ -18,6 +18,10 @@ export interface StagedTurn {
   prev_reply_digest?: string;
   prev_reply_hash?: string;
   event_hint?: 'task_state_change' | 'decision' | 'bugfix_green' | 'none';
+  /** xiaoc round-1 B-ruling: memory_close synthesizes a final turn — it MUST carry this
+   *  marker so audit can tell real turns from close-completion. Gap accounting semantics
+   *  dilute if synthetic turns look identical to real ones. */
+  close_origin?: boolean;
   received_at: string; // server-side, authoritative
   client_ts?: string;  // self-asserted, diagnostic only
 }
@@ -32,6 +36,12 @@ export interface Bucket {
   last_seen: string;
   closed: boolean;
   distilled: boolean;
+  /** xiaoc round-1 A-ruling bounded retry: transient extraction failure must NOT mean
+   *  the bucket never reaches the bank, and a poisoned bucket must NOT loop forever.
+   *  attempts <= 3 absorbs transient failure; exhaustion is permanent_failure, honest
+   *  and loud — both directions fail-safe. */
+  attempts: number;
+  permanent_failure?: string;
 }
 
 export interface IngestResult {
@@ -62,6 +72,7 @@ export class TurnStaging {
         last_seen: now,
         closed: false,
         distilled: false,
+        attempts: 0,
       };
       this.buckets.set(key, b);
     }
@@ -127,7 +138,7 @@ export class TurnStaging {
   transcriptOf(b: Bucket): string {
     const lines: string[] = [];
     for (const t of b.turns) {
-      lines.push(`[turn ${t.turn_seq} @ ${t.received_at}] user: ${t.user_msg_digest}`);
+      lines.push(`[turn ${t.turn_seq} @ ${t.received_at}${t.close_origin ? ' CLOSE_ORIGIN synthetic-final' : ''}] user: ${t.user_msg_digest}`);
       if (t.prev_reply_digest) lines.push(`[turn ${t.turn_seq}] assistant(prev): ${t.prev_reply_digest}`);
       const gap = b.gaps.find((g) => g.before_seq === t.turn_seq);
       if (gap) lines.push(`[GAP: turns ${gap.after_seq + 1}..${gap.before_seq - 1} missing — distillation weight reduced honestly]`);
