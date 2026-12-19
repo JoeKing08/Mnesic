@@ -55,7 +55,17 @@ async function main(): Promise<void> {
     console.log('usage: memory-sync <init|device|export|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation'].includes(verb)) fail(`unknown verb: ${verb}`);
+
+  if (verb === 'federation') {
+    // wave-6 P0 (signed pipe-orchestration v1.0 §9): the production orchestration loop —
+    // pipe mechanisms wave-5 built finally get their carrier. Foreground daemon v1;
+    // supervision is the operator's choice. `--once` runs a single cycle for
+    // diagnostics and tests
+    const { runOrchestratorLoop } = await import('../profile/local-offline/orchestration.js');
+    runOrchestratorLoop(home, { once: args.includes('--once') });
+    return;
+  }
   const { engine, bank } = openBank(home);
 
   if (verb === 'device') {

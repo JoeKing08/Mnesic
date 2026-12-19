@@ -1,0 +1,96 @@
+{
+  "spec": "pipe-orchestration-wave6 v1.0 (signed)",
+  "clauses": [
+    {
+      "id": "S1-not-bank-citizen",
+      "summary": "orchestrator never imports bank/txn-engine write paths — whitelist enforced",
+      "evidence": "import-whitelist",
+      "module": "src/profile/local-offline/orchestration.ts",
+      "whitelist": [
+        "./replication.js:ReplicationSender",
+        "./replication.js:ReplicationReceiver",
+        "./replication.js:decodeFrames",
+        "./replication.js:emitAckArtifact",
+        "./replication.js:drainCtlInbox",
+        "./replication.js:gcAckArtifacts",
+        "./replication.js:quorumAcked",
+        "./crypto-keys.js:loadOrCreateDeviceIdentity",
+        "../../memory/instance-cert.js:bootstrapInstance",
+        "../../memory/instance-cert.js:verifyInstanceCert",
+        "../../memory/instance-cert.js:signAsInstance",
+        "node:fs:default",
+        "node:path:default",
+        "./replication.js:RepFrame",
+        "./replication.js:RepAck",
+        "../../memory/instance-cert.js:BootstrappedInstance",
+        "node:fs:fs",
+        "node:path:path"
+      ]
+    },
+    {
+      "id": "S35-per-bank-scope",
+      "summary": "replication routing per-(bank,peer) closed set — default closed",
+      "evidence": "grep",
+      "pattern": "registryFor\\(this\\.config, b\\)",
+      "globs": [
+        "src/profile/local-offline/orchestration.ts"
+      ]
+    },
+    {
+      "id": "S6-registryFor-single-source",
+      "summary": "quorum registry and emit routing derive from the same registryFor function",
+      "evidence": "grep",
+      "pattern": "registryFor\\(this\\.config, bank\\)",
+      "globs": [
+        "src/profile/local-offline/orchestration.ts"
+      ]
+    },
+    {
+      "id": "S5-instance-witness",
+      "summary": "orchestrator-dedicated instance signs acks — daemon death equals key death",
+      "evidence": "grep",
+      "pattern": "bootstrapInstance",
+      "globs": [
+        "src/profile/local-offline/orchestration.ts"
+      ]
+    },
+    {
+      "id": "amendment-empty-registry-false",
+      "summary": "empty-registry quorum evaluates FALSE — vacuous truth never authorizes deletion",
+      "evidence": "grep",
+      "pattern": "registry.length === 0",
+      "globs": [
+        "src/profile/local-offline/orchestration.ts",
+        "src/profile/local-offline/replication.ts"
+      ]
+    },
+    {
+      "id": "S7-retention-wiring",
+      "summary": "retention sweep wired into the cycle — quorum or TTL per kind",
+      "evidence": "grep",
+      "pattern": "retentionSweep",
+      "globs": [
+        "src/profile/local-offline/orchestration.ts"
+      ]
+    },
+    {
+      "id": "S8-gc-wiring",
+      "summary": "ack gc wired into the cycle",
+      "evidence": "grep",
+      "pattern": "gcAckArtifacts",
+      "globs": [
+        "src/profile/local-offline/orchestration.ts"
+      ]
+    },
+    {
+      "id": "S4-lag-inequality",
+      "summary": "lag bound 6min vs liveness window 30min margin 5x — config must keep cycle+window < freshWindow/3",
+      "evidence": "manual"
+    },
+    {
+      "id": "S36-egress-physical-boundary",
+      "summary": "egress dir physical access boundary IS the federation trust boundary — operator per-peer egress or accept metadata exposure",
+      "evidence": "manual"
+    }
+  ]
+}
