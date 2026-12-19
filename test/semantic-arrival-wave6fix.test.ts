@@ -181,3 +181,71 @@ test('P6e genesis visibility: ignition without ceremony echoes GENESIS PENDING i
     fs.rmSync(hB, { recursive: true, force: true });
   }
 });
+
+test('P6f once end-to-end: driver assembly face — runOrchestratorLoop(once) actually fires afterCycle and the envelope lands', async () => {
+  // acceptance condition （小C): unit-green closure proves nothing about ASSEMBLY —
+  // this probe exercises the exact production wiring: once-mode loop + injected
+  // ignition, and verifies semantic arrival through the assembled path alone.
+  const hA = homeOf('fA');
+  const hB = homeOf('fB');
+  try {
+    const engA = engineOf(hA);
+    const bankA = new MemoryBank(engA);
+    bankA.write({ content: 'p6f assembly probe fact', importance: 500, category: 'fact' });
+    const engB = engineOf(hB);
+    const idA = engA.identity.device_id;
+    const idB = engB.identity.device_id;
+    writeFed(hA, [{ peer_device_id: idB, egress_dir: path.join(hB, 'federation-ingress', idA), banks: ['bank'] }]);
+    writeFed(hB, [{ peer_device_id: idA, egress_dir: path.join(hA, 'federation-ingress', idB), banks: ['bank'] }]);
+    pinTrustedDeviceKey(hB, {
+      device_id: idA, namespace_id: 'memory', space_id: 'bank',
+      public_key_spki_b64: engA.identity.public_key_spki_b64, status: 'active',
+    } as never);
+    recordGenesisCeremony(hB, { consent_only: true } as never);
+
+    const { runOrchestratorLoop } = await import('../src/profile/local-offline/orchestration.js');
+    runOrchestratorLoop(hA, { once: true, cycleMs: 30_000 }); // A emits (no hook needed on sender)
+    runOrchestratorLoop(hB, { once: true, cycleMs: 30_000, afterCycle: activationIgnition(hB, engB) }); // B ingests + ignition fires through assembly
+
+    const bankB = new MemoryBank(engB);
+    assert.ok(
+      bankB.scan({}).length > 0,
+      'assembly-level semantic arrival: once-mode loop + injected ignition — the wiring itself is what this probe proves',
+    );
+  } finally {
+    fs.rmSync(hA, { recursive: true, force: true });
+    fs.rmSync(hB, { recursive: true, force: true });
+  }
+});
+
+test('P6g hook-error structural visibility: throwing afterCycle lands in report.errors, loop survives', async () => {
+  // acceptance clause （小C): hook failure must be a structurally visible error —
+  // errors array carries it, and the loop continues regardless
+  const hB = homeOf('gB2');
+  try {
+    engineOf(hB);
+    writeFed(hB, []);
+    const { runOrchestratorLoop } = await import('../src/profile/local-offline/orchestration.js');
+    const captured: string[] = [];
+    const orig = process.stderr.write.bind(process.stderr);
+    (process.stderr as { write: typeof process.stderr.write }).write = ((chunk: unknown) => {
+      captured.push(String(chunk));
+      return true;
+    }) as never;
+    try {
+      runOrchestratorLoop(hB, {
+        once: true,
+        cycleMs: 30_000,
+        afterCycle: () => { throw new Error('probe-hook-explosion'); },
+      });
+    } finally {
+      (process.stderr as { write: typeof process.stderr.write }).write = orig;
+    }
+    const cycleLine = captured.find((c) => c.includes('[orchestrator] cycle'));
+    assert.ok(cycleLine, 'loop survived the exploding hook — delay never death');
+    assert.ok(/errors=[1-9]/.test(cycleLine!), 'hook error structurally visible in the report line — never log noise');
+    assert.ok(captured.some((c) => c.includes('probe-hook-explosion')), 'dual evidence: stderr carries it too (feature, never deduplicate)');
+  } finally {
+    fs.rmSync(hB, { recursive: true, force: true });
+  }
+});

@@ -417,17 +417,21 @@ export function runOrchestratorLoop(homeDir: string, opts: { once?: boolean; cyc
         badCount += fs.readdirSync(path.join(homeDir, 'federation-ingress', peer.peer_device_id)).filter((f) => f.endsWith('.bad')).length;
       } catch { /* no ingress yet */ }
     }
-    process.stderr.write(`[orchestrator] cycle ${report.cycle}: emit=${report.emitted_frames} ingest=${report.ingested_frames} acks=${report.acks_emitted} retention=${report.retention_deleted} gc=${report.gc_collected} errors=${report.errors.length} bad_batches=${badCount}` + '\n');
-    // D3 signed v0.2: dependency-injected ignition hook. This layer knows only that a
-    // callback exists — the memory layer injects activation-scan ignition from the
-    // driver. A throwing hook must never kill the loop: failure direction is delay.
+    // D3 signed v0.2 + acceptance clause: the hook fires after the cycle's work and
+    // BEFORE the report line is written, so hook errors land in report.errors — a
+    // structurally visible error, never log noise. Isolation and contract guard
+    // different attack faces: caller contract guards 'ignition forgotten to catch',
+    // loop isolation guards 'any callback killing the daemon'. Both layers stay;
+    // dual evidence in report and stderr is a feature, never deduplicate it.
     if (opts.afterCycle) {
       try {
         opts.afterCycle();
       } catch (err) {
+        report.errors.push(`afterCycle hook: ${String((err as Error).message).slice(0, 160)}`);
         process.stderr.write(`[orchestrator] afterCycle hook error (isolated, loop continues): ${String((err as Error).message).slice(0, 160)}\n`);
       }
     }
+    process.stderr.write(`[orchestrator] cycle ${report.cycle}: emit=${report.emitted_frames} ingest=${report.ingested_frames} acks=${report.acks_emitted} retention=${report.retention_deleted} gc=${report.gc_collected} errors=${report.errors.length} bad_batches=${badCount}` + '\n');
   };
   tick();
   if (opts.once) return;
