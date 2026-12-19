@@ -628,8 +628,34 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
   // mechanical trigger distillation — the ONLY three triggers the spec allows.
   // errors are delay-never-death: logged loud, bucket retried next trigger window.
   const distillationInFlight = new Set<string>();
+  // idle-trigger reality (self-audit round-4 preview): evaluating triggers only inside
+  // tool calls makes the idle timeout FICTIONAL — after the last turn of a session no
+  // call ever arrives, so nothing ever fires. The spec's idle trigger is time-shaped by
+  // definition; a timer is the only honest implementation. unref'd so it never holds the
+  // process hostage; one timer per staging machine, not per handler (multi-label servers
+  // share the singleton).
+  const stagingWithTimer = staging as TurnStaging & { __idleTimer?: ReturnType<typeof setInterval>; __fireFns?: Set<() => void> };
+  if (!stagingWithTimer.__fireFns) stagingWithTimer.__fireFns = new Set();
+  stagingWithTimer.__fireFns.add(fireDueDistillation);
+  if (!stagingWithTimer.__idleTimer) {
+    stagingWithTimer.__idleTimer = setInterval(() => {
+      for (const fire of stagingWithTimer.__fireFns ?? []) {
+        try {
+          fire();
+        } catch (err) {
+          console.error(`memory-mcp: idle distillation sweep error (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }, 60_000);
+    stagingWithTimer.__idleTimer.unref?.();
+  }
   function fireDueDistillation(): void {
-    const due = staging.dueForDistillation(Date.now(), { turnRhythm: TURN_RHYTHM, idleMs: IDLE_MS });
+    const due = staging
+      .dueForDistillation(Date.now(), { turnRhythm: TURN_RHYTHM, idleMs: IDLE_MS })
+      // multi-label servers share one staging machine: each handler distills ONLY its own
+      // channel's buckets — cross-handler firing would sign label-B content with label-A's
+      // certificate, and audit attribution is the entire point of per-label channels.
+      .filter((b) => b.key.startsWith(`${sessionBase}#`));
     for (const bucket of due) {
       // concurrent-trigger race (self-audit round-3 preview): two parallel memory_turns both
       // evaluate due buckets before either distillation completes — without an in-flight
