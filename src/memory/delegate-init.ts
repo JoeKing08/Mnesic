@@ -145,6 +145,107 @@ export function initDelegate(homeDir: string, options: {
   };
 }
 
+
+/**
+ * wave-7 P-B: birth a remote-MCP channel identity. The channel is an external input
+ * face with no device identity of its own — writes entering through it are signed by
+ * this delegate key and capped at remote_delegated by mechanism (trust.ts H1 cap),
+ * never higher, no matter what any cert claims. One identity per label so audit
+ * attribution keeps channel granularity (M2): which conduit a write arrived through
+ * is exactly the label on its signer's device id.
+ */
+export function initRemoteChannel(homeDir: string, label: string, options: {
+  days?: number;
+  nowIso?: string;
+} = {}): DelegateInitResult {
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(label)) {
+    throw new Error('label must be lowercase alnum-dash, 1-32 chars — it becomes part of the pinned device id');
+  }
+  const owner = loadOrCreateDeviceIdentity(homeDir);
+  const deviceId = `remote-mcp-host-${label}`;
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const delegateIdentity = {
+    device_id: deviceId,
+    public_key_spki_b64: Buffer.from(publicKey.export({ type: 'spki', format: 'der' })).toString('base64'),
+    private_key_pkcs8_b64: Buffer.from(privateKey.export({ type: 'pkcs8', format: 'der' })).toString('base64'),
+    created_at: new Date().toISOString(),
+  };
+  const nowIso = options.nowIso ?? new Date().toISOString();
+  const expiresAt = options.days && options.days > 0
+    ? new Date(Date.parse(nowIso) + options.days * 86400000).toISOString()
+    : null;
+  const unsigned = {
+    schema_version: 1 as const,
+    cert_id: newId('delg', 8),
+    delegate_device_id: deviceId,
+    delegate_public_key_spki_b64: delegateIdentity.public_key_spki_b64,
+    owner_device_id: owner.device_id,
+    owner_public_key_spki_b64: owner.public_key_spki_b64,
+    scope: {
+      namespaces: ['memory'],
+      operation_kinds: ['mem:write', 'mem:update', 'mem:projection', 'mem:forget', 'mem:pending-erasure'],
+      tier_ceiling: 'remote_delegated' as MemoryTrustTier,
+      channel_class: 'remote-mcp' as const,
+      channel_label: label,
+    },
+    issued_at: nowIso,
+    expires_at: expiresAt,
+    revocation_check: 'trusted-keys-presence' as const,
+  };
+  const ownerPriv = crypto.createPrivateKey({
+    key: Buffer.from(owner.private_key_pkcs8_b64, 'base64'),
+    format: 'der',
+    type: 'pkcs8',
+  });
+  const signature = crypto.sign(null, Buffer.from(canonicalJson(unsigned), 'utf8'), ownerPriv);
+  const cert: DelegationCertificate = { ...unsigned, signature_b64: signature.toString('base64') };
+
+  pinTrustedDeviceKey(homeDir, {
+    device_id: deviceId,
+    public_key_spki_b64: delegateIdentity.public_key_spki_b64,
+    namespace_id: 'memory',
+    space_id: 'bank',
+    status: 'active',
+  });
+
+  const dir = path.join(homeDir, 'delegate');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const identityPath = path.join(dir, `remote-mcp-${label}-identity.json`);
+  const certPath = path.join(dir, `remote-mcp-${label}-cert.json`);
+  fs.writeFileSync(identityPath, JSON.stringify(delegateIdentity, null, 2), { mode: 0o600 });
+  fs.writeFileSync(certPath, JSON.stringify(cert, null, 2), { mode: 0o600 });
+
+  const engine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
+  const bank = new MemoryBank(engine);
+  bank.endorseDelegation(cert);
+
+  return {
+    delegate_device_id: deviceId,
+    cert_id: cert.cert_id,
+    expires_at: expiresAt,
+    identity_path: identityPath,
+    cert_path: certPath,
+  };
+}
+
+export function loadRemoteChannel(homeDir: string, label: string): {
+  identity: { device_id: string; public_key_spki_b64: string; private_key_pkcs8_b64: string; created_at: string };
+  cert: DelegationCertificate;
+} {
+  const dir = path.join(homeDir, 'delegate');
+  const identityPath = path.join(dir, `remote-mcp-${label}-identity.json`);
+  const certPath = path.join(dir, `remote-mcp-${label}-cert.json`);
+  if (!fs.existsSync(identityPath) || !fs.existsSync(certPath)) {
+    throw new Error(
+      `remote channel '${label}' not initialized — run: memory-sync remote-init --home <dir> --label ${label}`,
+    );
+  }
+  return {
+    identity: JSON.parse(fs.readFileSync(identityPath, 'utf8')),
+    cert: JSON.parse(fs.readFileSync(certPath, 'utf8')),
+  };
+}
+
 export function loadDelegation(homeDir: string): {
   identity: { device_id: string; public_key_spki_b64: string; private_key_pkcs8_b64: string; created_at: string };
   cert: DelegationCertificate;

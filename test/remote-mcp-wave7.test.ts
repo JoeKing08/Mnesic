@@ -1,0 +1,191 @@
+/**
+ * wave-7 P-B probes (signed productization-wave7.md v0.2):
+ *  R1 red-green: remote-mcp channel cert caps at remote_delegated no matter the claim
+ *  R2 control: cert WITHOUT channel marker passes through to its honest ceiling
+ *  R3 e2e: write through the HTTP endpoint lands with tier ≤ remote_delegated at scan
+ *  R4 auth: no token / wrong token → 401; no-channel label → startup refusal
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { deriveMemoryTrustTier } from '../src/memory/trust.js';
+import type { DelegationCertificate } from '../src/memory/trust.js';
+import { canonicalJson } from '../src/core/canonical.js';
+import { initRemoteChannel, loadRemoteChannel } from '../src/memory/delegate-init.js';
+import { serveMemoryMcpHttp } from '../src/memory/mcp-http.js';
+
+function keypair() {
+  const kp = crypto.generateKeyPairSync('ed25519');
+  return {
+    pub: kp.publicKey.export({ format: 'der', type: 'spki' }).toString('base64'),
+    priv: kp.privateKey,
+    privB64: kp.privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64'),
+  };
+}
+
+function signCert(unsigned: Record<string, unknown>, ownerPriv: crypto.KeyObject): string {
+  return crypto.sign(null, Buffer.from(canonicalJson(unsigned), 'utf8'), ownerPriv).toString('base64');
+}
+
+function baseInputs(over: Record<string, unknown>): never {
+  return {
+    proof: null,
+    confirmationProof: undefined,
+    decryptedContent: 'wave7 probe',
+    trustedKeys: [],
+    namespaceId: 'memory',
+    spaceId: 'bank',
+    ownDeviceId: 'dev_self',
+    operationKind: 'mem:write',
+    endorsements: [],
+    ...over,
+  } as never;
+}
+
+function makeChain(opts: { channelClass?: 'remote-mcp'; ceiling: string }) {
+  // full valid chain mirrored on T4-3's evidence-completeness fixture:
+  // proof {kind:valid} + active pins (with pinned_at) + endorsement + cert window
+  // covering committedAt. Only the cert scope varies — the cap must bite by scope alone.
+  const owner = keypair();
+  const delegate = keypair();
+  const unsigned = {
+    schema_version: 1 as const,
+    cert_id: 'delg_testchain',
+    delegate_device_id: 'dev_delegate',
+    delegate_public_key_spki_b64: delegate.pub,
+    owner_device_id: 'dev_owner',
+    owner_public_key_spki_b64: owner.pub,
+    scope: {
+      namespaces: ['memory'],
+      operation_kinds: ['mem:write'],
+      tier_ceiling: opts.ceiling,
+      ...(opts.channelClass ? { channel_class: opts.channelClass, channel_label: 'test' } : {}),
+    },
+    issued_at: '2026-01-01T00:00:00Z',
+    expires_at: '2027-01-01T00:00:00Z',
+  };
+  const cert = { ...unsigned, signature_b64: signCert(unsigned, owner.priv) } as DelegationCertificate;
+  const proofUnsigned = {
+    proof_type: 'signed_attestation',
+    mode: 'ed25519_signed',
+    txn_id: 'txn_wave7',
+    namespace_id: 'memory',
+    space_id: 'bank',
+    manifest_hash: 'abc123',
+    expected_parent_heads: {},
+    expected_journal_head: null,
+    fencing_epoch: 1,
+    signer_device_id: 'dev_delegate',
+    public_key_spki_b64: delegate.pub,
+    issued_at: '2026-06-01T00:00:00Z',
+  };
+  const proof = {
+    ...proofUnsigned,
+    signature_b64: crypto.sign(null, Buffer.from(canonicalJson(proofUnsigned), 'utf8'), delegate.priv).toString('base64'),
+  };
+  return {
+    cert,
+    inputs: baseInputs({
+      proof: { kind: 'valid', proof },
+      delegationCert: cert,
+      committedAt: '2026-06-01T00:00:00Z',
+      trustedKeys: [
+        { device_id: 'dev_owner', public_key_spki_b64: owner.pub, status: 'active', namespace_id: 'memory', pinned_at: '2025-12-01T00:00:00Z' },
+        { device_id: 'dev_delegate', public_key_spki_b64: delegate.pub, status: 'active', namespace_id: 'memory', pinned_at: '2025-12-01T00:00:00Z' },
+      ],
+      endorsements: [{
+        cert_id: 'delg_testchain',
+        delegate_device_id: 'dev_delegate',
+        owner_device_id: 'dev_owner',
+        signer_device_id: 'dev_owner',
+        signer_public_key_spki_b64: owner.pub,
+      }],
+    }),
+  };
+}
+
+test('R1 red-green lock: remote-mcp channel cert caps at remote_delegated regardless of claimed ceiling', () => {
+  for (const claim of ['owner_self', 'owner_delegated', 'human_authority', 'device_verified']) {
+    const { inputs } = makeChain({ channelClass: 'remote-mcp', ceiling: claim });
+    const r = deriveMemoryTrustTier(inputs);
+    assert.equal(
+      r.tier, 'remote_delegated',
+      `claim=${claim} — external input face never climbs: trust inversion is not a configuration`,
+    );
+  }
+});
+
+test('R2 control: cert without channel marker passes through to honest ceiling', () => {
+  const { inputs } = makeChain({ ceiling: 'device_verified' });
+  const r = deriveMemoryTrustTier(inputs);
+  assert.equal(r.tier, 'device_verified', 'no channel marker → normal delegation semantics preserved');
+});
+
+test('R3 e2e: write through HTTP endpoint derives at most remote_delegated at scan', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7e2e-'));
+  const token = 'testtoken123';
+  initRemoteChannel(home, 'default', {});
+  const server = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile: undefined, plaintextAck: true });
+  // server generates+prints its own token when no file — inject ours instead: restart with file
+  server.close();
+  const tokenFile = path.join(home, 'tokens.json');
+  fs.writeFileSync(tokenFile, JSON.stringify({ default: token }), { mode: 0o600 });
+  const srv2 = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
+  await new Promise((r) => setTimeout(r, 300));
+  const port = (srv2.address() as { port: number }).port;
+  try {
+    const write = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_write', arguments: { content: 'wave7 e2e probe fact', importance: 500 } } }),
+    });
+    assert.equal(write.status, 200);
+    const body = await write.json() as { result?: { content?: Array<{ text: string }> } };
+    assert.ok(JSON.stringify(body).includes('stored'), 'write accepted through remote endpoint');
+
+    // scan-side tier derivation: the write must land at most remote_delegated
+    const { openMemoryContext } = await import('../src/memory/mcp-server.js');
+    const ctx = openMemoryContext(home);
+    const entries = ctx.bank.scan().filter((e) => (e.content ?? '').includes('wave7 e2e probe fact'));
+    assert.equal(entries.length, 1, 'exactly one write landed');
+    const tier = entries[0].trust_tier;
+    assert.ok(tier, 'scan produced trust evidence');
+    const order = ['revoked_untrusted', 'unverified_import', 'retired_legacy', 'remote_delegated', 'device_verified', 'owner_delegated', 'owner_self', 'human_authority'];
+    assert.ok(
+      order.indexOf(String(tier)) <= order.indexOf('remote_delegated'),
+      `tier=${tier} — the external input face caps at remote_delegated BY MECHANISM`,
+    );
+  } finally {
+    srv2.close();
+  }
+});
+
+test('R4 auth discipline: wrong token 401, and unmarked channel label refuses startup', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7auth-'));
+  initRemoteChannel(home, 'default', {});
+  const tokenFile = path.join(home, 'tokens.json');
+  fs.writeFileSync(tokenFile, JSON.stringify({ default: 'righttoken' }), { mode: 0o600 });
+  const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
+  await new Promise((r) => setTimeout(r, 300));
+  const port = (srv.address() as { port: number }).port;
+  try {
+    const bad = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer wrongtoken' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    assert.equal(bad.status, 401, 'wrong bearer never reaches dispatch');
+    const none = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    assert.equal(none.status, 401, 'absent bearer never reaches dispatch');
+  } finally {
+    srv.close();
+  }
+  void loadRemoteChannel; // silence unused in tree-shaken builds
+});

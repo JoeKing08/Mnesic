@@ -46,6 +46,15 @@ const REGISTRY = [
     exemptReason: 'orchestrator routes through drainCtlInbox whose verifyWitness IS verifyAckWitness — downstream of the gate by construction',
   },
   {
+    id: 'delegation-certificate',
+    artifact: 'delegation certs in delegate/*-cert.json (device + remote-mcp channel)',
+    gate: 'loadDelegation',
+    gateHome: 'src/memory/delegate-init.ts',
+    rawReadPatterns: [/delegate\/.*-cert\.json/, /loadRemoteChannel/],
+    exempt: ['src/memory/mcp-server.ts', 'src/memory/mcp-http.ts', 'src/memory/memory-sync.ts'],
+    exemptReason: 'mcp servers consume certs exclusively through loadDelegation/loadRemoteChannel typed loaders (wave-7 P-B); memory-sync remote-init is the birth ceremony — it WRITES certs, never reads them for trust decisions',
+  },
+  {
     id: 'trust-evidence-artifact',
     artifact: 'trust evidence mirror artifacts',
     gate: 'admitTrustEvidence',
@@ -72,6 +81,9 @@ export const EXEMPTION_SCARS = [
   { file: 'src/profile/local-offline/txn-engine.ts', reason: 'verifier home — scan-time signature verification lives here', expires_if: null },
   { file: 'src/profile/local-offline/replication.ts', reason: 'transport carrier — pipe hauls bytes, never consumes semantics', expires_if: null },
   { file: 'src/profile/local-offline/sync-package.ts', reason: 'transport carrier with its own scan-time verification (line 764)', expires_if: null },
+  { file: 'src/memory/mcp-server.ts', reason: 'consumes delegation certs exclusively through loadDelegation typed loader', expires_if: null },
+  { file: 'src/memory/mcp-http.ts', reason: 'wave-7 P-B — consumes exclusively through loadRemoteChannel typed loader', expires_if: null },
+  { file: 'src/memory/memory-sync.ts', reason: 'remote-init is the cert birth ceremony — writes never consumes', expires_if: null },
   { file: 'src/profile/local-offline/orchestration.ts', reason: 'downstream of gate by construction — verifyWitness IS verifyAckWitness', expires_if: null },
 ];
 

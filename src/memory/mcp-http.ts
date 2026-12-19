@@ -1,0 +1,141 @@
+/**
+ * mcp-http — wave-7 P-B: embedded StreamableHTTP remote MCP endpoint.
+ *
+ * Signed design (docs/specs/productization-wave7.md v0.2):
+ *  - default bind loopback; non-loopback requires --i-know-its-plaintext (M3)
+ *  - bearer token mandatory, no-token config refuses to start (optional closure
+ *    is not closure); per-label tokens = audit attribution granularity (M2)
+ *  - writes entering here sign with the per-label remote-mcp channel identity and
+ *    derive at most remote_delegated BY MECHANISM, never higher (H1)
+ *  - transport subset, stated honestly: POST + application/json responses,
+ *    no SSE streaming, no session headers. Stateless JSON-RPC over HTTP.
+ *  - witness three-proposition cut in remote context: who-signed = host device
+ *    (cryptographically true), what-was-said = payload binding (true),
+ *    who-received-it = the remote caller (UNPROVABLE — HTTP has no receipt
+ *    signatures). The third is printed at startup and must never be silent.
+ */
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { openMemoryContext, createMemoryMcpHandler, dispatchRpc } from './mcp-server.js';
+import { loadRemoteChannel } from './delegate-init.js';
+
+export interface HttpMcpOptions {
+  home: string;
+  port: number;
+  host: string;
+  tokenFile?: string;
+  plaintextAck?: boolean;
+}
+
+function isLoopback(host: string): boolean {
+  return host === '127.0.0.1' || host === '::1' || host === 'localhost';
+}
+
+export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
+  if (!isLoopback(opts.host) && opts.plaintextAck !== true) {
+    console.error(
+      'memory-mcp: refusing to start — non-loopback bind without TLS terminates bearer tokens in plaintext. ' +
+        'Put a TLS reverse proxy (cloudflared/caddy/nginx) in front, or re-run with --i-know-its-plaintext to accept the exposure explicitly.',
+    );
+    process.exit(1);
+  }
+
+  // token resolution: --token-file JSON {label: token} (0600) or generate for 'default'
+  let tokens: Record<string, string>;
+  if (opts.tokenFile) {
+    try {
+      tokens = JSON.parse(fs.readFileSync(opts.tokenFile, 'utf8')) as Record<string, string>;
+    } catch (err) {
+      console.error(`memory-mcp: cannot read token file ${opts.tokenFile}: ${(err as Error).message}`);
+      process.exit(1);
+    }
+  } else {
+    const generated = crypto.randomBytes(24).toString('base64url');
+    tokens = { default: generated };
+    console.log(`memory-mcp: generated bearer token for label 'default' (shown once, restart rotates): ${generated}`);
+    console.log('memory-mcp: for stable per-channel tokens use --token-file <json> mapping label -> token (chmod 600).');
+  }
+
+  const labels = Object.keys(tokens);
+  if (labels.length === 0) {
+    console.error('memory-mcp: token configuration is empty — no-token operation does not exist');
+    process.exit(1);
+  }
+
+  // per-label channel identities — missing channel is a startup failure with the fix printed
+  const ctx = openMemoryContext(opts.home);
+  const handlers = new Map<string, (name: string, args: Record<string, unknown>) => Promise<unknown>>();
+  for (const label of labels) {
+    let channel;
+    try {
+      channel = loadRemoteChannel(opts.home, label);
+    } catch (err) {
+      console.error(`memory-mcp: ${(err as Error).message}`);
+      process.exit(1);
+    }
+    handlers.set(
+      label,
+      createMemoryMcpHandler(ctx.bank, opts.home, ctx.engine, ctx.scanSpaces, {
+        identity: channel.identity,
+        cert: channel.cert,
+      }) as unknown as (name: string, args: Record<string, unknown>) => Promise<unknown>,
+    );
+  }
+
+  const server = http.createServer((req, res) => {
+    (async () => {
+      // DNS-rebinding/Host discipline (same doctrine as P-C GUI): loopback service
+      // answers only loopback Host headers; cross-origin browser preflights die here.
+      const hostHeader = String(req.headers.host ?? '');
+      if (isLoopback(opts.host) && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(hostHeader)) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'forbidden-host' }));
+        return;
+      }
+      if (req.headers.origin && !/^(https?:\/\/)?(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(req.headers.origin))) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'forbidden-origin' }));
+        return;
+      }
+      if (req.method !== 'POST' || req.url !== '/mcp') {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not-found' }));
+        return;
+      }
+      const auth = String(req.headers.authorization ?? '');
+      const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+      const label = labels.find((l) => tokens[l] === bearer && bearer.length > 0);
+      if (!label) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      let rpc;
+      try {
+        rpc = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }));
+        return;
+      }
+      const handler = handlers.get(label)!;
+      const out = await dispatchRpc(handler, rpc);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(out ?? { jsonrpc: '2.0', id: rpc.id ?? null, result: null }));
+    })().catch((err) => {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: String((err as Error).message).slice(0, 200) }));
+    });
+  });
+
+  server.listen(opts.port, opts.host, () => {
+    console.log(`memory-mcp: http listening on http://${opts.host}:${opts.port}/mcp (labels: ${labels.join(', ')})`);
+    console.log('memory-mcp: transport subset = POST+JSON stateless, no SSE, no sessions.');
+    console.log('memory-mcp: witness honesty — who-signed = host channel key (true), what-said = payload-bound (true), who-received = remote caller (UNPROVABLE).');
+    console.log('memory-mcp: trust ceiling — every write through this endpoint derives at most remote_delegated by mechanism.');
+  });
+  return server;
+}

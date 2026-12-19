@@ -26,6 +26,20 @@ npm test
 4. **设备委托**（每台机器一次）：`node dist/src/memory/delegate-init.js --home ~/.thp-memory --days 90`
 5. **多机同步**：`node dist/src/memory/memory-sync.js device|pin|export|import`
 
+**远程 MCP 接入**（wave-7，让网页端/远端宿主走 HTTP 而不是 stdio）：
+
+```bash
+node dist/src/memory/memory-sync.js remote-init --home ~/.thp-memory --label default   # 每台主机一次
+node dist/src/memory/mcp-server.js --http --home ~/.thp-memory --port 8710             # 启动远程端点
+```
+
+**远程接入的诚实声明**（这些不是警告而是设计事实）：
+
+- 远程端点默认只绑环回。跨机部署必须前置 TLS 反代；裸暴露需要显式 `--i-know-its-plaintext`，否则拒绝启动
+- 所有经远程端点的写入**机制级封顶在 remote_delegated 信任档**——无论证书声称什么、无论签名人是谁，外部输入面的字节永远站不上设备信任层。这不是配置项
+- witness 三命题的第三腿不可证：谁签的=通道密钥（真）、说了什么=载荷绑定（真）、**谁收到了=远程调用方（不可证——HTTP 没有回执签名）**。审计归因粒度=token label
+- 传输子集：POST + application/json 无状态 JSON-RPC，无 SSE 流式，无会话头
+
 完整使用文档：`docs/memory-bank-usage.md`。架构纲领：`docs/threadpass-architecture-baseline.md`（§11 记忆库、§12 黑板协作转型与 Core 永冻教义）。
 
 ## 三层结构

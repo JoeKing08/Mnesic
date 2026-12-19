@@ -556,13 +556,13 @@ export function warmEmbedCache(homeDir: string | undefined, texts: readonly stri
   })();
 }
 
-export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engine?: LocalOfflineEngine, scanSpaces?: readonly string[]) {
+export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engine?: LocalOfflineEngine, scanSpaces?: readonly string[], delegationOverride?: ReturnType<typeof loadDelegation> | undefined) {
   // verification-grade provenance (xiaoc r3 handoff 4): when the operator ran delegate-init,
   // every MCP write signs with the sub-identity — scan-time owner_delegated cap 800. Rationale:
   // MCP content is model-mediated; scan cannot distinguish user-dictated-verbatim from
   // model-inferred, and pretending otherwise is tag pollution. The floor-worthy channel is
   // the operator CLI (memory-cli.js) where the human types, or the confirmation ceremony.
-  const delegation = homeDir ? loadDelegation(homeDir) ?? undefined : undefined;
+  const delegation = (delegationOverride !== undefined ? delegationOverride : homeDir ? loadDelegation(homeDir) : null) ?? undefined;
   return async function handleToolCall(name: string, args: Record<string, unknown>): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
     try {
       switch (name) {
@@ -1061,6 +1061,67 @@ ${block}`);
   };
 }
 
+/**
+ * wave-7 P-B single-source RPC dispatch — stdio and StreamableHTTP share exactly
+ * this one implementation (same-effect-path doctrine: no second edge). Returns
+ * null for notifications (no reply owed).
+ */
+export async function dispatchRpc(
+  handleToolCall: (name: string, args: Record<string, unknown>) => Promise<unknown>,
+  req: JsonRpcRequest,
+): Promise<unknown | null> {
+  const id = req.id;
+  if (req.method === 'initialize') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: { tools: {}, prompts: {} },
+        serverInfo: { name: 'thp-memory', version: '0.1.0' },
+      },
+    };
+  }
+  if (req.method === 'tools/list') {
+    return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+  }
+  if (req.method === 'prompts/list') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        prompts: [{
+          name: 'backfill',
+          description: 'Memory backfill ritual (charter path 4): you — the AI — are the backfill operator. Atomic-step checklist, one action per step. Dumps every memory channel you can reach into the memory bank.',
+        }],
+      },
+    };
+  }
+  if (req.method === 'prompts/get') {
+    const params = (req.params ?? {}) as { name?: string };
+    if (params.name !== 'backfill') {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: `unknown prompt: ${params.name}` } };
+    }
+    return { jsonrpc: '2.0', id, result: {
+      description: 'memory backfill ritual — atomic steps, execute exactly in order',
+      messages: [{
+        role: 'user',
+        content: { type: 'text', text: BACKFILL_RITUAL },
+      }],
+    } };
+  }
+  if (req.method === 'tools/call') {
+    const params = (req.params ?? {}) as { name?: string; arguments?: Record<string, unknown> };
+    const result = await handleToolCall(String(params.name ?? ''), params.arguments ?? {});
+    return { jsonrpc: '2.0', id, result };
+  }
+  if (req.method.startsWith('notifications/')) return null;
+  if (id !== undefined) {
+    return { jsonrpc: '2.0', id, error: { code: -32601, message: `method not found: ${req.method}` } };
+  }
+  return null;
+}
+
 export function serveMemoryMcp(homeDir: string): void {
   const ctx = openMemoryContext(homeDir);
   const handleToolCall = createMemoryMcpHandler(ctx.bank, homeDir, ctx.engine, ctx.scanSpaces);
@@ -1102,61 +1163,8 @@ export function serveMemoryMcp(homeDir: string): void {
       send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } });
       return;
     }
-    const id = req.id;
-    if (req.method === 'initialize') {
-      send({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          protocolVersion: PROTOCOL_VERSION,
-          capabilities: { tools: {}, prompts: {} },
-          serverInfo: { name: 'thp-memory', version: '0.1.0' },
-        },
-      });
-      return;
-    }
-    if (req.method === 'tools/list') {
-      send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
-      return;
-    }
-    if (req.method === 'prompts/list') {
-      send({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          prompts: [{
-            name: 'backfill',
-            description: 'Memory backfill ritual (charter path 4): you — the AI — are the backfill operator. Atomic-step checklist, one action per step. Dumps every memory channel you can reach into the memory bank.',
-          }],
-        },
-      });
-      return;
-    }
-    if (req.method === 'prompts/get') {
-      const params = (req.params ?? {}) as { name?: string };
-      if (params.name !== 'backfill') {
-        send({ jsonrpc: '2.0', id, error: { code: -32602, message: `unknown prompt: ${params.name}` } });
-        return;
-      }
-      send({ jsonrpc: '2.0', id, result: {
-        description: 'memory backfill ritual — atomic steps, execute exactly in order',
-        messages: [{
-          role: 'user',
-          content: { type: 'text', text: BACKFILL_RITUAL },
-        }],
-      } });
-      return;
-    }
-    if (req.method === 'tools/call') {
-      const params = (req.params ?? {}) as { name?: string; arguments?: Record<string, unknown> };
-      const result = await handleToolCall(String(params.name ?? ''), params.arguments ?? {});
-      send({ jsonrpc: '2.0', id, result });
-      return;
-    }
-    if (req.method.startsWith('notifications/')) return; // notifications need no reply
-    if (id !== undefined) {
-      send({ jsonrpc: '2.0', id, error: { code: -32601, message: `method not found: ${req.method}` } });
-    }
+    const resp = await dispatchRpc(handleToolCall, req);
+    if (resp !== null) send(resp);
   });
 }
 
@@ -1194,5 +1202,26 @@ const invokedDirectly = process.argv[1]?.replace(/\\/g, '/').includes('memory/mc
 if (invokedDirectly) {
   const homeIdx = process.argv.indexOf('--home');
   const home = homeIdx >= 0 ? process.argv[homeIdx + 1] : defaultHome();
-  serveMemoryMcp(home);
+  if (process.argv.includes('--http')) {
+    const flagVal = (name: string): string | undefined => {
+      const i = process.argv.indexOf(name);
+      return i >= 0 ? process.argv[i + 1] : undefined;
+    };
+    const port = Number(flagVal('--port') ?? '8710');
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+      console.error('memory-mcp: --port must be a valid TCP port');
+      process.exit(1);
+    }
+    const host = flagVal('--host') ?? '127.0.0.1';
+    const { serveMemoryMcpHttp } = await import('./mcp-http.js');
+    serveMemoryMcpHttp({
+      home,
+      port,
+      host,
+      tokenFile: flagVal('--token-file'),
+      plaintextAck: process.argv.includes('--i-know-its-plaintext'),
+    });
+  } else {
+    serveMemoryMcp(home);
+  }
 }

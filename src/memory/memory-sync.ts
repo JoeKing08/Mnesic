@@ -55,7 +55,25 @@ async function main(): Promise<void> {
     console.log('usage: memory-sync <init|device|export|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init'].includes(verb)) fail(`unknown verb: ${verb}`);
+
+  if (verb === 'remote-init') {
+    // wave-7 P-B: birth a remote-MCP channel identity (per label). Operator-present
+    // ceremony — signs with the owner key, pins the channel in the trusted registry,
+    // writes the endorsement. Writes entering through the remote endpoint then carry
+    // the channel cert and derive at most remote_delegated (mechanism cap, never config).
+    const label = arg(args, 'label') ?? 'default';
+    const { initRemoteChannel } = await import('./delegate-init.js');
+    const r = initRemoteChannel(home, label, {});
+    console.log(JSON.stringify({
+      channel: r.delegate_device_id,
+      cert_id: r.cert_id,
+      identity_path: r.identity_path,
+      cert_path: r.cert_path,
+      next: `memory-mcp --http --home <dir> --port 8710  (token label: ${label})`,
+    }, null, 2));
+    return;
+  }
 
   if (verb === 'federation') {
     // wave-6 P0 (signed pipe-orchestration v1.0 §9): the production orchestration loop —

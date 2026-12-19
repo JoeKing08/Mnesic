@@ -9,7 +9,8 @@
   "bin": {
     "memory-sync": "./dist/src/memory/memory-sync.js",
     "memory-mcp": "./dist/src/memory/mcp-server.js",
-    "memory-delegate-init": "./dist/src/memory/delegate-init.js"
+    "memory-delegate-init": "./dist/src/memory/delegate-init.js",
+    "memory-attest": "./dist/src/memory/memory-attest.js"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -17,7 +18,8 @@
     "check:architecture": "node scripts/check-architecture.mjs",
     "check:signoff": "node scripts/spec-signoff-check.mjs docs/specs/signoff/pipe-orchestration-wave6.signoff.json && node scripts/spec-signoff-check.mjs docs/specs/signoff/pipe-waterline-qos-wave5.signoff.json",
     "check:same-effect-path": "node scripts/same-effect-path-lint.mjs",
-    "test": "node --test dist/test/*.test.js"
+    "test": "node --test dist/test/*.test.js",
+    "prepublishOnly": "npm run build && node --test dist/test/*.test.js && npm run check:architecture && npm run check:same-effect-path"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

@@ -17,6 +17,7 @@ export type MemoryTrustTier =
   | 'owner_self'
   | 'owner_delegated'
   | 'device_verified'
+  | 'remote_delegated'
   | 'retired_legacy'
   | 'unverified_import'
   | 'revoked_untrusted';
@@ -26,6 +27,7 @@ export const TIER_STRENGTH: readonly MemoryTrustTier[] = [
   'revoked_untrusted',
   'unverified_import',
   'retired_legacy',
+  'remote_delegated',
   'device_verified',
   'owner_delegated',
   'owner_self',
@@ -99,6 +101,12 @@ export interface DelegationCertificate {
     namespaces: string[];
     operation_kinds: string[];
     tier_ceiling: MemoryTrustTier;
+    /** wave-7 P-B: remote-MCP channel provenance marker. When present, the write
+     * entered through an external input face with no device identity — derivation
+     * hard-caps the tier at remote_delegated regardless of the claimed ceiling
+     * (trust inversion is not a configuration). */
+    channel_class?: 'remote-mcp';
+    channel_label?: string;
   };
   issued_at: string;
   expires_at: string | null;
@@ -377,10 +385,16 @@ export function deriveMemoryTrustTier(inputs: {
       // Scan cannot verify issuer authority (any trusted-active key signs validly),
       // so claims above owner_delegated are capped, never honored: full-authority
       // transfer is key copying and must be done as key copying, not certification.
-      const ceiling: MemoryTrustTier =
+      let ceiling: MemoryTrustTier =
         dc.scope.tier_ceiling === 'human_authority' || dc.scope.tier_ceiling === 'owner_self'
           ? 'owner_delegated'
           : dc.scope.tier_ceiling;
+      // wave-7 P-B signed cap (H1): the remote-mcp channel is an external input face —
+      // bytes entering through it can never stand higher than remote_delegated no matter
+      // what the cert claims or who signed. Mechanism, not documentation.
+      if (dc.scope.channel_class === 'remote-mcp') {
+        ceiling = 'remote_delegated';
+      }
       return {
         tier: ceiling,
         signer_device_id: signerId,
