@@ -17,7 +17,11 @@ export type MemoryTrustTier =
   | 'owner_self'
   | 'owner_delegated'
   | 'device_verified'
-  | 'remote_delegated'
+  | 'remote_delegated' /* wave-7 H1/M1 （小C round-1): external-input-face bytes — provenance
+                          quality ranks BELOW retired_legacy, because retired bytes were once fully
+                          verified honest history (evidence chain complete, merely old) while remote
+                          input is provably unverifiable NOW (witness leg three is structurally false).
+                          Monotonic provenance quality is doctrine, not taste. */
   | 'retired_legacy'
   | 'unverified_import'
   | 'revoked_untrusted';
@@ -26,8 +30,8 @@ export type MemoryTrustTier =
 export const TIER_STRENGTH: readonly MemoryTrustTier[] = [
   'revoked_untrusted',
   'unverified_import',
-  'retired_legacy',
   'remote_delegated',
+  'retired_legacy',
   'device_verified',
   'owner_delegated',
   'owner_self',

@@ -55,7 +55,16 @@ async function main(): Promise<void> {
     console.log('usage: memory-sync <init|device|export|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui'].includes(verb)) fail(`unknown verb: ${verb}`);
+
+  if (verb === 'gui') {
+    // wave-7 P-C: read-only bank browser. loopback-only — there is deliberately no
+    // --host flag: exposure is constructively impossible, not discouraged.
+    const guiPort = Number(arg(args, 'port') ?? '8720');
+    const { serveMemoryGui } = await import('./memory-gui.js');
+    serveMemoryGui(home, guiPort);
+    return;
+  }
 
   if (verb === 'remote-init') {
     // wave-7 P-B: birth a remote-MCP channel identity (per label). Operator-present

@@ -38,7 +38,7 @@ node dist/src/memory/mcp-server.js --http --home ~/.thp-memory --port 8710      
 - 远程端点默认只绑环回。跨机部署必须前置 TLS 反代；裸暴露需要显式 `--i-know-its-plaintext`，否则拒绝启动
 - 所有经远程端点的写入**机制级封顶在 remote_delegated 信任档**——无论证书声称什么、无论签名人是谁，外部输入面的字节永远站不上设备信任层。这不是配置项
 - witness 三命题的第三腿不可证：谁签的=通道密钥（真）、说了什么=载荷绑定（真）、**谁收到了=远程调用方（不可证——HTTP 没有回执签名）**。审计归因粒度=token label
-- 传输子集：POST + application/json 无状态 JSON-RPC，无 SSE 流式，无会话头
+- 传输子集（枚举否定面——读者要知道的是缺什么）：**不实现 SSE 流式会话、不实现会话恢复（无 Mcp-Session-Id 语义）、不实现 JSON-RPC batching、不实现 GET 升级**；仅 POST + application/json 无状态单发 JSON-RPC
 
 完整使用文档：`docs/memory-bank-usage.md`。架构纲领：`docs/threadpass-architecture-baseline.md`（§11 记忆库、§12 黑板协作转型与 Core 永冻教义）。
 

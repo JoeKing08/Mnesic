@@ -85,8 +85,10 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
 
   const server = http.createServer((req, res) => {
     (async () => {
-      // DNS-rebinding/Host discipline (same doctrine as P-C GUI): loopback service
-      // answers only loopback Host headers; cross-origin browser preflights die here.
+      // Host validation is double-tracked by bind shape (小C round-1 H1 — discipline
+      // must match its premise): loopback bind enforces loopback Hosts (DNS-rebinding
+      // execution arm of constructive closure); exposed bind CANNOT pretend loopback
+      // discipline exists — reverse-proxy deployments carry external hostnames by design.
       const hostHeader = String(req.headers.host ?? '');
       if (isLoopback(opts.host) && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(hostHeader)) {
         res.writeHead(403, { 'content-type': 'application/json' });
@@ -105,7 +107,11 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
       }
       const auth = String(req.headers.authorization ?? '');
       const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-      const label = labels.find((l) => tokens[l] === bearer && bearer.length > 0);
+      const label = labels.find((l) => {
+        const a = Buffer.from(tokens[l]);
+        const b = Buffer.from(bearer);
+        return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
+      });
       if (!label) {
         res.writeHead(401, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'unauthorized' }));

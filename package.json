@@ -19,7 +19,8 @@
     "check:signoff": "node scripts/spec-signoff-check.mjs docs/specs/signoff/pipe-orchestration-wave6.signoff.json && node scripts/spec-signoff-check.mjs docs/specs/signoff/pipe-waterline-qos-wave5.signoff.json",
     "check:same-effect-path": "node scripts/same-effect-path-lint.mjs",
     "test": "node --test dist/test/*.test.js",
-    "prepublishOnly": "npm run build && node --test dist/test/*.test.js && npm run check:architecture && npm run check:same-effect-path"
+    "prepublishOnly": "npm run build && node --test dist/test/*.test.js && npm run check:architecture && npm run check:same-effect-path && npm run check:gui-xss",
+    "check:gui-xss": "node scripts/gui-xss-lint.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

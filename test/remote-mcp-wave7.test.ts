@@ -15,6 +15,7 @@ import { deriveMemoryTrustTier } from '../src/memory/trust.js';
 import type { DelegationCertificate } from '../src/memory/trust.js';
 import { canonicalJson } from '../src/core/canonical.js';
 import { initRemoteChannel, loadRemoteChannel } from '../src/memory/delegate-init.js';
+import httpModule from 'node:http';
 import { serveMemoryMcpHttp } from '../src/memory/mcp-http.js';
 
 function keypair() {
@@ -188,4 +189,79 @@ test('R4 auth discipline: wrong token 401, and unmarked channel label refuses st
     srv.close();
   }
   void loadRemoteChannel; // silence unused in tree-shaken builds
+});
+
+function rawPost(port: number, hostHeader: string, token: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = httpModule.request(
+      { host: '127.0.0.1', port, path: '/mcp', method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, host: hostHeader } },
+      (res) => { res.resume(); res.on('end', () => resolve(res.statusCode ?? 0)); },
+    );
+    req.on('error', reject);
+    req.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+  });
+}
+
+test('R5 reverse-proxy shape: external Host + valid token passes on exposed bind (H1 fix verification)', async () => {
+  // 小C round-1 H1: loopback Host discipline borrowed onto an open face kills the
+  // signed deployment shape — reverse proxies forward external hostnames by design.
+  // Double-track verification: exposed bind accepts external Host, loopback bind rejects it.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7r5-'));
+  initRemoteChannel(home, 'default', {});
+  const tokenFile = path.join(home, 'tokens.json');
+  fs.writeFileSync(tokenFile, JSON.stringify({ default: 'tok' }), { mode: 0o600 });
+  const srv = serveMemoryMcpHttp({ home, port: 0, host: '0.0.0.0', tokenFile, plaintextAck: true });
+  await new Promise((r) => setTimeout(r, 300));
+  const port = (srv.address() as { port: number }).port;
+  try {
+    const ext = await rawPost(port, 'memory.example.com', 'tok');
+    assert.equal(ext, 200, 'exposed bind accepts reverse-proxied external Host — the signed production shape lives');
+  } finally {
+    srv.close();
+  }
+  const srv2 = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
+  await new Promise((r) => setTimeout(r, 300));
+  const port2 = (srv2.address() as { port: number }).port;
+  try {
+    const reb = await rawPost(port2, 'memory.example.com', 'tok');
+    assert.equal(reb, 403, 'loopback bind keeps rebinding armor — discipline tracks the premise');
+  } finally {
+    srv2.close();
+  }
+});
+
+test('R6 label attribution granularity: two labels produce distinguishable channel certs (L2)', async () => {
+  // 小C round-1 L2: the signed M2 promise — attribution granularity = label — needs
+  // evidence: writes through two labels carry certs whose channel_label provably differ.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7r6-'));
+  initRemoteChannel(home, 'alpha', {});
+  initRemoteChannel(home, 'beta', {});
+  const tokenFile = path.join(home, 'tokens.json');
+  fs.writeFileSync(tokenFile, JSON.stringify({ alpha: 'tok-alpha', beta: 'tok-beta' }), { mode: 0o600 });
+  const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
+  await new Promise((r) => setTimeout(r, 300));
+  const port = (srv.address() as { port: number }).port;
+  try {
+    for (const [label, tok] of [['alpha', 'tok-alpha'], ['beta', 'tok-beta']] as const) {
+      const w = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_write', arguments: { content: `probe via ${label}`, importance: 400 } } }),
+      });
+      assert.equal(w.status, 200);
+    }
+    const { openMemoryContext } = await import('../src/memory/mcp-server.js');
+    const ctx = openMemoryContext(home);
+    const entries = ctx.bank.scan().filter((e) => (e.content ?? '').startsWith('probe via'));
+    assert.equal(entries.length, 2);
+    // attribution evidence: the certs pinned to each channel are distinguishable by label
+    const alpha = loadRemoteChannel(home, 'alpha');
+    const beta = loadRemoteChannel(home, 'beta');
+    assert.notEqual(alpha.cert.cert_id, beta.cert.cert_id, 'per-label certs are distinct artifacts');
+    assert.equal(alpha.cert.scope.channel_label, 'alpha');
+    assert.equal(beta.cert.scope.channel_label, 'beta');
+    assert.notEqual(alpha.identity.device_id, beta.identity.device_id, 'audit attribution granularity = label is mechanical, not documentary');
+  } finally {
+    srv.close();
+  }
 });
