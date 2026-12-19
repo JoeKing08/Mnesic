@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { Orchestrator, registryFor } from '../src/profile/local-offline/orchestration.js';
+import { Orchestrator, registryFor, runOrchestratorLoop } from '../src/profile/local-offline/orchestration.js';
 import { quorumAcked } from '../src/profile/local-offline/replication.js';
 import { loadOrCreateDeviceIdentity } from '../src/profile/local-offline/crypto-keys.js';
+import { scanArtifacts } from '../src/profile/local-offline/replication.js';
 
 function home(label: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `orch-${label}-`));
@@ -117,5 +118,47 @@ test('P0-4 five-ring closure: outbound artifact + ack return + waterline + quoru
   } finally {
     fs.rmSync(hA, { recursive: true, force: true });
     fs.rmSync(hB, { recursive: true, force: true });
+  }
+});
+
+test('P0-5 dual-track disjointness: bank-root forgeries never enter either pipe', () => {
+  // 小C closing-review probe: dual-track non-intersection as negative evidence.
+  // Forge a presence-prefixed file inside a bank root — reserved-word enforcement
+  // refuses it in the bank track; the device-global track never scans bank roots
+  const h = home('disjoint');
+  try {
+    const spaceRoot = path.join(h, 'spaces', 'bankA');
+    fs.mkdirSync(path.join(spaceRoot, 'presence'), { recursive: true });
+    fs.writeFileSync(path.join(spaceRoot, 'presence', 'forged.seg1.jsonl'), 'x');
+    fs.writeFileSync(path.join(spaceRoot, 'legit.jsonl'), 'y');
+    // track 1: bank scan without homeDir — forgery refused, legit artifact passes
+    const bankOnly = scanArtifacts(spaceRoot);
+    assert.ok(!bankOnly.some((a) => a.artifact_path.includes('forged')), 'forgery refused in bank track');
+    // track 2: bank scan WITH homeDir — device-global artifacts appear but the
+    // forgery STILL refused: the two tracks classify disjoint artifact sets
+    const withDg = scanArtifacts(spaceRoot, h);
+    assert.ok(!withDg.some((a) => a.artifact_path.includes('forged')), 'forgery refused even with device-global walk active');
+    // no artifact_path appears twice — zero double-pipe membership
+    const paths = withDg.map((a) => a.artifact_path);
+    assert.equal(new Set(paths).size, paths.length, 'no artifact rides both pipes — disjointness is physical');
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});
+
+test('P0-6 M1 assert self-evidence: startup fail-fast quotes the corrected inequality', () => {
+  const h = home('ffprobe');
+  try {
+    let threw = '';
+    try {
+      runOrchestratorLoop(h, { once: true, cycleMs: 400000 });
+    } catch (e) {
+      threw = (e as Error).message;
+    }
+    assert.ok(threw.includes('window+2'), 'error text quotes the corrected inequality with window term');
+    assert.ok(threw.includes('300000'), 'error text carries the measured window value (single-source 5min)');
+    assert.ok(threw.includes('400000'), 'error text carries the measured cycle value');
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
   }
 });
