@@ -25,8 +25,11 @@
         "../../memory/instance-cert.js:BootstrappedInstance",
         "node:fs:fs",
         "node:path:path",
-        "../../memory/presence.js:PRESENCE_WINDOW_MS"
-      ]
+        "../../memory/presence.js:PRESENCE_WINDOW_MS",
+        "./replication.js:canonicalizeAckForSigning",
+        "./replication.js:verifyAckWitness"
+      ],
+      "amendment_note": "P1 witness wiring added two replication imports post-signing; re-registered 2026-12-19 per registry drift discipline"
     },
     {
       "id": "S35-per-bank-scope",

@@ -27,6 +27,8 @@ jobs:
         run: |
           node -e "const fs=require('fs'); const pkg=JSON.parse(fs.readFileSync('package.json','utf8')); const deps=Object.keys(pkg.dependencies||{}).sort(); if(deps.length>0){throw new Error('Unexpected runtime dependencies: '+deps.join(','))} console.log('Zero runtime dependencies verified.');"
           npm run check:architecture
+          npm run check:signoff
+          npm run check:same-effect-path
 
       - name: Install devDependencies
         run: npm ci
