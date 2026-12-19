@@ -316,6 +316,22 @@ export function runOrchestratorLoop(homeDir: string, opts: { once?: boolean; cyc
   const orch = new Orchestrator(homeDir);
   const cfg = loadFederationConfig(homeDir);
   const cycleMs = opts.cycleMs ?? cfg.cycle_ms ?? 60_000;
+  // signed §4 fail-fast (小C round-1 directive: manual clauses that CAN be runtime-mechanized
+  // MUST be — optional-parameter graveyard's lesson). Worst-case replication lag is two
+  // cycles: a frame emitted at cycle N lands in the peer's ingest at cycle N+1. The signed
+  // inequality cycle+window < freshWindowMs/3 becomes 2*cycle < 10min against the presence
+  // liveness fresh window of 30min. Assert at startup with the evidence quoting itself
+  const FRESH_WINDOW_MS = 30 * 60 * 1000;
+  const lagBoundMs = 2 * cycleMs;
+  const limitMs = FRESH_WINDOW_MS / 3;
+  if (lagBoundMs >= limitMs) {
+    throw new Error(
+      `orchestration config violates signed lag inequality cycle+window < freshWindowMs/3:` +
+      ` measured worst-case lag 2×cycle_ms=${lagBoundMs}ms (cycle_ms=${cycleMs})` +
+      ` vs limit freshWindowMs/3=${limitMs}ms (freshWindowMs=${FRESH_WINDOW_MS})` +
+      ` — replication would run staler than the liveness window it feeds`
+    );
+  }
   const tick = (): void => {
     const report = orch.runCycle();
     process.stderr.write(`[orchestrator] cycle ${report.cycle}: emit=${report.emitted_frames} ingest=${report.ingested_frames} acks=${report.acks_emitted} retention=${report.retention_deleted} gc=${report.gc_collected} errors=${report.errors.length}` + '\n');
