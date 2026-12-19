@@ -10,7 +10,7 @@
 - **长期**：存储只增不减，双时态（记录时间/有效时间）一等公民
 - **被动注入**：记忆在模型看到输入前已在场——不依赖模型"想到要查"，弱模型同等受益
 - **信任分层**：scan-time 密码学推导——owner_self / owner_delegated / device_verified / unverified，关键地板（850+）只信 YES/NO 逐字确认仪式
-- **低侵入**：MCP server + 宿主 hook 两行配置，零抓包零进程侵入
+- **低侵入**：纯 MCP 接入零 hook 依赖——skill 纪律驱动 memory_turn/memory_close，网页端宿主同等受益
 
 ## 快速开始
 
@@ -20,11 +20,11 @@ npm run build
 npm test
 ```
 
-1. **MCP server 接入**（写入+召回）：客户端配置指向 `dist/src/memory/mcp-server.js`
-2. **被动注入**（宿主 hook）：UserPromptSubmit 钩子指向 `dist/src/memory/inject-shim.js`
-3. **会话末提炼**（可选）：Stop 钩子指向 `dist/src/memory/distill-shim.js`
-4. **设备委托**（每台机器一次）：`node dist/src/memory/delegate-init.js --home ~/.thp-memory --days 90`
-5. **多机同步**：`node dist/src/memory/memory-sync.js device|pin|export|import`
+1. **MCP server 接入**（写入+召回+turn 协议）：客户端配置指向 `dist/src/memory/mcp-server.js`，配合 `skills/thp-memory/SKILL.md` 纪律文件——每轮 `memory_turn`、会话收尾 `memory_close`，召回与暂存一枪完成
+2. **设备委托**（每台机器一次）：`node dist/src/memory/delegate-init.js --home ~/.thp-memory --days 90`
+3. **多机同步**：`node dist/src/memory/memory-sync.js device|pin|export|import`
+
+> hook 系（inject-shim/distill-shim）为废弃实验遗存，不进架构主线——proto2 纯 MCP 协议是唯一主通道（`docs/specs/memory-autopilot-proto2.md`）。
 
 **远程 MCP 接入**（wave-7，让网页端/远端宿主走 HTTP 而不是 stdio）：
 

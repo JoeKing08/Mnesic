@@ -224,7 +224,13 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
    *  when present, distiller writes sign with the delegate key and scan-time tier
    *  caps at owner_delegated 800 — below the critical floor, forever */
   delegation?: Parameters<MemoryBank['write']>[0]['delegation'];
+  /** proto2 nail-3: promotion-path importance clamp. Edge-distilled content caps at 500 —
+   *  an attacker maxing the cap can only sit LEVEL with organic memories, never crush them
+   *  (cap 800 was a placebo: operator writes live at 300-500). Local distillation keeps the
+   *  honest just-below-floor cap when unspecified. */
+  importanceCap?: number;
 } = {}): Promise<DistillResult> {
+  const importanceCap = typeof options.importanceCap === 'number' ? options.importanceCap : DISTILLER_IMPORTANCE_CAP;
   const result: DistillResult = { candidates: 0, written: [], updated: [], skipped_duplicates: [], closed: [], rejected: [], extraction_status: 'empty' };
   const capped = transcript.length > TRANSCRIPT_CHAR_CAP ? transcript.slice(-TRANSCRIPT_CHAR_CAP) : transcript;
   if (!capped.trim()) return result;
@@ -378,6 +384,30 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
           result.rejected.push({ content: c.content.slice(0, 60), reason: 'duplicate chain is ceremony-governed (trust human_authority, current or historical) — batch inference never rewrites ratified facts' });
           continue;
         }
+        // proto2 nail-2 (dup-update seam closure, xiaoc终审处方): batch promotion hitting an
+        // existing memory ABOVE 500 mechanically REFUSES the update and degrades to a new
+        // coexisting entry — never supersedes. Rationale verbatim: superseded non-tip revisions
+        // are hidden from live-view scan — supersedes is not a neutral version marker, it is a
+        // recall-shadowing machine. Attacker plants near-duplicate -> dup-update -> new low-weight
+        // entry + supersedes -> original memory vanishes from recall = suppression+replacement in
+        // one move. Real merge is the operator human ceremony's power, never the distiller's.
+        if (dup.importance > 500) {
+          const w = bank.write({
+            content: c.content,
+            category: c.category,
+            importance: Math.min(c.importance, importanceCap),
+            tags: [...c.tags, 'distilled', 'dup-coexist'],
+            ...(c.entities ? { entities: c.entities } : {}),
+            ...(options.delegation ? { delegation: options.delegation } : {}),
+          });
+          // non-destructive related annotation: the relationship is visible without shadowing
+          result.written.push(w.memory_id);
+          result.rejected.push({
+            content: c.content.slice(0, 60),
+            reason: `dup target ${dup.memory_id} importance ${dup.importance} > 500 — update mechanically refused (nail-2); degraded to coexisting entry ${w.memory_id} WITHOUT supersedes; merge is the operator ceremony's power`,
+          });
+          continue;
+        }
         // charter invariant 10: when in doubt prefer UPDATE of the existing id — the only
         // path that creates no new ambiguity. The supersede chain preserves the old revision
         // losslessly, so a refinement overwriting detail never destroys information.
@@ -402,7 +432,7 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
         result.rejected.push({ content: c.content.slice(0, 60), reason: `add volume cap ${ADD_VOLUME_CAP}/session exceeded — cultivation shape vs distillation shape is separable by magnitude; overflow held for human review` });
         continue;
       }
-      const w = bank.write({ content: c.content, category: c.category, importance: c.importance, tags: [...c.tags, 'distilled'], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}) });
+      const w = bank.write({ content: c.content, category: c.category, importance: Math.min(c.importance, importanceCap), tags: [...c.tags, 'distilled'], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}) });
       result.written.push(w.memory_id);
     } catch (err) {
       result.rejected.push({ content: c.content.slice(0, 60), reason: err instanceof Error ? err.message : String(err) });
