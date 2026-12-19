@@ -126,6 +126,13 @@ HTTP staging 桶隔离的正确性依赖"每会话独立 session id"——ChatGP
 - HTTP 模式下精确会话边界：接受空闲超时近似。
 - hook 系宿主的特异性增强：简约钦定，统一走纯 MCP 路径。
 
+## 6.5 重启审计议程（战役收口挂账 2026-12-20）
+
+1. **spec 逐条逆向审计**：每条反问"实现偏离了吗"——跨面盲区的系统化扫场（小C裁定：重启后第一件事，不凑轮次）。
+2. **已发现待裁漂移**：§5"edge 写入物理隔离进专用 space edge-ingress"与签署实现稿 v0.2/v0.3 的按工具切分（memory_write 直落主库 remote_delegated / memory_turn digests 内存 staging 不落盘，唯 distiller 擢升跨界）不一致——实现走的是签署稿，spec 原文未修。逆向审计第一受审项。
+3. 钉4 egress 等级当前实现为二元（edge=过滤）而非凭证注册级梯度——简化是否接受待裁。
+4. 钉5 session-id probe / wrap 二期 / oauth 细节 / push 后亲验欠账——原样挂账。
+
 ## 7. 对抗审查记录
 
 - v1（`mem_27520ed5fe3582c2438298fb`）→ 小C 一审（`mem_396a44c9`）：四邀请点三实洞一重框+未邀请 egress 洞。
