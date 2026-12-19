@@ -166,3 +166,56 @@ test('T4-4 revocation-lag boundary: pre-revocation commits keep write-time tier,
   assert.ok(TIER_RANK(before.tier) > TIER_RANK(after.tier),
     `revocation boundary: before=${before.tier} must outrank after=${after.tier}`);
 });
+test('T4-3 endorsement chain recomputation: complete three-piece evidence yields owner_delegated on the receiver', () => {
+  // the evidence-completeness probe 小C scoped: a delegated write carries cert +
+  // endorsement + valid proof — after replication the receiver recompute must
+  // derive owner_delegated (not unverified_import). If any piece of the chain is
+  // byte-incomplete the tier must drop — evidence completeness IS the transport
+  const delegate = keypair();
+  const owner = keypair();
+  const proof = makeProof({ deviceId: 'dev_delegate', pub: delegate.pub }, delegate.priv);
+  const unsignedCert = {
+    schema_version: 1 as const,
+    cert_id: 'delg_t4probe',
+    delegate_device_id: 'dev_delegate',
+    delegate_public_key_spki_b64: delegate.pub,
+    owner_device_id: 'dev_owner',
+    owner_public_key_spki_b64: owner.pub,
+    scope: { namespaces: ['memory'], operation_kinds: ['mem:write'], tier_ceiling: 'owner_delegated' as const },
+    issued_at: '2026-01-01T00:00:00Z',
+    expires_at: '2027-01-01T00:00:00Z',
+  };
+  const certSig = crypto.sign(null, Buffer.from(canonicalJson(unsignedCert), 'utf8'), owner.priv).toString('base64');
+  const cert = { ...unsignedCert, signature_b64: certSig };
+  const pins = [
+    { device_id: 'dev_delegate', public_key_spki_b64: delegate.pub, status: 'active', namespace_id: 'memory', pinned_at: '2025-12-01T00:00:00Z' },
+    { device_id: 'dev_owner', public_key_spki_b64: owner.pub, status: 'active', namespace_id: 'memory', pinned_at: '2025-12-01T00:00:00Z' },
+  ];
+  const endorsement = {
+    cert_id: 'delg_t4probe',
+    delegate_device_id: 'dev_delegate',
+    owner_device_id: 'dev_owner',
+    signer_device_id: 'dev_owner',
+    signer_public_key_spki_b64: owner.pub,
+  };
+  const committedAt = '2026-06-01T00:00:00Z';
+  const complete = deriveMemoryTrustTier(baseInputs({
+    proof: { kind: 'valid', proof },
+    trustedKeys: pins,
+    delegationCert: cert,
+    endorsements: [endorsement],
+    committedAt,
+  }));
+  assert.equal(complete.tier, 'owner_delegated', 'complete chain recomputes to owner_delegated — evidence completeness is the transport');
+  // negative control: endorsement absent (byte-incomplete replication) — the tier
+  // must drop, never cache the write-side claim
+  const incomplete = deriveMemoryTrustTier(baseInputs({
+    proof: { kind: 'valid', proof },
+    trustedKeys: pins,
+    delegationCert: cert,
+    endorsements: [],
+    committedAt,
+  }));
+  assert.ok(TIER_RANK(incomplete.tier) < TIER_RANK(complete.tier),
+    `incomplete chain must degrade — got ${incomplete.tier}`);
+});
