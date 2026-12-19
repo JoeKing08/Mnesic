@@ -1,9 +1,10 @@
 /**
- * STATUS: UNWIRED — test-only until shell integration (round-1 xiaoc CRITICAL-1).
- * This receiver is instantiated nowhere in src/: memory-sync still rides the batch
- * export/import path, and the activation consumer (inbox -> live bank) does not exist
- * in spec or code. Every green test here is a training-ground result, zero production
- * minutes. Do not trust the comments below as describing a live system.
+ * STATUS: WIRED (updated 2026-12-19 — the UNWIRED label was itself becoming a lie).
+ * The wave-6 orchestration daemon instantiates ReplicationSender/Receiver in the
+ * production loop, and the D3 closure amendment wired semantic arrival (activation
+ * ignition) — the streaming path is live. Batch export/import remains the manual
+ * ceremony path for operator-driven transfers. Historical note: this file carried an
+ * UNWIRED test-only label from round-1 xiaoc CRITICAL-1 until the closure amendment.
  *
  * Shard streaming replication (docs/specs/shard-streaming-replication-proto3.md v3).
  *
