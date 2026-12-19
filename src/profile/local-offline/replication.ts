@@ -28,6 +28,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { verifyCanonicalObjectSignature } from './crypto-keys.js';
+import { verifyInstanceCert } from '../../memory/instance-cert.js';
 
 // ─── artifact kinds (spec §1: fixed enum, implementations must not extend silently) ──
 export type ArtifactKind =
@@ -82,6 +84,9 @@ export interface RepSeal {
  */
 export interface RepAck {
   op: 'REP_ACK';
+  /** schema version — inside signature coverage (signed P1 v0.2②): a signature
+   *  must cover WHICH version's semantics it signs, or cross-version replay blurs */
+  v?: 1;
   artifact_path: string;
   receiver_device_id: string;
   confirmed_offset: number;
@@ -344,6 +349,66 @@ export function signAcks<T extends { op: 'REP_ACK' }>(acks: readonly T[], instan
     } as T & { instance_cert: unknown; signer_instance_id: string; signature_b64: string };
   });
 }
+
+/**
+ * P1 witness verification (signed v0.2): the evidence's three propositions — WHO signed,
+ * WHAT they said, WHO received — must ALL be verified; a verification covering only the
+ * first two makes the evidence decorative (小C main bite: a legal signature with the
+ * wrong receiver_device_id inflates a dead peer's waterline and authorizes deletion of
+ * bytes never replicated). Four conditions, all-or-nothing:
+ *   1. cert chain valid (device key → cert → instance key)
+ *   2. payload signature valid against the cert's instance public key
+ *   3. cert.issuer_device_id ≡ payload.receiver_device_id (identity binding — the
+ *      missing condition that made witness fraud free)
+ *   4. receiver_device_id ∈ the local pin registry (in-the-book — typos and
+ *      nonexistent-device false witness cannot contaminate the quorum denominator)
+ */
+
+/** canonical signing shape — single source for signer and verifier (version-covered) */
+export function canonicalizeAckForSigning(ack: RepAck): Record<string, unknown> {
+  return {
+    v: 1,
+    op: 'REP_ACK',
+    artifact_path: ack.artifact_path,
+    receiver_device_id: ack.receiver_device_id,
+    confirmed_offset: ack.confirmed_offset,
+    bytes_sha256: ack.bytes_sha256,
+    at: ack.at,
+  };
+}
+
+export type AckWitnessVerdict =
+  | { kind: 'valid' }
+  | { kind: 'invalid'; reason: string };
+
+export function verifyAckWitness(
+  ack: RepAck,
+  opts: { pinnedDeviceIds?: ReadonlySet<string> } = {},
+): AckWitnessVerdict {
+  if (!ack.instance_cert || !ack.signature_b64 || !ack.signer_instance_id) {
+    return { kind: 'invalid', reason: 'witness fields absent — anonymous witness is not a witness' };
+  }
+  const certVerdict = verifyInstanceCert(ack.instance_cert, ack.signer_instance_id);
+  if (certVerdict.kind !== 'valid') return { kind: 'invalid', reason: `cert chain: ${certVerdict.reason}` };
+  const cert = certVerdict.cert;
+  // condition 3 — identity binding: the cert's issuer device must BE the receiver
+  // the payload claims witnessed the bytes. Without this, X can legally sign 'Y
+  // received it' and a dead peer's waterline inflates under a valid signature
+  if (cert.issuer_device_id !== ack.receiver_device_id) {
+    return { kind: 'invalid', reason: `identity binding broken: cert issuer ${cert.issuer_device_id} ≠ payload receiver ${ack.receiver_device_id} — false witness` };
+  }
+  // condition 4 — in the book: receiver must be a pinned device
+  if (opts.pinnedDeviceIds && !opts.pinnedDeviceIds.has(ack.receiver_device_id)) {
+    return { kind: 'invalid', reason: `receiver ${ack.receiver_device_id} not in pin registry — off-book witness` };
+  }
+  // condition 2 — payload signature against the cert-bound instance key
+  const payload = { ...canonicalizeAckForSigning(ack), signature_b64: ack.signature_b64 };
+  if (!verifyCanonicalObjectSignature(payload, cert.instance_public_key_spki_b64)) {
+    return { kind: 'invalid', reason: 'payload signature invalid against cert-bound instance key' };
+  }
+  return { kind: 'valid' };
+}
+
 
 export function ingestAcks(
   homeDir: string,

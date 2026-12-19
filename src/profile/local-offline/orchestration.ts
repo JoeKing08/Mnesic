@@ -21,10 +21,12 @@ import {
   drainCtlInbox,
   gcAckArtifacts,
   quorumAcked,
+  canonicalizeAckForSigning,
+  verifyAckWitness,
 } from './replication.js';
 import type { RepFrame, RepAck } from './replication.js';
 import { loadOrCreateDeviceIdentity } from './crypto-keys.js';
-import { bootstrapInstance, verifyInstanceCert, signAsInstance } from '../../memory/instance-cert.js';
+import { bootstrapInstance, signAsInstance } from '../../memory/instance-cert.js';
 import { PRESENCE_WINDOW_MS } from '../../memory/presence.js';
 import type { BootstrappedInstance } from '../../memory/instance-cert.js';
 
@@ -250,7 +252,12 @@ export class Orchestrator {
     }
     try {
       drainCtlInbox(this.homeDir, {
-        verifyWitness: (ack) => verifyInstanceCert(ack.instance_cert as never, (ack as { signer_instance_id?: string }).signer_instance_id ?? '').kind === 'valid',
+        // signed P1 v0.2 four-condition witness verification — cert chain AND payload
+        // signature AND identity binding AND in-the-book (witness doctrine family:
+        // verify all three propositions or the evidence is decoration)
+        verifyWitness: (ack) => verifyAckWitness(ack, {
+          pinnedDeviceIds: new Set(this.config.peers.map((p) => p.peer_device_id)),
+        }).kind === 'valid',
       });
     } catch (err) {
       report.errors.push(`ctl drain: ${(err as Error).message}`);
@@ -356,13 +363,13 @@ export class Orchestrator {
  *  signature bound in one mechanical step */
 function signAcksRuntime<T extends { op: 'REP_ACK' }>(acks: readonly T[], instance: BootstrappedInstance) {
   return acks.map((a) => {
-    const payload = { ...a } as Record<string, unknown>;
-    delete payload.instance_cert;
-    delete payload.signer_instance_id;
-    delete payload.signature_b64;
+    // signed P1 v0.2: canonical shape is the SINGLE SOURCE — version v:1 inside
+    // signature coverage, witness fields stripped by the canonicalizer not by hand
+    const payload = canonicalizeAckForSigning(a as unknown as RepAck);
     const signedRec = signAsInstance(instance.identity, payload);
     return {
       ...a,
+      v: 1 as const,
       instance_cert: instance.cert,
       signer_instance_id: instance.identity.instance_id,
       signature_b64: signedRec.signature_b64,
