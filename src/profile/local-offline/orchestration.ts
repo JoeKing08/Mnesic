@@ -25,6 +25,7 @@ import {
 import type { RepFrame, RepAck } from './replication.js';
 import { loadOrCreateDeviceIdentity } from './crypto-keys.js';
 import { bootstrapInstance, verifyInstanceCert, signAsInstance } from '../../memory/instance-cert.js';
+import { PRESENCE_WINDOW_MS } from '../../memory/presence.js';
 import type { BootstrappedInstance } from '../../memory/instance-cert.js';
 
 /** federation.json shape (signed §3/§3.5): per-(bank, peer) closed-set replication.
@@ -55,6 +56,18 @@ export function loadFederationConfig(homeDir: string): FederationConfig {
  *  authorization (signed v0.3 hard bite: one function, two consumers — grep target) */
 export function registryFor(config: FederationConfig, bank: string): string[] {
   return config.peers.filter((p) => p.banks.includes(bank)).map((p) => p.peer_device_id);
+}
+
+/** signed §3.7: device-global resources (presence streams, ctl/ack artifacts) replicate
+ *  to the UNION registry — every peer sharing at least one bank. Liveness and witness
+ *  evidence are device-scoped semantics; their legal quorum is the union, never a
+ *  per-bank subset. Two explicit functions, two resource classes, no mixing */
+export function unionRegistry(config: FederationConfig): string[] {
+  const out = new Set<string>();
+  for (const peer of config.peers) {
+    if (peer.banks.length > 0) out.add(peer.peer_device_id);
+  }
+  return [...out].sort();
 }
 
 /** per-bank scan root — banks live under the home's namespace tree */
@@ -167,6 +180,7 @@ export class Orchestrator {
       errors: [],
     };
     const myBanks = localBanks(this.homeDir);
+    let ingestedAny = false;
 
     for (const peer of this.config.peers) {
       try {
@@ -176,8 +190,18 @@ export class Orchestrator {
         const perPeerWaterlines = this.loadPeerWaterlines(peer.peer_device_id);
         const sealed = this.loadSealedPaths(peer.peer_device_id);
         for (const bank of routedBanks) {
-          const sender = new ReplicationSender(bankRoot(this.homeDir, bank), bank, this.deviceId, undefined, this.homeDir);
+          // per-bank sender scans bank bytes ONLY — no homeDir, no device-global walk
+          // (signed §3.7①: device-global scan happens exactly once per peer below;
+          // pre-fix every bank's sender re-scanned presence+ctl = N-fold duplication)
+          const sender = new ReplicationSender(bankRoot(this.homeDir, bank), bank, this.deviceId);
           outFrames.push(...sender.emitPending(perPeerWaterlines, sealed));
+        }
+        // device-global frames exactly once per peer-cycle: presence streams + ctl/ack
+        // artifacts ride the union-registry pipe. The pseudo-bank root is empty by
+        // construction — this sender exists solely to carry the home-level walk
+        if (unionRegistry(this.config).includes(peer.peer_device_id)) {
+          const dgSender = new ReplicationSender(path.join(this.homeDir, '.dg-empty-root'), 'device-global', this.deviceId, undefined, this.homeDir);
+          outFrames.push(...dgSender.emitPending(perPeerWaterlines, sealed));
         }
         const written = writeWireBatch(peer.egress_dir, outFrames);
         if (written) report.emitted_frames += outFrames.length;
@@ -187,6 +211,7 @@ export class Orchestrator {
         const ingressDir = path.join(this.homeDir, 'federation-ingress', peer.peer_device_id);
         const { frames: inFrames, consumed } = readWireBatches(ingressDir);
         if (inFrames.length > 0) {
+          ingestedAny = true;
           const receiver = new ReplicationReceiver(this.homeDir, {
             deviceId: this.deviceId,
             trustedDevices: new Set(this.config.peers.map((p) => p.peer_device_id)),
@@ -201,23 +226,46 @@ export class Orchestrator {
             }
           }
 
-          // witness emission: signed acks ride the ctl channel back (§5)
-          const artPath = emitAckArtifact(this.homeDir, receiver, (acks) =>
-            signAcksRuntime(acks as RepAck[], this.instance));
-          if (artPath) report.acks_emitted++;
-
-          // control plane drain: incoming ack batches feed deletion authority
-          drainCtlInbox(this.homeDir, {
-            verifyWitness: (ack) => verifyInstanceCert(ack.instance_cert as never, (ack as { signer_instance_id?: string }).signer_instance_id ?? '').kind === 'valid',
-          });
         }
       } catch (err) {
         report.errors.push(`peer ${peer.peer_device_id}: ${(err as Error).message}`);
       }
     }
 
-    // retention sweep (§7, R1-3 wiring): perishable deletion authorized by
-    // per-bank quorum or TTL — failures never kill the cycle
+    // witness emission + control-plane drain exactly once per cycle (L2 — they are
+    // device-global operations, never per-peer). Emission signs whatever the receiver
+    // absorbed this cycle; drain feeds deletion authority from all peers' ack batches
+    if (ingestedAny) {
+      try {
+        const receiver = new ReplicationReceiver(this.homeDir, {
+          deviceId: this.deviceId,
+          trustedDevices: new Set(this.config.peers.map((p) => p.peer_device_id)),
+        });
+        const artPath = emitAckArtifact(this.homeDir, receiver, (acks) =>
+          signAcksRuntime(acks as RepAck[], this.instance));
+        if (artPath) report.acks_emitted++;
+      } catch (err) {
+        report.errors.push(`ack emission: ${(err as Error).message}`);
+      }
+    }
+    try {
+      drainCtlInbox(this.homeDir, {
+        verifyWitness: (ack) => verifyInstanceCert(ack.instance_cert as never, (ack as { signer_instance_id?: string }).signer_instance_id ?? '').kind === 'valid',
+      });
+    } catch (err) {
+      report.errors.push(`ctl drain: ${(err as Error).message}`);
+    }
+
+    // retention sweep (§7+§3.7②): TWO resource classes, TWO registries, physically
+    // separate scans. device-global perishables (presence streams) sweep once per
+    // cycle against the UNION registry; per-bank perishables sweep per bank against
+    // registryFor(bank) — the taxonomy has no perishable bank-artifact kinds in v1,
+    // so the per-bank pass is structurally present but scans an empty class today
+    try {
+      report.retention_deleted += this.sweepDeviceGlobal();
+    } catch (err) {
+      report.errors.push(`retention device-global: ${(err as Error).message}`);
+    }
     for (const bank of myBanks) {
       try {
         report.retention_deleted += this.retentionSweep(bank);
@@ -240,9 +288,13 @@ export class Orchestrator {
   /** signed amendment: empty registry ≡ FALSE — vacuous truth never authorizes
    *  deletion. quorumAcked already fails closed on empty input; the sweep passes
    *  the per-bank derived registry and nothing else */
-  private retentionSweep(bank: string): number {
-    const registry = registryFor(this.config, bank);
-    if (registry.length === 0) return 0; // no federation for this bank — nothing is ever authorized
+  /** signed §3.7②: device-global perishables sweep ONCE per cycle against the UNION
+   *  registry — never per-bank. Pre-fix this scan ran inside the per-bank loop so one
+   *  file's life depended on bank iteration order: deletion authority collapsed into
+   *  readdir order. quorum or 24h TTL, either authorizes */
+  private sweepDeviceGlobal(): number {
+    const registry = unionRegistry(this.config);
+    if (registry.length === 0) return 0;
     let deleted = 0;
     const presenceRoot = path.join(this.homeDir, 'presence');
     const TTL_MS = 24 * 3600 * 1000;
@@ -259,7 +311,7 @@ export class Orchestrator {
         const size = fs.statSync(fp).size;
         const ageMs = Date.now() - fs.statSync(fp).mtimeMs;
         const quorumOk = quorumAcked(this.homeDir, rel, size, registry);
-        const ttlDead = ageMs > TTL_MS; // perishable exemption is per-kind documented: presence streams die by TTL
+        const ttlDead = ageMs > TTL_MS;
         if (quorumOk || ttlDead) {
           fs.rmSync(fp, { force: true });
           deleted++;
@@ -267,6 +319,14 @@ export class Orchestrator {
       } catch { /* vanished mid-sweep */ }
     }
     return deleted;
+  }
+
+  /** per-bank perishables: v1 taxonomy has NO perishable bank-artifact kinds — committed
+   *  history is permanent by storage-losslessness. Structurally present so a future
+   *  perishable kind lands in an already-wired sweep; today scans an empty class */
+  private retentionSweep(bank: string): number {
+    if (registryFor(this.config, bank).length === 0) return 0;
+    return 0; // empty class — presence/ctl never scan here anymore (§3.7②)
   }
 
   private loadPeerWaterlines(peerId: string): Map<string, number> {
@@ -322,19 +382,29 @@ export function runOrchestratorLoop(homeDir: string, opts: { once?: boolean; cyc
   // inequality cycle+window < freshWindowMs/3 becomes 2*cycle < 10min against the presence
   // liveness fresh window of 30min. Assert at startup with the evidence quoting itself
   const FRESH_WINDOW_MS = 30 * 60 * 1000;
-  const lagBoundMs = 2 * cycleMs;
+  // M1 correction (signed §3.7④): window+2×cycle — presence beat worst lag = window
+  // remainder + scan cycle + transit + ingest cycle. Window reads PRESENCE_WINDOW_MS
+  // from the presence module itself, never a second literal. Honest arithmetic at
+  // defaults: 300s+120s=420s<600s, margin 1.43x — NOT the 5x pre-correction claimed
+  const lagBoundMs = PRESENCE_WINDOW_MS + 2 * cycleMs;
   const limitMs = FRESH_WINDOW_MS / 3;
   if (lagBoundMs >= limitMs) {
     throw new Error(
-      `orchestration config violates signed lag inequality cycle+window < freshWindowMs/3:` +
-      ` measured worst-case lag 2×cycle_ms=${lagBoundMs}ms (cycle_ms=${cycleMs})` +
+      `orchestration config violates signed lag inequality window+2×cycle < freshWindowMs/3:` +
+      ` measured worst-case lag window(${PRESENCE_WINDOW_MS}ms)+2×cycle_ms(${cycleMs}ms)=${lagBoundMs}ms` +
       ` vs limit freshWindowMs/3=${limitMs}ms (freshWindowMs=${FRESH_WINDOW_MS})` +
       ` — replication would run staler than the liveness window it feeds`
     );
   }
   const tick = (): void => {
     const report = orch.runCycle();
-    process.stderr.write(`[orchestrator] cycle ${report.cycle}: emit=${report.emitted_frames} ingest=${report.ingested_frames} acks=${report.acks_emitted} retention=${report.retention_deleted} gc=${report.gc_collected} errors=${report.errors.length}` + '\n');
+    let badCount = 0;
+    for (const peer of cfg.peers) {
+      try {
+        badCount += fs.readdirSync(path.join(homeDir, 'federation-ingress', peer.peer_device_id)).filter((f) => f.endsWith('.bad')).length;
+      } catch { /* no ingress yet */ }
+    }
+    process.stderr.write(`[orchestrator] cycle ${report.cycle}: emit=${report.emitted_frames} ingest=${report.ingested_frames} acks=${report.acks_emitted} retention=${report.retention_deleted} gc=${report.gc_collected} errors=${report.errors.length} bad_batches=${badCount}` + '\n');
   };
   tick();
   if (opts.once) return;

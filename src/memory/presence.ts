@@ -22,6 +22,9 @@ import { signCanonicalObject, verifyCanonicalObjectSignature, type LocalDeviceId
 import { MEM_PRESENCE, memoryRegistry } from './schema.js';
 import { signAsInstance, verifyInstanceCert, type BootstrappedInstance } from './instance-cert.js';
 
+/** single source of the presence rotation window (signed §3.7 M1 correction) */
+export const PRESENCE_WINDOW_MS = 5 * 60 * 1000;
+
 export interface PresenceBeat {
   readonly type: typeof MEM_PRESENCE;
   readonly instance_id: string; // beating instance id — legacy shape: == device_id (instance==device constructed fact)
@@ -77,7 +80,7 @@ function activeSegmentPath(homeDir: string, instanceId: string, nowMs = Date.now
   // window (5min << 30min TTL) instead of by beat cadence. Count-based rotation made
   // lag a function of heartbeat frequency — a slow-beating instance would replicate
   // nothing for hours and fencing would read dead-but-alive.
-  const WINDOW_MS = 5 * 60 * 1000;
+  const WINDOW_MS = PRESENCE_WINDOW_MS;
   // R4-1 single-clock discipline (round-4 signed shape): writer and sealer MUST read
   // the same clock, and the ratcheted one wins. Pre-fix the writer chose windows by raw
   // wall clock while the pipe sealed by the monotone high-water floor — after an NTP

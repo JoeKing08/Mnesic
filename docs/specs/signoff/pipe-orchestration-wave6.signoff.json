@@ -24,7 +24,8 @@
         "./replication.js:RepAck",
         "../../memory/instance-cert.js:BootstrappedInstance",
         "node:fs:fs",
-        "node:path:path"
+        "node:path:path",
+        "../../memory/presence.js:PRESENCE_WINDOW_MS"
       ]
     },
     {

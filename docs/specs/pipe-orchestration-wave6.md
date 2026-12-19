@@ -64,3 +64,29 @@ ack 签名需要 instance cert（MEDIUM-3 裁定）。编排环启动时 bootstr
 ## §10 signoff 核销表声明
 
 本设计稿签署时，signoff manifest 同步交付——每条裁定给出 grep 证据模式或 manual 声明（§1 零写路径的反向 grep 是本次核销表的第一个新证据类型：缺席证据）。
+
+## §3.7 device-global资源路由与删除授权（round-1复审修订，H1/H2修复）
+
+裁定：presence流与ctl/ack artifact是**device-global资源**——其语义主体是设备
+不是bank。路由规则：复制到**union registry**（federation.json中与本设备共享
+至少一个bank的全部peer的device_id集——实践中即全体configured peer，但机械
+派生不留解释空间）。理由：federation成员身份本身即信任边界（§3.6），任何共享
+bank的peer都需要本设备的liveness与witness证据；零共享bank的peer是配置错误
+不影响推导。
+
+三条机械义务：
+①emit：device-global扫描**每peer每周期恰好一次**，不随bank循环重复——帧集=
+逐bank帧+每peer一次的device-global帧
+②sweep：device-global artifact每周期单扫一次，quorum注册表=union registry；
+per-bank artifact逐bank扫，registry=registryFor(bank)——两类资源两种法定人数，
+物理分离互不借用
+③quorum定义：unionRegistry(config)与registryFor(config,bank)是两个显式函数，
+调用点按资源类型选择，禁止混用
+
+lag不等式更正（M1）：assert改为 `PRESENCE_WINDOW_MS + 2*cycleMs < freshWindowMs/3`
+——window项是presence段轮转窗口（5min），从presence机制**同源export读取**禁止
+第二处硬编码。数值：300s+120s=420s<600s余量1.43x——签署稿的'5x余量'是错误
+算术的合格证，正确余量入manifest
+
+端到端闭环探针义务（H2）：双机fixture实证五环——artifact去程+ack回程+
+waterline推进+quorum成立+删除授权点火。探针未绿前P0不算收盘

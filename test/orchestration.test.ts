@@ -6,6 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { Orchestrator, registryFor } from '../src/profile/local-offline/orchestration.js';
 import { quorumAcked } from '../src/profile/local-offline/replication.js';
+import { loadOrCreateDeviceIdentity } from '../src/profile/local-offline/crypto-keys.js';
 
 function home(label: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `orch-${label}-`));
@@ -59,6 +60,60 @@ test('P0-3: orchestration cycle end-to-end — scoped bank replicates, unscoped 
     const batchText = fs.readFileSync(path.join(ingressB, batchFile), 'utf8');
     assert.ok(!batchText.includes('bankSecret'), 'unscoped bank bytes never leave the device — per-bank scoping is physical');
     assert.ok(batchText.includes('bankA'), 'scoped bank bytes flow');
+  } finally {
+    fs.rmSync(hA, { recursive: true, force: true });
+    fs.rmSync(hB, { recursive: true, force: true });
+  }
+});
+
+test('P0-4 five-ring closure: outbound artifact + ack return + waterline + quorum + deletion', () => {
+  // signed §3.7⑤ closing gate — the half-loop P0-3 proved bytes leave; this proves
+  // the deletion-authority loop physically closes end to end
+  const hA = home('fiveringA');
+  const hB = home('fiveringB');
+  try {
+    const idA = loadOrCreateDeviceIdentity(hA).device_id;
+    const idB = loadOrCreateDeviceIdentity(hB).device_id;
+    const ingressA = path.join(hA, 'federation-ingress', idB);
+    const ingressB = path.join(hB, 'federation-ingress', idA);
+    writeFed(hA, [{ peer_device_id: idB, egress_dir: ingressB, banks: ['bankA'] }]);
+    writeFed(hB, [{ peer_device_id: idA, egress_dir: ingressA, banks: ['bankA'] }]);
+    // one bank artifact + one presence stream on A
+    const bankRoot = path.join(hA, 'namespaces', 'memory', 'spaces', 'bankA', 'history', 'committed', 'mem_main');
+    fs.mkdirSync(bankRoot, { recursive: true });
+    fs.writeFileSync(path.join(bankRoot, 'shard1.jsonl'), JSON.stringify({ hello: 'bankA' }) + '\n');
+    const presRoot = path.join(hA, 'presence');
+    fs.mkdirSync(presRoot, { recursive: true });
+    const w = Math.floor(Date.now() / (5 * 60 * 1000)) - 2; // sealed window
+    const presFile = `mem_main.inst-test.seg${w}.jsonl`;
+    fs.writeFileSync(path.join(presRoot, presFile), JSON.stringify({ beat: 1 }) + '\n');
+    const presSize = fs.statSync(path.join(presRoot, presFile)).size;
+
+    const orchA = new Orchestrator(hA);
+    const orchB = new Orchestrator(hB);
+    // ring 1 outbound + ring 2 ingest happens across alternating cycles:
+    orchA.runCycle(); // A emits bank+presence+ctl frames into B ingress
+    orchB.runCycle(); // B ingests; B emits signed ack artifact into B ctl/ack
+    orchB.runCycle(); // B emits ctl/ack frames back into A ingress
+    const rptA2 = orchA.runCycle(); // A ingests ack frames; drain absorbs into A ledger
+
+    // ring 2 evidence: ack frames physically returned
+    const ledgerRaw = fs.existsSync(path.join(hA, 'rep-ack-ledger.jsonl'))
+      ? fs.readFileSync(path.join(hA, 'rep-ack-ledger.jsonl'), 'utf8') : '';
+    assert.ok(ledgerRaw.includes(idB), 'ring2: ack return — B-signed witness entries in A ledger');
+
+    // ring 3: waterline progression — sender-side mirror sees confirmed offsets
+    const wl = (orchA as never as { loadPeerWaterlines(p: string): Map<string, number> }).loadPeerWaterlines(idB);
+    assert.ok(wl.size > 0, 'ring3: waterlines advanced past zero');
+
+    // ring 4: quorum — presence artifact fully confirmed by the union registry member
+    const rel = `presence/${presFile}`;
+    assert.equal(quorumAcked(hA, rel, presSize, [idB]), true, 'ring4: quorum holds for fully replicated artifact');
+
+    // ring 5: deletion authority fires — sweep removes the quorum-covered presence file
+    orchA.runCycle();
+    assert.ok(!fs.existsSync(path.join(presRoot, presFile)), 'ring5: quorum-authorized deletion physically executed');
+    void rptA2;
   } finally {
     fs.rmSync(hA, { recursive: true, force: true });
     fs.rmSync(hB, { recursive: true, force: true });
