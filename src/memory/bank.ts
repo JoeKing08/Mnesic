@@ -1157,19 +1157,27 @@ export class MemoryBank {
   }> {
     const layout = this.engine.getLayout(this.namespaceId, this.spaceId);
     return raw.map((r) => {
-      let proof: ReturnType<typeof loadCommitIntentProof> = null;
+      // three-state loading (T4-2b): endorsement signer facts count ONLY when the
+      // backing proof is cryptographically valid — a forged proof's claims are not
+      // evidence, they are the attack
+      let proofState: ReturnType<typeof loadCommitIntentProof> = { kind: 'absent' };
       if (r.commit_txn_id && r.commit_txn_id !== 'pending') {
         if (!cache.has(r.commit_txn_id)) {
-          cache.set(r.commit_txn_id, loadCommitIntentProof(layout.rootDir, r.commit_txn_id));
+          cache.set(r.commit_txn_id, loadCommitIntentProof(layout.rootDir, r.commit_txn_id, {
+            trustedKeys: loadTrustedDeviceKeys(this.engine.homeDir).keys,
+            namespaceId: this.namespaceId,
+            spaceId: this.spaceId,
+          }));
         }
-        proof = cache.get(r.commit_txn_id) ?? null;
+        proofState = cache.get(r.commit_txn_id) ?? { kind: 'absent' };
       }
+      const validProof = proofState.kind === 'valid' ? proofState.proof : null;
       return {
         cert_id: r.payload.cert_id,
         delegate_device_id: r.payload.delegate_device_id,
         owner_device_id: r.payload.owner_device_id,
-        signer_device_id: proof?.signer_device_id ?? null,
-        signer_public_key_spki_b64: proof?.public_key_spki_b64 ?? null,
+        signer_device_id: validProof?.signer_device_id ?? null,
+        signer_public_key_spki_b64: validProof?.public_key_spki_b64 ?? null,
         committedAt: r.recorded_at,
       };
     });
@@ -1220,15 +1228,19 @@ export class MemoryBank {
     },
   ): MemoryTrustEvidence {
     const layout = this.engine.getLayout(this.namespaceId, this.spaceId);
-    let proof: ReturnType<typeof loadCommitIntentProof> = null;
+    let proofState: ReturnType<typeof loadCommitIntentProof> = { kind: 'absent' };
     if (commitTxnId && commitTxnId !== 'pending') {
       if (!cache.has(commitTxnId)) {
-        cache.set(commitTxnId, loadCommitIntentProof(layout.rootDir, commitTxnId));
+        cache.set(commitTxnId, loadCommitIntentProof(layout.rootDir, commitTxnId, {
+          trustedKeys,
+          namespaceId: this.namespaceId,
+          spaceId: this.spaceId,
+        }));
       }
-      proof = cache.get(commitTxnId) ?? null;
+      proofState = cache.get(commitTxnId) ?? { kind: 'absent' };
     }
     return deriveMemoryTrustTier({
-      proof,
+      proof: proofState,
       confirmationProof,
       decryptedContent,
       trustedKeys,
@@ -2525,7 +2537,8 @@ export class MemoryBank {
         // round-10 wiring (xiaoc prescription c): signer attribution for the coordination
         // channel's per-signer survival quota — the proof is already in cache from the
         // trust derivation above, zero additional IO
-        entry.signer_device_id = proofCache.get(node.commit_txn_id)?.signer_device_id ?? null;
+        const cachedProofState = proofCache.get(node.commit_txn_id);
+        entry.signer_device_id = cachedProofState?.kind === 'valid' ? cachedProofState.proof.signer_device_id ?? null : null;
         const loserRule = loserRuleByTxn.get(node.commit_txn_id);
         if (loserRule) entry.auto_arbitrated_loser = loserRule;
         const ownStrength = strengthOf(evidence.tier);

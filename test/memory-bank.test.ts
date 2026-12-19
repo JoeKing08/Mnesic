@@ -1631,7 +1631,12 @@ test('round-19: delegated erasure is provenance-honest — forget commits sign t
 
   // (a) the pending-erasure commit proof signs the delegate device id, not the owner
   const layout = engine.getLayout('memory', 'bank');
-  const proof = loadCommitIntentProof(layout.rootDir, res.txn_id ?? '');
+  const proofState = loadCommitIntentProof(layout.rootDir, res.txn_id ?? '', {
+    trustedKeys: loadTrustedDeviceKeys(home).keys,
+    namespaceId: 'memory',
+    spaceId: 'bank',
+  });
+  const proof = proofState.kind === 'valid' ? proofState.proof : null;
   assert.equal(proof?.signer_device_id, delegateIdentity.device_id,
     'delegated erasure request must sign the delegate key — owner-signed model erasure is provenance fraud');
   // (b) cert evidence rides the pending-erasure record — and NO tombstone exists yet
@@ -1789,7 +1794,7 @@ test('campaign-2 round-13: clock_evidence_void — cert window fails closed when
   const certSig = crypto2.sign(null, Buffer.from(canonicalJson(unsignedCert), 'utf8'), ownerPair.privateKey).toString('base64');
   const cert = { ...unsignedCert, signature_b64: certSig };
   const baseInputs = {
-    proof: null,
+    proof: { kind: 'absent' as const },
     confirmationProof: undefined,
     decryptedContent: 'probe content',
     trustedKeys: [

@@ -5,6 +5,7 @@
  * time, never stored. A stored tier is a claim; a derived tier is evidence.
  */
 import crypto from 'node:crypto';
+import { verifyCommitIntentProofCryptographicBinding, verifyCommitIntentProofSignature } from '../profile/local-offline/crypto-keys.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { canonicalJson, sha256Hex } from '../core/canonical.js';
@@ -134,6 +135,11 @@ export interface MemoryTrustEvidence {
   confirmation_proof_present: boolean;
   /** xiaob Q1 ruling: same tier, evidence-kind annotation distinguishes ceremony strength. */
   evidence_kind?: 'hardware_webauthn' | 'typed_yes' | null;
+  /** T4-2b ignition channel: present only when the commit proof was FORGED (not absent) —
+   *  forgery is active malice, never silent downgrade; consumers surface this to the
+   *  quarantine/fork evidence plane (signed amendment: downgrade is mercy for honesty,
+   *  never shelter for forgery) */
+  forgery_evidence?: string;
 }
 
 function verifyEd25519ProofSignature(proof: ConfirmationProof): boolean {
@@ -157,14 +163,60 @@ function verifyEd25519ProofSignature(proof: ConfirmationProof): boolean {
 }
 
 /** Load the commit intent proof for a committed transaction; null if the cert is missing/invalid. */
-export function loadCommitIntentProof(spaceRootDir: string, txnId: string): CommitIntentProof | null {
+/** T4-2b three-state proof loading (signed amendment, 小C type-system-as-referee ruling):
+ *  null-squashing is FORBIDDEN — 'absent' and 'forged' are different propositions and
+ *  every consumer must face both. Tier derivation treats forged as absent-grade
+ *  (downgrade); the forgery_evidence field carries the ignition to the evidence surface.
+ *  Verification happens AT LOAD — there is no legal path to an unverified proof object */
+export type CommitIntentProofState =
+  | { kind: 'absent' }
+  | { kind: 'valid'; proof: CommitIntentProof }
+  | { kind: 'forged'; reason: string; claimed_signer: string | null };
+
+export function loadCommitIntentProof(
+  spaceRootDir: string,
+  txnId: string,
+  verify: { trustedKeys: readonly TrustedDeviceKey[]; namespaceId: string; spaceId: string },
+): CommitIntentProofState {
   try {
     const certPath = path.join(spaceRootDir, 'transactions', 'committed', `${txnId}.finalized.json`);
-    if (!fs.existsSync(certPath)) return null;
+    if (!fs.existsSync(certPath)) return { kind: 'absent' };
     const payload = parseCertFilePayload(fs.readFileSync(certPath, 'utf8'));
-    return payload.cert.commit_intent_proof ?? null;
+    const proof = payload.cert.commit_intent_proof ?? null;
+    if (!proof) return { kind: 'absent' };
+    // local_hash_integrity asserts nothing cryptographic by construction (single-device
+    // TCB meaning) — it is valid for what it claims, never a forgery of a signature
+    if (proof.mode === 'local_hash_integrity') return { kind: 'valid', proof };
+    // responsibility cut (r4 regression lesson): the loader judges AUTHENTICITY — is
+    // this signature cryptographically genuine. Authority (key status, revocation
+    // timing, trust epochs) is the tier layer's business and it already implements
+    // point-in-time semantics precisely. A revoked key's signature is still a true
+    // signature; what it EARNS is the tier layer's call. Folding status into the
+    // loader destroyed pre-revocation write-time tiers wholesale
+    const scopeOk = proof.txn_id === txnId && proof.namespace_id === verify.namespaceId && proof.space_id === verify.spaceId;
+    const sigOk = verifyCommitIntentProofCryptographicBinding(proof);
+    if (!scopeOk || !sigOk) {
+      return {
+        kind: 'forged',
+        reason: !scopeOk ? 'proof scope mismatch — claims the wrong transaction/space' : 'cryptographic signature invalid',
+        claimed_signer: proof.signer_device_id ?? null,
+      };
+    }
+    // active-malice second shape: claims a PINNED identity but with key material that
+    // contradicts the pin — genuine signature, false attribution. Off-book signers are
+    // NOT forged (honest foreign replication is indistinguishable) — they degrade in
+    // the tier layer as unverified, which is mercy for honesty not shelter for forgery
+    const pinEntry = verify.trustedKeys.find((k) => k.device_id === proof.signer_device_id);
+    if (pinEntry && pinEntry.public_key_spki_b64 !== proof.public_key_spki_b64) {
+      return {
+        kind: 'forged',
+        reason: `pinned identity ${proof.signer_device_id} claimed with contradicting key material — false attribution`,
+        claimed_signer: proof.signer_device_id ?? null,
+      };
+    }
+    return { kind: 'valid', proof };
   } catch {
-    return null;
+    return { kind: 'absent' };
   }
 }
 
@@ -173,7 +225,7 @@ export function loadCommitIntentProof(spaceRootDir: string, txnId: string): Comm
  * or unverifiable input degrades the tier, never raises it and never throws.
  */
 export function deriveMemoryTrustTier(inputs: {
-  proof: CommitIntentProof | null;
+  proof: CommitIntentProofState;
   confirmationProof: ConfirmationProof | undefined;
   decryptedContent: string | null;
   trustedKeys: readonly TrustedDeviceKey[];
@@ -200,15 +252,24 @@ export function deriveMemoryTrustTier(inputs: {
     committedAt?: string;
   }>;
 }): MemoryTrustEvidence {
-  const { proof, trustedKeys, namespaceId, spaceId, ownDeviceId } = inputs;
+  const { proof: proofState, trustedKeys, namespaceId, spaceId, ownDeviceId } = inputs;
+  // three-state unwrap: forged and absent both degrade — but forged additionally
+  // carries evidence to the surface (the consumer-visible forgery_evidence field)
+  const forgedEvidence = proofState.kind === 'forged'
+    ? `commit intent proof forged/invalid for claimed signer ${proofState.claimed_signer ?? 'unknown'}: ${proofState.reason}`
+    : null;
+  const proof = proofState.kind === 'valid' ? proofState.proof : null;
+  // NOTE: forged inputs exit through the early return below carrying forgery_evidence —
+  // every path past that gate has a VALID proof, so no other return needs the field
   if (!proof || !proof.signer_device_id) {
     // missing cert (incomplete sync) — cannot verify anything beyond presence
     return {
       tier: 'unverified_import',
-      signer_device_id: null,
+      signer_device_id: proofState.kind === 'forged' ? proofState.claimed_signer : null,
       key_status: null,
       proof_present: false,
       confirmation_proof_present: inputs.confirmationProof !== undefined,
+      ...(forgedEvidence ? { forgery_evidence: forgedEvidence } : {}),
     };
   }
   const signerId = proof.signer_device_id;
