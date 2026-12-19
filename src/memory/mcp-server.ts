@@ -627,9 +627,16 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
 
   // mechanical trigger distillation — the ONLY three triggers the spec allows.
   // errors are delay-never-death: logged loud, bucket retried next trigger window.
+  const distillationInFlight = new Set<string>();
   function fireDueDistillation(): void {
     const due = staging.dueForDistillation(Date.now(), { turnRhythm: TURN_RHYTHM, idleMs: IDLE_MS });
     for (const bucket of due) {
+      // concurrent-trigger race (self-audit round-3 preview): two parallel memory_turns both
+      // evaluate due buckets before either distillation completes — without an in-flight
+      // guard the same bucket distills twice (double LLM cost + double-write race the dedup
+      // path was never designed to absorb). Synchronous claims are race-free in-process.
+      if (distillationInFlight.has(bucket.key)) continue;
+      distillationInFlight.add(bucket.key);
       const transcript = staging.transcriptOf(bucket);
       void distillTranscript(bank, transcript, {
         // nail-1: promotion MUST sign with the delegate sub-identity — the signing key
@@ -676,6 +683,11 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
         } else {
           console.error(`memory-mcp: distillation of bucket ${bucket.key} failed (attempt ${bucket.attempts}/3, retry next trigger window): ${msg}`);
         }
+      }).finally(() => {
+        // xiaoc round-3 terminal ruling: claim release is a mechanism, not per-path
+        // discipline — four terminal paths (settle/retry/permanent/catch) and any future
+        // added path all release here. Point-wise release leaks the moment a path is added.
+        distillationInFlight.delete(bucket.key);
       });
     }
   }
@@ -1028,7 +1040,11 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           return textResult(`upgraded ${mid} -> revision ${u.revision}: now owner_self tier, eligible for the critical floor. The user confirmed this exact content with YES. Note: human_authority is a stronger tier this path cannot mint — it requires the operator-run memory-attest CLI on the owner device.`);
         }
         case 'memory_recall': {
-          const { ranked, undecryptable_count } = await rankWithOptionalSemantic(bank, String(args.query ?? ''), typeof args.top_k === 'number' ? args.top_k : 5, homeDir, scanSpaces, engine);
+          const { ranked: rankedRaw, undecryptable_count } = await rankWithOptionalSemantic(bank, String(args.query ?? ''), typeof args.top_k === 'number' ? args.top_k : 5, homeDir, scanSpaces, engine);
+          // nail-4 egress boundary is surface-complete or it is nothing (self-audit catch):
+          // an edge channel reading secret-category content through plain memory_recall was
+          // the trivial bypass of the memory_turn-only filter — every recall surface closes.
+          const ranked = egressFilterEntries(rankedRaw);
           const corpusNoteRecall = streamingTrustDisclosure(homeDir) + (undecryptable_count > 0
             ? '[' + undecryptable_count + ' memories present but UNDECRYPTABLE — key unavailable on this device; corpus incomplete]' + '\n'
             : '');
@@ -1041,7 +1057,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
             // fence doctrine (campaign-2 round-4): was the divergent copy — quote
             // neutralization missing here while the inject path had it, so the fenced
             // recall output was escapable through """ breakout. One implementation now
-            let safe = sanitizeForScaffolding(r.entry.content ?? '');
+            let safe = sanitizeForScaffolding(egressRedactText(r.entry.content ?? ''));
             if (safe.length > 500) safe = `${safe.slice(0, 500)}… [truncated — full text in memory store]`;
             const tier = (r.entry as { trust_tier?: string }).trust_tier;
             return `${r.entry.memory_id} [category=${sanitizeForScaffolding(r.entry.category)}, trust=${tier ?? 'unknown'}, score ${r.score.value.toFixed(3)}]\n  data: """${safe}"""`;
@@ -1167,7 +1183,8 @@ ${fenced}`,
           return textResult(lines.length > 0 ? lines.join('\n') : 'no conflicts found — bank is consistent');
         }
         case 'memory_inject': {
-          const { ranked, retrieval_path, degraded_reason, undecryptable_count } = await rankWithOptionalSemantic(bank, String(args.input ?? ''), typeof args.top_k === 'number' ? args.top_k : 5, homeDir, scanSpaces, engine);
+          const { ranked: rankedRaw, retrieval_path, degraded_reason, undecryptable_count } = await rankWithOptionalSemantic(bank, String(args.input ?? ''), typeof args.top_k === 'number' ? args.top_k : 5, homeDir, scanSpaces, engine);
+          const ranked = egressFilterEntries(rankedRaw);
           const coordination = engine && scanSpaces ? collectCoordinationSection(engine, scanSpaces) : '';
           const block = formatInjectionBlock(ranked);
           // invariant-5 corpus-completeness disclosure (campaign-2 round-9): the injection

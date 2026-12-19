@@ -232,3 +232,21 @@ test('P-N4e-wide redaction families: AWS key / JWT / PEM block never egress thro
     srv.close();
   }
 });
+
+test('P-N4e-surface: egress boundary is surface-complete — plain memory_recall on the edge channel is equally closed (self-audit round-3 catch)', async () => {
+  // the memory_turn-only filter was a trivial bypass: edge caller invokes memory_recall
+  // directly and secret-category content egresses raw. Surface-complete or nothing.
+  const { home, srv, call } = await edgeServer('n4surface');
+  try {
+    const ctx = openMemoryContext(home);
+    ctx.bank.write({ content: 'surface completeness sentinel secret material', category: 'secret', importance: 500 });
+    ctx.bank.write({ content: 'surface topology no-egress internal detail', category: 'infra', importance: 500, tags: ['no-egress'] });
+    const recall = await call('memory_recall', { query: 'surface completeness sentinel topology' });
+    assert.ok(!recall.includes('sentinel secret material'), `memory_recall bypass must be closed: ${recall.slice(0, 250)}`);
+    assert.ok(!recall.includes('no-egress internal detail'), 'no-egress tag must hold on the recall surface too');
+    const inject = await call('memory_inject', { input: 'surface completeness sentinel' });
+    assert.ok(!inject.includes('sentinel secret material'), 'memory_inject bypass must be closed');
+  } finally {
+    srv.close();
+  }
+});
