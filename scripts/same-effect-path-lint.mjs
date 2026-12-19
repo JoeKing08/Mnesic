@@ -26,6 +26,16 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
  *  annotations drift). MANUAL clause in the signoff manifest: a NEW artifact type
  *  must register here at birth — the registry's own drift defense is signing
  *  discipline, one of the few clauses a lint cannot self-verify. Admit it. */
+/**
+ * MANUAL trigger clauses （小C wave-7 closure — these live HERE, not in relays):
+ *  1. href-review-trigger: memory-gui.ts currently renders NO href/attribute-bound
+ *     memory content — esc() single-source discipline covers text nodes only. The
+ *     FIRST link-rendering demand in the GUI automatically triggers a security
+ *     re-review of attribute-injection surfaces. Any commit adding href/src/attr
+ *     interpolation of memory bytes without a signed review is a registry violation.
+ *  2. interop-probe: real-host end-to-end interop evidence (P-B transport subset vs
+ *     a real MCP host) is deferred to the live-testing phase — highest priority there.
+ */
 const REGISTRY = [
   {
     id: 'commit-intent-proof',
