@@ -298,3 +298,47 @@ test('R7 third track: loopback bind + reverse-proxy whitelist (Gemini D1 — the
     srv2.close();
   }
 });
+
+test('P-R1 end-to-end visibility: remote HTTP write MUST be recall-visible (write-face/consume-face cross-probe)', async () => {
+  // xiaoc live-catch during proto2 v0.2 review: remote_delegated existed in trust.ts but was
+  // absent from retrieval TRUST_TIER_IMPORTANCE_CEILING — unknown tier fell to ??0 exclusion,
+  // making every remote-MCP write 100% recall-invisible while write-side probes (R3) glowed
+  // green. D3 family second case: bytes arrived, semantics dead. This probe is the cross-face
+  // end-to-end lock the suite was missing.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pr1-'));
+  const token = 'pr1token';
+  initRemoteChannel(home, 'default', {});
+  const tokenFile = path.join(home, 'tokens.json');
+  fs.writeFileSync(tokenFile, JSON.stringify({ default: token }), { mode: 0o600 });
+  const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
+  await new Promise((r) => setTimeout(r, 300));
+  const port = (srv.address() as { port: number }).port;
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    });
+    return (await res.json()) as { result?: { content?: Array<{ text: string }> } };
+  };
+  try {
+    const marker = 'pr1 cross-face visibility sentinel zqx';
+    await call('memory_write', { content: marker, importance: 500 });
+    const recall = await call('memory_recall', { query: 'cross-face visibility sentinel' });
+    const text = JSON.stringify(recall);
+    assert.ok(text.includes(marker), `remote-written memory MUST surface in recall — got: ${text.slice(0, 300)}`);
+  } finally {
+    srv.close();
+  }
+});
+
+test('P-R2 table completeness: every tier in the trust lattice appears in BOTH retrieval tables (single-source obligation)', async () => {
+  // family-liquidation clause: a new tier entering the lattice without ceiling/entity
+  // entries dies silently at the ??0 fallback. Completeness is mechanical, not discipline.
+  const { TIER_STRENGTH } = await import('../src/memory/trust.js');
+  const { TRUST_TIER_IMPORTANCE_CEILING, TRUST_TIER_ENTITY_FACTOR } = await import('../src/memory/retrieval.js');
+  for (const tier of TIER_STRENGTH) {
+    assert.ok(tier in TRUST_TIER_IMPORTANCE_CEILING, `ceiling table missing tier ${tier} — write/consume family hole`);
+    assert.ok(tier in TRUST_TIER_ENTITY_FACTOR, `entity table missing tier ${tier}`);
+  }
+});

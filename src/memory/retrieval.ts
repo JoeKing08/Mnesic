@@ -464,6 +464,12 @@ export const TRUST_TIER_IMPORTANCE_CEILING: Readonly<Record<string, number>> = {
   owner_delegated: 800,
   device_verified: 700,
   retired_legacy: 600,
+  remote_delegated: 400, /* wave-7 fix (xiaoc review live-catch): the tier existed in trust.ts but was
+                            absent HERE — unknown tier fell to ??0 exclusion, making every remote-MCP
+                            write 100% recall-invisible. Value argument: strictly above unverified_import
+                            (300) because channel verification is real evidence vs a raw import; well below
+                            retired_legacy (600) because content was never fully verified — matches the
+                            M1 strength ordering one-rung spacing at the low end. */
   unverified_import: 300,
   revoked_untrusted: 0,
 };
@@ -483,6 +489,9 @@ export const TRUST_TIER_ENTITY_FACTOR: Readonly<Record<string, number>> = {
   owner_delegated: 0.5,
   device_verified: 0.5,
   retired_legacy: 0.5,
+  remote_delegated: 0, /* entity amplification is multiplicative trust — channel verification does
+                          NOT extend to content semantics. Remote input is adversarial-grade; fail
+                          closed on the graph-amplification axis even though recall visibility opens. */
   unverified_import: 0,
   revoked_untrusted: 0,
 };

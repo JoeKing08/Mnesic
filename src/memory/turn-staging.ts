@@ -1,0 +1,137 @@
+/**
+ * turn-staging — proto2 implementation: per-session staging buckets for memory_turn.
+ *
+ * Signed shape (memory-autopilot-proto2 + impl v0.2):
+ *  - in-memory buckets keyed by bucketKey (session id or session+time-slice fallback)
+ *  - idempotent ingestion: duplicate turn_seq or prev_reply_hash dropped, not written
+ *  - gap detection: turn_seq jumps recorded in bucket metadata — 'this bucket has
+ *    gaps' is honesty evidence for the distiller, never silently filled
+ *  - time is first-class: every turn carries server-side received_at; client_ts is
+ *    self-asserted diagnostic only
+ *  - triggers are mechanical ONLY: turn-count rhythm / idle timeout / close signal.
+ *    No semantic detection — the spec deleted it as hallucination.
+ */
+
+export interface StagedTurn {
+  turn_seq: number;
+  user_msg_digest: string;
+  prev_reply_digest?: string;
+  prev_reply_hash?: string;
+  event_hint?: 'task_state_change' | 'decision' | 'bugfix_green' | 'none';
+  received_at: string; // server-side, authoritative
+  client_ts?: string;  // self-asserted, diagnostic only
+}
+
+export interface Bucket {
+  key: string;
+  turns: StagedTurn[];
+  gaps: Array<{ after_seq: number; before_seq: number }>;
+  seen_seqs: Set<number>;
+  seen_hashes: Set<string>;
+  first_seen: string;
+  last_seen: string;
+  closed: boolean;
+  distilled: boolean;
+}
+
+export interface IngestResult {
+  accepted: boolean;
+  dedup: boolean;
+  gap_recorded: boolean;
+  bucket_turns: number;
+}
+
+export class TurnStaging {
+  private buckets = new Map<string, Bucket>();
+
+  bucketKey(sessionId: string): string {
+    return sessionId;
+  }
+
+  private getOrCreate(key: string): Bucket {
+    let b = this.buckets.get(key);
+    if (!b) {
+      const now = new Date().toISOString();
+      b = {
+        key,
+        turns: [],
+        gaps: [],
+        seen_seqs: new Set(),
+        seen_hashes: new Set(),
+        first_seen: now,
+        last_seen: now,
+        closed: false,
+        distilled: false,
+      };
+      this.buckets.set(key, b);
+    }
+    return b;
+  }
+
+  ingest(sessionId: string, turn: Omit<StagedTurn, 'received_at'>): IngestResult {
+    const b = this.getOrCreate(this.bucketKey(sessionId));
+    const now = new Date().toISOString();
+    b.last_seen = now;
+
+    // idempotency: same seq or same prev-reply hash = replay, drop without writing
+    if (b.seen_seqs.has(turn.turn_seq) || (turn.prev_reply_hash && b.seen_hashes.has(turn.prev_reply_hash))) {
+      return { accepted: false, dedup: true, gap_recorded: false, bucket_turns: b.turns.length };
+    }
+
+    // gap detection: jump forward in turn_seq is honesty evidence, never filled
+    let gap = false;
+    if (b.turns.length > 0) {
+      const lastSeq = b.turns[b.turns.length - 1].turn_seq;
+      if (turn.turn_seq > lastSeq + 1) {
+        b.gaps.push({ after_seq: lastSeq, before_seq: turn.turn_seq });
+        gap = true;
+      }
+    }
+
+    b.seen_seqs.add(turn.turn_seq);
+    if (turn.prev_reply_hash) b.seen_hashes.add(turn.prev_reply_hash);
+    b.turns.push({ ...turn, received_at: now });
+    return { accepted: true, dedup: false, gap_recorded: gap, bucket_turns: b.turns.length };
+  }
+
+  close(sessionId: string): boolean {
+    const b = this.buckets.get(this.bucketKey(sessionId));
+    if (!b || b.closed) return false;
+    b.closed = true;
+    return true;
+  }
+
+  /** mechanical trigger evaluation — the ONLY three triggers the spec allows */
+  dueForDistillation(nowMs: number, opts: { turnRhythm: number; idleMs: number }): Bucket[] {
+    const due: Bucket[] = [];
+    for (const b of this.buckets.values()) {
+      if (b.distilled || b.turns.length === 0) continue;
+      const idleFor = nowMs - Date.parse(b.last_seen);
+      if (b.closed || b.turns.length >= opts.turnRhythm || idleFor >= opts.idleMs) {
+        due.push(b);
+      }
+    }
+    return due;
+  }
+
+  markDistilled(key: string): void {
+    const b = this.buckets.get(key);
+    if (b) b.distilled = true;
+  }
+
+  get(key: string): Bucket | undefined {
+    return this.buckets.get(key);
+  }
+
+  /** transcript material for the distiller: digests concatenated with gap honesty */
+  transcriptOf(b: Bucket): string {
+    const lines: string[] = [];
+    for (const t of b.turns) {
+      lines.push(`[turn ${t.turn_seq} @ ${t.received_at}] user: ${t.user_msg_digest}`);
+      if (t.prev_reply_digest) lines.push(`[turn ${t.turn_seq}] assistant(prev): ${t.prev_reply_digest}`);
+      const gap = b.gaps.find((g) => g.before_seq === t.turn_seq);
+      if (gap) lines.push(`[GAP: turns ${gap.after_seq + 1}..${gap.before_seq - 1} missing — distillation weight reduced honestly]`);
+    }
+    return lines.join('\n');
+  }
+}
