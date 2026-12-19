@@ -26,6 +26,12 @@ export interface HttpMcpOptions {
   host: string;
   tokenFile?: string;
   plaintextAck?: boolean;
+  /** wave-7 D1 third track (Gemini external audit + 小C): loopback bind behind a
+   *  reverse proxy is THE production shape for personal users — the tunnel terminates
+   *  TLS and forwards the public hostname. Whitelist those hostnames explicitly;
+   *  unlisted external Hosts still die. Never use this to disable the check —
+   *  there is no disable, only enumeration. */
+  allowedHosts?: readonly string[];
 }
 
 function isLoopback(host: string): boolean {
@@ -91,9 +97,13 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
       // discipline exists — reverse-proxy deployments carry external hostnames by design.
       const hostHeader = String(req.headers.host ?? '');
       if (isLoopback(opts.host) && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(hostHeader)) {
-        res.writeHead(403, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'forbidden-host' }));
-        return;
+        const hostOnly = hostHeader.replace(/:\d+$/, '').toLowerCase();
+        const allowed = (opts.allowedHosts ?? []).map((h) => h.toLowerCase());
+        if (!allowed.includes(hostOnly)) {
+          res.writeHead(403, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'forbidden-host' }));
+          return;
+        }
       }
       if (req.headers.origin && !/^(https?:\/\/)?(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(req.headers.origin))) {
         res.writeHead(403, { 'content-type': 'application/json' });
@@ -139,6 +149,9 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
 
   server.listen(opts.port, opts.host, () => {
     console.log(`memory-mcp: http listening on http://${opts.host}:${opts.port}/mcp (labels: ${labels.join(', ')})`);
+    if (opts.allowedHosts?.length) {
+      console.log(`memory-mcp: reverse-proxy host whitelist active: ${opts.allowedHosts.join(', ')}`);
+    }
     console.log('memory-mcp: transport subset = POST+JSON stateless, no SSE, no sessions.');
     console.log('memory-mcp: witness honesty — who-signed = host channel key (true), what-said = payload-bound (true), who-received = remote caller (UNPROVABLE).');
     console.log('memory-mcp: trust ceiling — every write through this endpoint derives at most remote_delegated by mechanism.');

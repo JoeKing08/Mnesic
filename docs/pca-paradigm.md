@@ -23,7 +23,7 @@ PCA 规范的对象是**分布式状态与协调系统**的架构推演与实现
 为避免将“通用底层规律”混同为“脱离业务与物理约束的单一万能实现架构”，本范式明确以下**三层严格划分与命名层次**：
 
 1. **`Universal Distributed Systems Model`（通用分布式系统理论与架构推演模型）：** 跨领域通用，刻画任何分布式系统必然面对的八类基本约束与规律（计算实体、状态持有与复制、异步消息通信、时间与因果偏序、故障假设、一致性与协调边界、持久化与崩溃恢复、权限与信任来源），以及下文不预设 AP/CP/Raft/CRDT/单写者的六步可回退推演闭环。
-2. **`Pure Core`（事件型通用分布式状态与协调内核 / Event-Oriented Distributed State & Coordination Kernel）：** 提供可组合状态原语（不可变事件、三关系图、CALM/`I-Confluence` 守卫、`Capability + Escrow` 授权、三态信箱、跨路径接缝契约），适用于事件型、历史可追溯且允许异步分叉的状态协同系统（如会话协同、分布式工作流与事件协调、离线优先协作存储）；微秒级紧耦合系统（如 WaveVM、PASM 实时模拟）经 0.1.2.2 证明摊销 Profile 共用同一 Core 语义与记录格式，落实**多态一致性架构（Poly-Consistency Architecture）**（见 0.1.2）。
+2. **`Pure Core`（事件型通用分布式状态与协调内核 / Event-Oriented Distributed State & Coordination Kernel）：** 提供可组合状态原语（不可变事件、三关系图、CALM/`I-Confluence` 守卫、`Capability + Escrow` 授权、三态信箱、跨路径接缝契约），适用于事件型、历史可追溯且允许异步分叉的状态协同系统（如会话协同、分布式工作流与事件协调、离线优先协作存储）；微秒级紧耦合系统（如 WaveVM、PASM 实时模拟）经 0.1.2.2 证明摊销 Profile 共用同一 Core 语义与记录格式；0.1.2.6 进一步把 `ephemeral`+`deterministic` 非日志化低延迟状态与 `loss_tolerant` 域正交纳入（证据等级如实降档而非语义驱逐），落实**多态一致性架构（Poly-Consistency Architecture）**（见 0.1.2）。
 3. **具体实现架构与参考应用：** 由特定业务语义、延迟预算、连通前提与故障模型推导出的配置档（Profile）与具体应用实例（如 `ThreadPass` 参考应用薄壳，或经证明摊销 Profile 接入同一 Core 的低延迟内存目录系统（如 WaveVM））。
 
 **六步可回退迭代推演闭环：** 基于通用架构模型推演或演化任一分布式系统时，必须按以下六步闭环验证；若后一步选型违背第 1 步不变量，必须显式回退重选，不得以削弱安全性换取实现便利：

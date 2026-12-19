@@ -161,7 +161,7 @@ const TOOLS = [
         confirmation: { type: 'string', description: 'required exactly uppercase YES for high-value memories' },
         category: { type: 'string' },
         tags: { type: 'array', items: { type: 'string' } },
-        evidence_quote: { type: 'string', description: 'optional verbatim quote from the memory chain justifying this revision — mechanically verified as a byte-level substring (hallucination filter only: NOT an injection defense — an attacker controlling the transcript controls the quote)' },
+        evidence_quote: { type: 'string', description: 'optional verbatim quote from the existing memory text justifying this revision — mechanically verified as an exact substring. Note this only catches accidental fabrication; it is not a security check' },
         allow_secrets: { type: 'boolean', description: 'explicit operator-informed opt-in for secret-pattern-matching content — stores verbatim with permanent secret_pattern_warning annotation' },
       },
       required: ['memory_id', 'content'],
@@ -249,10 +249,11 @@ const TOOLS = [
   {
     name: 'memory_arbitrate',
     description:
-      'Run mechanical conflict auto-arbitration across the bank (proto3 spec: conflict-auto-arbitration). ' +
-      'Decidable wild forks resolve to the winner’s VERBATIM content (never merged) under R1 (owner-verified) ' +
-      'or R2 (trust-tier) rules; same-tier forks escalate to the human queue untouched; forks competing against ' +
-      'a human-arbitrated tip are immune. Returns the deterministic report — losers are never deleted.',
+      'Run mechanical conflict auto-arbitration across the memory bank. ' +
+      'When two writers forked the same memory, decidable cases resolve to the winner’s VERBATIM content ' +
+      '(never merged): a revision confirmed by the owner beats an unconfirmed one, and a higher-trust source ' +
+      'beats a lower-trust one. Equal-trust forks are escalated to the human decision queue untouched; ' +
+      'anything already decided by a human is immune. Returns the deterministic report — losing revisions are never deleted.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -580,10 +581,10 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           const claimedImportance = typeof args.importance === 'number' ? args.importance : 500;
           if (claimedImportance >= 850 && args.confirmation !== 'YES') {
             return textResult(
-              `refused — importance ${claimedImportance}/1000 rides the critical recall floor (>= 850). ` +
-                'Self-awarded criticality bypasses the confirmation ceremony that the floor exists to honor. ' +
+              `refused — importance ${claimedImportance}/1000 is at or above the protected critical-memory threshold (850). ` +
+                'Marking a memory as critical requires explicit user confirmation, not a self-awarded score. ' +
                 'If the user explicitly confirmed THIS fact is critical, re-call with confirmation exactly uppercase YES. Anything else means NO. ' +
-                'Otherwise write it below 850 and let the user upgrade it through the ceremony.',
+                'Otherwise write it below 850 and let the user upgrade it later.',
               true,
             );
           }
@@ -700,8 +701,8 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           // requested importance faces the identical ceremony gate as a fresh mint.
           if (typeof args.importance === 'number' && args.importance >= 850 && args.confirmation !== 'YES') {
             return textResult(
-              `refused — the requested importance ${args.importance}/1000 rides the critical recall floor (>= 850). ` +
-                'Updating INTO the floor is the same mint shape the birth-side gate exists for — write-low-then-pump bypasses the ceremony one step removed. ' +
+              `refused — the requested importance ${args.importance}/1000 is at or above the protected critical-memory threshold (850). ` +
+                'Raising a memory into the critical range is the same operation as writing it there in the first place — writing low and then raising the score is not a way around user confirmation. ' +
                 'If the user explicitly confirmed THIS fact is critical, re-call with confirmation exactly uppercase YES. Anything else means NO.',
               true,
             );
@@ -1214,12 +1215,16 @@ if (invokedDirectly) {
     }
     const host = flagVal('--host') ?? '127.0.0.1';
     const { serveMemoryMcpHttp } = await import('./mcp-http.js');
+    const allowedHosts = process.argv
+      .map((a, i) => (a === '--allowed-host' ? process.argv[i + 1] : null))
+      .filter((x): x is string => typeof x === 'string');
     serveMemoryMcpHttp({
       home,
       port,
       host,
       tokenFile: flagVal('--token-file'),
       plaintextAck: process.argv.includes('--i-know-its-plaintext'),
+      allowedHosts,
     });
   } else {
     serveMemoryMcp(home);

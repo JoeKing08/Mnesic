@@ -265,3 +265,36 @@ test('R6 label attribution granularity: two labels produce distinguishable chann
     srv.close();
   }
 });
+
+test('R7 third track: loopback bind + reverse-proxy whitelist (Gemini D1 — the production shape)', async () => {
+  // cloudflared/ngrok terminate TLS and forward the PUBLIC hostname to the loopback
+  // service. Unwhitelisted external Hosts still die; whitelisted ones pass. There is
+  // no disable — only enumeration.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7r7-'));
+  initRemoteChannel(home, 'default', {});
+  const tokenFile = path.join(home, 'tokens.json');
+  fs.writeFileSync(tokenFile, JSON.stringify({ default: 'tok' }), { mode: 0o600 });
+  const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true, allowedHosts: ['mcp.example.com'] });
+  await new Promise((r) => setTimeout(r, 300));
+  const port = (srv.address() as { port: number }).port;
+  try {
+    const good = await rawPost(port, 'mcp.example.com', 'tok');
+    assert.equal(good, 200, 'whitelisted reverse-proxy Host passes on loopback bind — the tunnel shape lives');
+    const evil = await rawPost(port, 'evil.example.com', 'tok');
+    assert.equal(evil, 403, 'unlisted external Host still dies — whitelist is enumeration not surrender');
+    const loop = await rawPost(port, 'localhost', 'tok');
+    assert.equal(loop, 200, 'loopback Hosts unaffected');
+  } finally {
+    srv.close();
+  }
+  // negative control: no whitelist configured → same external Host rejected (R5 already proves, kept explicit)
+  const srv2 = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
+  await new Promise((r) => setTimeout(r, 300));
+  const port2 = (srv2.address() as { port: number }).port;
+  try {
+    const noWl = await rawPost(port2, 'mcp.example.com', 'tok');
+    assert.equal(noWl, 403, 'without whitelist the same Host dies — operator opt-in is required');
+  } finally {
+    srv2.close();
+  }
+});

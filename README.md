@@ -9,7 +9,7 @@
 - **细致**：存储层永不有损，压缩是可逆投影非破坏
 - **长期**：存储只增不减，双时态（记录时间/有效时间）一等公民
 - **被动注入**：记忆在模型看到输入前已在场——不依赖模型"想到要查"，弱模型同等受益
-- **信任分层**：scan-time 密码学推导——owner_self / owner_delegated / device_verified / unverified，关键地板（850+）只信 YES/NO 逐字确认或硬件物理触摸
+- **信任分层**：scan-time 密码学推导——owner_self / owner_delegated / device_verified / unverified，关键地板（850+）只信 YES/NO 逐字确认仪式
 - **低侵入**：MCP server + 宿主 hook 两行配置，零抓包零进程侵入
 
 ## 快速开始
@@ -46,7 +46,7 @@ node dist/src/memory/mcp-server.js --http --home ~/.thp-memory --port 8710      
 
 - `src/core/` — **PCA Pure Core（永冻层）**：通用分布式一致性内核——不可变账本、证书即提交、CALM 投影、fencing、信任证据。永不为应用层修改（charter §12.3）
 - `src/profile/` — **可插拔 Profile 层（应用适配层）**：local-offline / online-consensus / shared-log-cloud-object / low-latency-directory 四套引擎实现
-- `src/memory/` — **记忆库应用层**：MCP server、注入/提炼 shim、信任推导、检索、硬件仪式、同步 CLI
+- `src/memory/` — **记忆库应用层**：MCP server、注入/提炼 shim、信任推导、检索、确认仪式、同步 CLI
 - `test/fixtures/harness/` — 测试驱动 harness（原应用壳工作流逻辑，仅作 core/profile 测试负载形状，非产品面）
 
 ## 环境要求

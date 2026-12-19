@@ -132,6 +132,18 @@ async function main(): Promise<void> {
         return 0;
       }
     })();
+    // federation.json skeleton (spec productization-wave7 §2 — implementation debt repaid,
+    // spec does not yield to the debt): empty-peers closed-set default. Default closed means
+    // every bank replicates NOWHERE until the operator adds a peer — the skeleton documents
+    // the shape, not the connectivity.
+    const fedFile = path.join(home, 'federation.json');
+    if (!fs.existsSync(fedFile)) {
+      fs.writeFileSync(fedFile, JSON.stringify({
+        peers: [],
+        cycle_ms: 30000,
+        _comment: 'closed-set replication: a bank absent from every peer banks list replicates NOWHERE. add peers: {peer_device_id, egress_dir, banks[]}',
+      }, null, 2));
+    }
     const keysFile = path.join(home, 'trusted-device-keys.json');
     const peerCount = fs.existsSync(keysFile)
       ? (JSON.parse(fs.readFileSync(keysFile, 'utf8')) as { keys?: unknown[] }).keys?.length ?? 0
@@ -141,7 +153,7 @@ async function main(): Promise<void> {
       '2. TRUST — on each other device run: memory-sync init --home <dir> --pin-file <this-device.json>  (one command both bootstraps and pins)',
       '3. FIRST SYNC — on the device holding memories: memory-sync export --home <dir> --out pkg --target-device <peer-id> --recipient-pub <peer-encryption-pub>; move pkg + pkg-wraps to the peer; there: memory-sync import --home <dir> --pkg pkg',
       '4. DELEGATION — for AI hosts writing on your behalf: memory-delegate-init --home <dir> (mints owner_delegated certs; erasure/coverage powers require this in the federation)',
-      '5. HOST WIRING — point the host at the MCP server: memory-mcp (stdio). For web hosts see scripts/start-chain.md (supergateway+ngrok bridge). Install the skill file skills/thp-memory/SKILL.md into the host per its own skill mechanism',
+      '5. HOST WIRING — desktop hosts: point at memory-mcp (stdio). Web hosts: run memory-sync remote-init --label <name> then memory-mcp --http --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). Install the skill file skills/thp-memory/SKILL.md into the host per its own skill mechanism',
       '6. VERIFY — ask the host to memory_write a test fact, then memory_recall it from a second host. Cross-host memory is live when the second host reads what the first one wrote',
     ];
     console.log(JSON.stringify({
