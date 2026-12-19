@@ -610,3 +610,31 @@ export function runActivationScan(
   saveActivationState(homeDir, state);
   return report;
 }
+
+/** D3 signed v0.2 ignition factory — the memory layer's own firing closure, injected
+ *  into the orchestrator loop by the federation driver. Loud by contract （小C bite
+ *  ③e): genesis waiting and permanent failures MUST surface in the cycle log —
+ *  silent never-activation is the hole wearing a new coat. Error direction is delay
+ *  never death (signed impl duty ①). Engine must be constructed once by the caller
+ *  and reused (duty ② — per-cycle reconstruction leaks SQLite handles). */
+export function activationIgnition(homeDir: string, engine: Parameters<typeof runActivationScan>[1]): () => void {
+  return (): void => {
+    try {
+      const report = runActivationScan(homeDir, engine);
+      if (report.genesis_pending) {
+        process.stderr.write('[activation] GENESIS PENDING — receiver waits for the operator ceremony (memory-sync activate --genesis-yes); replicated bytes are NOT activated until then\n');
+      }
+      for (const note of report.notes) {
+        process.stderr.write(`[activation] ${note}\n`);
+      }
+      if (report.activated.length > 0 || report.permanent_failures.length > 0) {
+        process.stderr.write(`[activation] activated=${report.activated.length} retried=${report.retried_successes.length} permanent_failures=${report.permanent_failures.length}\n`);
+      }
+      if (report.permanent_failures.length > 0) {
+        process.stderr.write('[activation] PERMANENT FAILURES present — inspect rep-quarantine before assuming replication health\n');
+      }
+    } catch (err) {
+      process.stderr.write(`[activation] ignition error (isolated — next cycle retries): ${String((err as Error).message).slice(0, 160)}\n`);
+    }
+  };
+}

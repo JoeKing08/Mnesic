@@ -267,7 +267,13 @@ export class Orchestrator {
     // separate scans. device-global perishables (presence streams) sweep once per
     // cycle against the UNION registry; per-bank perishables sweep per bank against
     // registryFor(bank) — the taxonomy has no perishable bank-artifact kinds in v1,
-    // so the per-bank pass is structurally present but scans an empty class today
+    // so the per-bank pass is structurally present but scans an empty class today.
+    // DELETION-AUTHORITY PROHIBITION (D3 amendment, 小C bite ②): memory space artifacts
+    // (non-perishable kinds) must NEVER enter the sweep surface until a semantic-arrival
+    // witness mechanism exists — quorum today means 'bytes received', NOT 'semantics
+    // activated', and authorizing deletion on byte-arrival alone would manufacture
+    // semantic orphans at pipeline scale. Extending the sweep to any non-perishable
+    // kind without that witness is a signing-level violation, not an implementation choice.
     try {
       report.retention_deleted += this.sweepDeviceGlobal();
     } catch (err) {
@@ -379,7 +385,7 @@ function signAcksRuntime<T extends { op: 'REP_ACK' }>(acks: readonly T[], instan
 
 /** daemon entry — memory-sync federation start. Foreground process v1:
  *  supervision is the operator's choice, not the mechanism's problem (signed §9) */
-export function runOrchestratorLoop(homeDir: string, opts: { once?: boolean; cycleMs?: number } = {}): void {
+export function runOrchestratorLoop(homeDir: string, opts: { once?: boolean; cycleMs?: number; afterCycle?: () => void } = {}): void {
   const orch = new Orchestrator(homeDir);
   const cfg = loadFederationConfig(homeDir);
   const cycleMs = opts.cycleMs ?? cfg.cycle_ms ?? 60_000;
@@ -412,6 +418,16 @@ export function runOrchestratorLoop(homeDir: string, opts: { once?: boolean; cyc
       } catch { /* no ingress yet */ }
     }
     process.stderr.write(`[orchestrator] cycle ${report.cycle}: emit=${report.emitted_frames} ingest=${report.ingested_frames} acks=${report.acks_emitted} retention=${report.retention_deleted} gc=${report.gc_collected} errors=${report.errors.length} bad_batches=${badCount}` + '\n');
+    // D3 signed v0.2: dependency-injected ignition hook. This layer knows only that a
+    // callback exists — the memory layer injects activation-scan ignition from the
+    // driver. A throwing hook must never kill the loop: failure direction is delay.
+    if (opts.afterCycle) {
+      try {
+        opts.afterCycle();
+      } catch (err) {
+        process.stderr.write(`[orchestrator] afterCycle hook error (isolated, loop continues): ${String((err as Error).message).slice(0, 160)}\n`);
+      }
+    }
   };
   tick();
   if (opts.once) return;

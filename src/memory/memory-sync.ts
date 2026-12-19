@@ -25,7 +25,7 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
 import { exportSyncPackage, importSyncPackage } from '../profile/local-offline/sync-package.js';
-import { runActivationScan, genesisAssessment, recordGenesisCeremony } from './activation.js';
+import { runActivationScan, genesisAssessment, recordGenesisCeremony, activationIgnition } from './activation.js';
 import { memoryRegistry } from './schema.js';
 import { erasurePetitionBinding, MemoryBank } from './bank.js';
 import { pinTrustedDeviceKey, canonicalObjectHash, verifyCanonicalObjectSignature } from '../profile/local-offline/crypto-keys.js';
@@ -90,7 +90,18 @@ async function main(): Promise<void> {
     // supervision is the operator's choice. `--once` runs a single cycle for
     // diagnostics and tests
     const { runOrchestratorLoop } = await import('../profile/local-offline/orchestration.js');
-    runOrchestratorLoop(home, { once: args.includes('--once') });
+    // D3 signed v0.2 (wave-6 closure amendment): semantic-arrival ignition. The pipe
+    // hauls bytes into rep-inbox; without this hook nothing ever fires activation and
+    // replicated memories stay invisible on the receiver forever — the HIGH hole the
+    // external audits surfaced. Dependency injection keeps layering pure (profile
+    // never imports memory). Engine constructed once, memoized (signed impl duty ② —
+    // per-cycle reconstruction is a SQLite handle leak surface).
+    let memoEngine: ReturnType<typeof openBank>['engine'] | null = null;
+    const igniteActivation = (): void => {
+      if (!memoEngine) memoEngine = openBank(home).engine;
+      activationIgnition(home, memoEngine)();
+    };
+    runOrchestratorLoop(home, { once: args.includes('--once'), afterCycle: igniteActivation });
     return;
   }
   const { engine, bank } = openBank(home);
