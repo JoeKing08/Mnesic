@@ -1,0 +1,82 @@
+{
+  "spec": "pipe-waterline-qos-wave5 v1.0 (signed)",
+  "clauses": [
+    {
+      "id": "Q1-monotone-absorption",
+      "summary": "REP_ACK monotone absorption — regression is fork evidence never adopted",
+      "evidence": "grep",
+      "pattern": "offset regression",
+      "globs": [
+        "src/profile/local-offline/replication.ts"
+      ]
+    },
+    {
+      "id": "Q1-hash-chain",
+      "summary": "ack ledger hash-chained and verified at load — corruption zero-authorization both directions",
+      "evidence": "grep",
+      "pattern": "corrupt = true",
+      "globs": [
+        "src/profile/local-offline/replication.ts"
+      ]
+    },
+    {
+      "id": "Q2-quorum-full-coverage",
+      "summary": "deletion authorization requires EVERY registered receiver",
+      "evidence": "grep",
+      "pattern": "registeredReceivers.length === 0",
+      "globs": [
+        "src/profile/local-offline/replication.ts"
+      ]
+    },
+    {
+      "id": "Q2-perishable-exemption",
+      "summary": "presence-class perishables carry documented per-kind exemption",
+      "evidence": "grep",
+      "pattern": "perishableExempt",
+      "globs": [
+        "src/profile/local-offline/replication.ts"
+      ]
+    },
+    {
+      "id": "Q3-bucket-device-matrix",
+      "summary": "QoS quota two-dimensional — bucket×device fair share",
+      "evidence": "grep",
+      "pattern": "QOS_BUCKET_SHARES",
+      "globs": [
+        "src/profile/local-offline/replication.ts"
+      ]
+    },
+    {
+      "id": "Q3-unsigned-ack-inert",
+      "summary": "unverifiable witness ack is inert — never ledgered",
+      "evidence": "grep",
+      "pattern": "unsigned ack rejected",
+      "globs": [
+        "src/profile/local-offline/replication.ts"
+      ]
+    },
+    {
+      "id": "MEDIUM-3-instance-cert-witness",
+      "summary": "ack rides instance cert replication-witness scope not device key",
+      "evidence": "grep",
+      "pattern": "replication-witness",
+      "globs": [
+        "src/memory/instance-cert.ts"
+      ]
+    },
+    {
+      "id": "sender-prio-evidence-first",
+      "summary": "emitPending scheduling implements evidence>record>perishable",
+      "evidence": "grep",
+      "pattern": "sender-side scheduling",
+      "globs": [
+        "src/profile/local-offline/replication.ts"
+      ]
+    },
+    {
+      "id": "production-orchestration",
+      "summary": "production orchestration loop instantiates sender/receiver (R2-1 carryover — EXPECTED MISSING until wave-6 P0)",
+      "evidence": "manual"
+    }
+  ]
+}
