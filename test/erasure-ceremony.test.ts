@@ -151,3 +151,74 @@ test('erasure-ceremony T4: drift gate — honest growth after petition blocks ex
   assert.throws(() => bank.confirmErasure(w.memory_id, undefined, proof as never), /drift gate/);
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+test('Q-1 reverse-audit (xiaoc ruling): erasure-confirm proof must NEVER launder into fact ratification for same-plaintext live memory', () => {
+  // operator destroys 'still allergic to peanuts', then re-creates the same plaintext —
+  // an ordinary act. The destruction proof signs the destroyed content hash; if the scan
+  // offers it to the new live revision and the general confirmation branch lacks purpose
+  // binding, a destruction confirmation becomes a fact ratification (human_authority).
+  const home = homeOf('q1xpurpose');
+  const { engine, bank } = setup(home);
+  const w = bank.write({ content: 'still allergic to peanuts', importance: 900, category: 'health' });
+  const { pending } = petitioned(home, bank, engine, w.memory_id);
+  const proof = mintProof(engine, {
+    memory_id: w.memory_id,
+    requested_up_to_revision: pending.requested_up_to_revision,
+    petition_binding: erasurePetitionBinding(w.memory_id, pending.requested_up_to_revision, pending.commit_txn_id ?? ''),
+    content: 'still allergic to peanuts',
+  });
+  const r = bank.confirmErasure(w.memory_id, undefined, proof as never);
+  assert.ok(r.txn_id, 'destruction executed');
+  assert.equal(bank.read(w.memory_id), null, 'original memory gone');
+  // ordinary operator act: same plaintext re-created as a NEW memory
+  const w2 = bank.write({ content: 'still allergic to peanuts', importance: 900, category: 'health' });
+  const e2 = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
+  const after = new MemoryBank(e2).read(w2.memory_id) as { trust_tier?: string } | null;
+  assert.ok(after, 'recreated memory exists');
+  assert.notEqual(
+    after!.trust_tier,
+    'human_authority',
+    'a destruction confirmation must never ratify a live fact — cross-purpose replay. ' +
+      'bank.ts write-side declares this impossible; the scan side must enforce the same proposition',
+  );
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('Q-1 true construction: attacker-embedded erasure proof riding a live same-plaintext write must never ratify — the scan-side laundering path', () => {
+  // the reachable construction (probe-empiricized, xiaoc ruling refined): confirmation proofs
+  // ride revision payloads — a wild-fork adversary can COPY a committed erasure-confirm proof
+  // and embed it into a normal write of the same plaintext. write-side accepts it because the
+  // content hash matches (bank.ts:513). scan-side: the erasure branch fails (memory_id mismatch —
+  // the proof names the DESTROYED memory) and falls through to the general branch, which without
+  // purpose binding ratifies the write as human_authority. Destruction confirmation laundered
+  // into fact ratification.
+  const home = homeOf('q1embed');
+  const { engine, bank } = setup(home);
+  const w = bank.write({ content: 'still allergic to peanuts', importance: 900, category: 'health' });
+  const { pending } = petitioned(home, bank, engine, w.memory_id);
+  const proof = mintProof(engine, {
+    memory_id: w.memory_id,
+    requested_up_to_revision: pending.requested_up_to_revision,
+    petition_binding: erasurePetitionBinding(w.memory_id, pending.requested_up_to_revision, pending.commit_txn_id ?? ''),
+    content: 'still allergic to peanuts',
+  });
+  const r = bank.confirmErasure(w.memory_id, undefined, proof as never);
+  assert.ok(r.txn_id, 'destruction executed — the proof is now committed public evidence');
+  // adversary act: copy the proof object verbatim, embed into a same-plaintext write
+  const w2 = bank.write({
+    content: 'still allergic to peanuts',
+    importance: 900,
+    category: 'health',
+    confirmation_proof: proof as never,
+  } as never);
+  const e2 = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
+  const after = new MemoryBank(e2).read(w2.memory_id) as { trust_tier?: string } | null;
+  assert.ok(after, 'embedded write committed');
+  assert.notEqual(
+    after!.trust_tier,
+    'human_authority',
+    'a copied erasure-confirm proof embedded in a live write must NEVER derive human_authority — ' +
+      'cross-purpose laundering (write-side declares it impossible; scan must enforce it)',
+  );
+  fs.rmSync(home, { recursive: true, force: true });
+});

@@ -129,6 +129,22 @@ export class TurnStaging {
     const b = this.buckets.get(key);
     if (b) b.distilled = true;
   }
+  /** reverse-audit S-1 (xiaoc cross-check catch): buckets are volatile process memory — they
+   * can never BE the audit copy (daemon restart kills them), so retaining distilled+closed
+   * buckets is pure linear growth with zero audit value. The durable audit face is the
+   * distilled product's origin annotation in the bank. Eviction is a mechanism: the idle
+   * sweep calls this, never operator discipline. Returns the evicted count. */
+  evictDistilledClosed(): number {
+    let n = 0;
+    for (const [key, b] of this.buckets) {
+      if (b.distilled && b.closed) {
+        this.buckets.delete(key);
+        n++;
+      }
+    }
+    return n;
+  }
+
 
   get(key: string): Bucket | undefined {
     return this.buckets.get(key);

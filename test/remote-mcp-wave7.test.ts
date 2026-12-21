@@ -128,7 +128,7 @@ test('R2 control: cert without channel marker passes through to honest ceiling',
 test('R3 e2e: write through HTTP endpoint derives at most remote_delegated at scan', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7e2e-'));
   const token = 'testtoken123';
-  initRemoteChannel(home, 'default', {});
+  initRemoteChannel(home, 'default', { egress: 'standard' });
   const server = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile: undefined, plaintextAck: true });
   // server generates+prints its own token when no file — inject ours instead: restart with file
   server.close();
@@ -166,7 +166,7 @@ test('R3 e2e: write through HTTP endpoint derives at most remote_delegated at sc
 
 test('R4 auth discipline: wrong token 401, and unmarked channel label refuses startup', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7auth-'));
-  initRemoteChannel(home, 'default', {});
+  initRemoteChannel(home, 'default', { egress: 'standard' });
   const tokenFile = path.join(home, 'tokens.json');
   fs.writeFileSync(tokenFile, JSON.stringify({ default: 'righttoken' }), { mode: 0o600 });
   const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
@@ -207,7 +207,7 @@ test('R5 reverse-proxy shape: external Host + valid token passes on exposed bind
   // signed deployment shape — reverse proxies forward external hostnames by design.
   // Double-track verification: exposed bind accepts external Host, loopback bind rejects it.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7r5-'));
-  initRemoteChannel(home, 'default', {});
+  initRemoteChannel(home, 'default', { egress: 'standard' });
   const tokenFile = path.join(home, 'tokens.json');
   fs.writeFileSync(tokenFile, JSON.stringify({ default: 'tok' }), { mode: 0o600 });
   const srv = serveMemoryMcpHttp({ home, port: 0, host: '0.0.0.0', tokenFile, plaintextAck: true });
@@ -234,8 +234,8 @@ test('R6 label attribution granularity: two labels produce distinguishable chann
   // 小C round-1 L2: the signed M2 promise — attribution granularity = label — needs
   // evidence: writes through two labels carry certs whose channel_label provably differ.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7r6-'));
-  initRemoteChannel(home, 'alpha', {});
-  initRemoteChannel(home, 'beta', {});
+  initRemoteChannel(home, 'alpha', { egress: 'standard' });
+  initRemoteChannel(home, 'beta', { egress: 'standard' });
   const tokenFile = path.join(home, 'tokens.json');
   fs.writeFileSync(tokenFile, JSON.stringify({ alpha: 'tok-alpha', beta: 'tok-beta' }), { mode: 0o600 });
   const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
@@ -271,7 +271,7 @@ test('R7 third track: loopback bind + reverse-proxy whitelist (Gemini D1 — the
   // service. Unwhitelisted external Hosts still die; whitelisted ones pass. There is
   // no disable — only enumeration.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7r7-'));
-  initRemoteChannel(home, 'default', {});
+  initRemoteChannel(home, 'default', { egress: 'standard' });
   const tokenFile = path.join(home, 'tokens.json');
   fs.writeFileSync(tokenFile, JSON.stringify({ default: 'tok' }), { mode: 0o600 });
   const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true, allowedHosts: ['mcp.example.com'] });
@@ -307,7 +307,7 @@ test('P-R1 end-to-end visibility: remote HTTP write MUST be recall-visible (writ
   // end-to-end lock the suite was missing.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pr1-'));
   const token = 'pr1token';
-  initRemoteChannel(home, 'default', {});
+  initRemoteChannel(home, 'default', { egress: 'standard' });
   const tokenFile = path.join(home, 'tokens.json');
   fs.writeFileSync(tokenFile, JSON.stringify({ default: token }), { mode: 0o600 });
   const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });

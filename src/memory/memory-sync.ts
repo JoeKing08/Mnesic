@@ -72,8 +72,18 @@ async function main(): Promise<void> {
     // writes the endorsement. Writes entering through the remote endpoint then carry
     // the channel cert and derive at most remote_delegated (mechanism cap, never config).
     const label = arg(args, 'label') ?? 'default';
+    const egress = arg(args, 'egress');
+    if (!egress || !['strict', 'standard', 'open'].includes(egress)) {
+      console.error(
+        "remote-init REQUIRES --egress strict|standard|open — the egress level is the operator's explicit ceremony choice (proto2 nail-4).\n" +
+          '  strict:   owner_self/human_authority memories never leave the device; secret/no-egress excluded; secret-shape redaction\n' +
+          '  standard: secret category + no-egress tagged excluded; secret-shape redaction\n' +
+          '  open:     no filtering — for your own trusted remote harness only',
+      );
+      process.exit(1);
+    }
     const { initRemoteChannel } = await import('./delegate-init.js');
-    const r = initRemoteChannel(home, label, {});
+    const r = initRemoteChannel(home, label, { egress: egress as 'strict' | 'standard' | 'open' });
     console.log(JSON.stringify({
       channel: r.delegate_device_id,
       cert_id: r.cert_id,

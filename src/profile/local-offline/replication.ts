@@ -384,7 +384,11 @@ export type AckWitnessVerdict =
 
 export function verifyAckWitness(
   ack: RepAck,
-  opts: { pinnedDeviceIds?: ReadonlySet<string> } = {},
+  // reverse-audit F-1 (xiaoc catch, user-visible doctrine 'optional closure is not closure'):
+  // the pin-registry check is one of the FOUR signed verification conditions — an optional
+  // parameter silently skipped it for any caller who forgot. Required now; an empty set
+  // means reject-everything, which is the correct fail-closed semantics.
+  opts: { pinnedDeviceIds: ReadonlySet<string> },
 ): AckWitnessVerdict {
   if (!ack.instance_cert || !ack.signature_b64 || !ack.signer_instance_id) {
     return { kind: 'invalid', reason: 'witness fields absent — anonymous witness is not a witness' };
@@ -399,7 +403,7 @@ export function verifyAckWitness(
     return { kind: 'invalid', reason: `identity binding broken: cert issuer ${cert.issuer_device_id} ≠ payload receiver ${ack.receiver_device_id} — false witness` };
   }
   // condition 4 — in the book: receiver must be a pinned device
-  if (opts.pinnedDeviceIds && !opts.pinnedDeviceIds.has(ack.receiver_device_id)) {
+  if (!opts.pinnedDeviceIds.has(ack.receiver_device_id)) {
     return { kind: 'invalid', reason: `receiver ${ack.receiver_device_id} not in pin registry — off-book witness` };
   }
   // condition 2 — payload signature against the cert-bound instance key

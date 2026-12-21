@@ -127,7 +127,11 @@ export function initDelegate(homeDir: string, options: {
   // material may survive in backups, each a valid delegated write path the operator believes
   // dead. Endorsement history is the only durable record of past delegate ids (the cert files
   // are overwritten each run), so retire exactly the endorsed-and-still-active predecessors.
-  const predecessors = bank.endorsedDelegateIds().filter((id) => id !== cert.delegate_device_id);
+  // lineage filter (same ruling): local renewal retires ONLY local-lineage predecessors —
+  // bare id-list retirement was a dormant cross-channel killer of every remote pin.
+  const predecessors = bank
+    .endorsedDelegateIds()
+    .filter((id) => id !== cert.delegate_device_id && !id.startsWith('remote-mcp-host-'));
   const registry = loadTrustedDeviceKeys(homeDir).keys;
   for (const prev of predecessors) {
     const pin = registry.find((k) => k.device_id === prev && k.namespace_id === 'memory');
@@ -154,15 +158,31 @@ export function initDelegate(homeDir: string, options: {
  * attribution keeps channel granularity (M2): which conduit a write arrived through
  * is exactly the label on its signer's device id.
  */
+export type EgressLevel = 'strict' | 'standard' | 'open';
+
 export function initRemoteChannel(homeDir: string, label: string, options: {
   days?: number;
   nowIso?: string;
-} = {}): DelegateInitResult {
+  /** xiaoc BITE-1 (proto2 nail-4 graduation): REQUIRED, no default — the operator must
+   *  speak the choice at the registration ceremony itself. An unusable implicit default
+   *  is not a safe default, it is a rubber-stamp factory: strict-by-default would empty
+   *  edge recall (owner_self is the bulk of a personal bank), training operators to
+   *  flip config without thinking. Legacy certs missing the field resolve to strict
+   *  at load — fail-closed applies to existing channels, new channels are all awake choices. */
+  egress: EgressLevel;
+}): DelegateInitResult {
+  if (!options.egress || !['strict', 'standard', 'open'].includes(options.egress)) {
+    throw new Error("--egress is REQUIRED: strict | standard | open — egress level is the operator's explicit ceremony choice (proto2 nail-4); there is no default because defaults get rubber-stamped");
+  }
   if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(label)) {
     throw new Error('label must be lowercase alnum-dash, 1-32 chars — it becomes part of the pinned device id');
   }
   const owner = loadOrCreateDeviceIdentity(homeDir);
-  const deviceId = `remote-mcp-host-${label}`;
+  // generational device id (P-E6 red-green, xiaoc ruling): local delegates have minted a
+  // fresh identity per ceremony since the beginning — renewal IS rotation, and the pin
+  // registry's forward-only doctrine stays intact. Remote channels mirror that shape;
+  // the label lives in the cert scope, attribution lineage is the channel_label.
+  const deviceId = `remote-mcp-host-${label}${newId('', 4)}`;  // newId('',4) yields '_xxxxxxxx' — generational suffix
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
   const delegateIdentity = {
     device_id: deviceId,
@@ -187,6 +207,11 @@ export function initRemoteChannel(homeDir: string, label: string, options: {
       tier_ceiling: 'remote_delegated' as MemoryTrustTier,
       channel_class: 'remote-mcp' as const,
       channel_label: label,
+      // xiaoc BITE-2: egress level lives INSIDE the signed cert — tampering invalidates
+      // the signature and load refuses (fail-closed free). Changing the level requires
+      // re-running the owner ceremony (supersede re-sign) — a text editor must never be
+      // able to edit a security level.
+      egress_level: options.egress,
     },
     issued_at: nowIso,
     expires_at: expiresAt,
@@ -219,6 +244,21 @@ export function initRemoteChannel(homeDir: string, label: string, options: {
   const bank = new MemoryBank(engine);
   bank.endorseDelegation(cert);
 
+  // predecessor retirement WITH LINEAGE FILTER (xiaoc ruling — dormant cross-channel
+  // killer fix): retire only SAME-LINEAGE predecessors (same channel_label remote pins).
+  // Endorsement history mixes local delegates and every remote label — retiring by bare
+  // id-list lets one lineage's renewal silently kill another lineage's live channel.
+  const predecessors = bank
+    .endorsedDelegateIds()
+    .filter((id) => id !== cert.delegate_device_id && id.startsWith(`remote-mcp-host-${label}_`));
+  const registryKeys = loadTrustedDeviceKeys(homeDir).keys;
+  for (const prev of predecessors) {
+    const pin = registryKeys.find((k) => k.device_id === prev && k.namespace_id === 'memory');
+    if (pin && pin.status === 'active') {
+      updateTrustedDeviceKeyStatus(homeDir, prev, 'memory', 'retired');
+    }
+  }
+
   return {
     delegate_device_id: deviceId,
     cert_id: cert.cert_id,
@@ -240,10 +280,33 @@ export function loadRemoteChannel(homeDir: string, label: string): {
       `remote channel '${label}' not initialized — run: memory-sync remote-init --home <dir> --label ${label}`,
     );
   }
-  return {
-    identity: JSON.parse(fs.readFileSync(identityPath, 'utf8')),
-    cert: JSON.parse(fs.readFileSync(certPath, 'utf8')),
-  };
+  const identity = JSON.parse(fs.readFileSync(identityPath, 'utf8'));
+  const cert = JSON.parse(fs.readFileSync(certPath, 'utf8')) as DelegationCertificate;
+  // load-time signature verification (proto2 nail-4 graduation): egress level security
+  // depends on cert integrity. Self-consistency is sufficient for the threat — editing
+  // ANY signed field (egress included) invalidates the signature, and re-signing needs
+  // the owner private key the editor does not have. Fail closed, loudly.
+  const { signature_b64, ...unsigned } = cert;
+  const ownerPub = crypto.createPublicKey({
+    key: Buffer.from(cert.owner_public_key_spki_b64, 'base64'),
+    format: 'der',
+    type: 'spki',
+  });
+  const ok = crypto.verify(null, Buffer.from(canonicalJson(unsigned), 'utf8'), ownerPub, Buffer.from(signature_b64, 'base64'));
+  if (!ok) {
+    throw new Error(
+      `remote channel '${label}' cert signature INVALID — the certificate was tampered with after signing ` +
+        '(egress level or scope edited?). A text editor must never edit a security level: re-run memory-sync remote-init to re-mint through the owner ceremony.',
+    );
+  }
+  return { identity, cert };
+}
+
+/** resolve the egress level of a channel cert — legacy certs missing the signed field
+ *  resolve to strict (fail-closed applies to existing channels; new channels are awake choices). */
+export function resolveEgressLevel(cert: DelegationCertificate): EgressLevel {
+  const level = (cert.scope as { egress_level?: string }).egress_level;
+  return level === 'standard' || level === 'open' ? level : 'strict';
 }
 
 export function loadDelegation(homeDir: string): {

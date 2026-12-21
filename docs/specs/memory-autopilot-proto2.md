@@ -97,6 +97,9 @@ cap 800 是安慰剂：operator 日常写 300-500，攻击者顶格 800 在 reca
 
 ### 钉4：凭证锚定 egress 等级
 
+> 梯度化落地修正案 2026-12-20（用户钦定"做细"+小C 两处方签署）：**三级 egress=strict/standard/open，凭证注册仪式必填无缺省**（隐式缺省是橡皮图章制造机——不可用缺省训练 operator 不思考就改配置）；**egress 字段嵌入签名 cert scope 内部**——文本编辑器永远改不了安全等级，篡改即签名失效加载拒绝，升降级必须重走 owner 仪式（cert supersede 重签）。**诚实边界**：strict 的 tier ceiling（owner_self/human_authority 不出站）是**粗粒度隐私代理不是精准机制**——human_authority 里有大宗无害内容，owner_self 里也有非私密物；真隐私机制仍是 secret 类+no-egress 标记，tier ceiling 防的是 owner 最私密确认物的批量出站，不做条目级精准。legacy cert 缺字段 fail-closed 到 strict；open 合法场景=自己的可信远程 harness（第二台机器过 tunnel），operator 显式选择+启动警告。
+
+
 传输形态锚（stdio/HTTP）会被 tunnel 骗。更硬的锚：**认证凭证身份**——每宿主集成独立凭证（ChatGPT-tunnel/Grok/Gemini 各一），egress 等级 = 该凭证注册时 operator 显式配置。机械且不可被 session 自申报伪造。
 
 - fail-closed 方向：edge 凭证错配进本地 harness=egress 降档，良性。
@@ -107,13 +110,16 @@ cap 800 是安慰剂：operator 日常写 300-500，攻击者顶格 800 在 reca
 
 **egress 过滤分层**：edge 通道召回集排除 secret 分类 + operator 标记 no-egress 条目；召回结果过 redaction 层（密钥材料/token 形态字符串永不出站，纵深防御）。
 
+
+> 等级变更仪式（小C 验收补记 2026-12-20）：重跑 `remote-init` 即设计好的等级变更/续期通道（前作 pin 自动退休），但**三个副作用必须知情**：①密钥轮换强制——重跑必然换密钥对，不能只换等级不换钥（卫生优势但须知情）；②前作 pin 退休=该 channel 历史写入的 tier 落 retired_legacy——等级变更代价是历史归因迁移不只是重启；③cert/identity 是 server 启动时加载——**等级变更=重跑 remote-init+重启 memory-mcp 两步仪式**，运行中的服务拿的还是旧 cert。
+
 ### 钉5：三宿主 session-id 行为 probe 前置
 
 HTTP staging 桶隔离的正确性依赖"每会话独立 session id"——ChatGPT-tunnel/Grok/Gemini 的连接复用行为未 probe。动工第一步：三宿主各做 session-id 分配行为 probe 并留证。若复用连接，回退：桶键=session_id+时间片（空闲 N 分钟强制切桶），污染风险降为碎片风险。
 
 ## 5. 信任模型：edge-ingress 隔离
 
-- edge-service 写入**物理隔离**进专用 space `edge-ingress`，与主库 scan 默认分离——主库召回路径根本看不见 edge 原始写入。
+- **隔离按工具切分不按通道切分**（修正案 2026-12-20，用户钦定改纲领——签署实现稿 v0.2/v0.3 的形状扶正为纲领）：`memory_write` 直落主库 remote_delegated tier（wave-7 既有形状——显式写入是单条、即时可见、被 tier cap+850 出生仪式管束的低信任车道）；`memory_turn` 的 turn digest **进程内存 staging 不落盘**（比原"edge-ingress space"更强的隔离——原料字节根本不存在于任何存储面），**唯 distiller 擢升跨界**入主库。原"专用 space edge-ingress"表述废除： staging 内存化后该 space 物理上不存在，隔离的承重件从"空间分离"变为"原料不持久化+擢升闸"。
 - **distiller 提炼是信任闸门**：擢升入主库的产物打 origin 标注（宿主/会话/时间+edge-distilled 标记），delegate 签名+importance cap 500。
 - origin 元数据定位：自证级别可伪造，只作诊断审计不作信任依据。
 - 残余风险明写：中 tier 召回引导能力残存（tier 压制+标注可见缓解）。**edge 通道的信任天花板是 owner_delegated 降级版，永不平权**。
@@ -129,7 +135,7 @@ HTTP staging 桶隔离的正确性依赖"每会话独立 session id"——ChatGP
 ## 6.5 重启审计议程（战役收口挂账 2026-12-20）
 
 1. **spec 逐条逆向审计**：每条反问"实现偏离了吗"——跨面盲区的系统化扫场（小C裁定：重启后第一件事，不凑轮次）。
-2. **已发现待裁漂移**：§5"edge 写入物理隔离进专用 space edge-ingress"与签署实现稿 v0.2/v0.3 的按工具切分（memory_write 直落主库 remote_delegated / memory_turn digests 内存 staging 不落盘，唯 distiller 擢升跨界）不一致——实现走的是签署稿，spec 原文未修。逆向审计第一受审项。
+2. ~~已发现待裁漂移§5~~ 【已决 2026-12-20：用户钦定改纲领——按工具切分扶正入 §5，代码对齐核验过】
 3. 钉4 egress 等级当前实现为二元（edge=过滤）而非凭证注册级梯度——简化是否接受待裁。
 4. 钉5 session-id probe / wrap 二期 / oauth 细节 / push 后亲验欠账——原样挂账。
 

@@ -596,8 +596,10 @@ import { distillTranscript } from './distiller.js';
 // proto2: one staging machine per server process (scaling assumption: single-process
 // single-user — spec section 3). Tests inject fresh instances; production shares.
 const defaultStaging = new TurnStaging();
-const TURN_RHYTHM = 8;         // count trigger: distill every 8 staged turns
-const IDLE_MS = 10 * 60_000;   // idle trigger: 10 minutes, spec-suggested
+// spec: rhythm=8 / idle=10min are defaults the OPERATOR may override — hardcoding them
+// would be a spec deviation (reverse-audit finding, fixed in place).
+const TURN_RHYTHM = Number(process.env.THP_MEMORY_TURN_RHYTHM ?? 8) || 8;  // count trigger: distill every N staged turns
+const IDLE_MS = Number(process.env.THP_MEMORY_IDLE_MS ?? 10 * 60_000) || 10 * 60_000;  // idle trigger: 10 minutes, spec-suggested
 
 export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engine?: LocalOfflineEngine, scanSpaces?: readonly string[], delegationOverride?: ReturnType<typeof loadDelegation> | undefined, staging: TurnStaging = defaultStaging) {
   // verification-grade provenance (xiaoc r3 handoff 4): when the operator ran delegate-init,
@@ -609,8 +611,19 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
   // proto2 edge detection (nail-4 credential anchor): the channel certificate IS the
   // credential — transport shape can be tunnel-forged, the cert scope cannot. Edge
   // channels carry channel_class 'remote-mcp' welded at wave-7 init.
-  const edgeScope = (delegation as { cert?: { scope?: { channel_class?: string; channel_label?: string } } } | undefined)?.cert?.scope;
+  const edgeScope = (delegation as { cert?: { scope?: { channel_class?: string; channel_label?: string; egress_level?: string } } } | undefined)?.cert?.scope;
   const isEdgeChannel = edgeScope?.channel_class === 'remote-mcp';
+  // proto2 nail-4 graduation (signed v0.2): egress level resolves from the SIGNED cert —
+  // never transport shape, never self-declaration. legacy certs missing the field fail
+  // closed to strict. open prints its warning once per process (operator-facing).
+  const egressLevel: 'strict' | 'standard' | 'open' | null = !isEdgeChannel
+    ? null
+    : edgeScope?.egress_level === 'standard' || edgeScope?.egress_level === 'open'
+      ? edgeScope.egress_level
+      : 'strict';
+  if (egressLevel === 'open') {
+    console.error('memory-mcp: WARNING — this channel is configured egress=open: recall surfaces are UNFILTERED. Legitimate only for your own trusted remote harness.');
+  }
   const sessionBase = isEdgeChannel ? `edge-${edgeScope?.channel_label ?? 'remote'}` : 'stdio-local';
 
   // session key with idle-rotation fallback (nail-5 fallback shape, signed v0.2):
@@ -622,6 +635,21 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
     while (staging.get(`${sessionBase}#g${gen + 1}`)) gen++;
     const cur = staging.get(`${sessionBase}#g${gen}`);
     if (cur && (cur.closed || Date.now() - Date.parse(cur.last_seen) > IDLE_MS)) gen++;
+    return `${sessionBase}#g${gen}`;
+  }
+
+  // reverse-audit S-2 (xiaoc cross-check catch): memory_close means "complete the ORIGINAL
+  // session's final turn". sessionKeyFor rotates generation after idle — a close arriving
+  // past the idle window would land on a fresh EMPTY generation and the real bucket would
+  // never close (final digest orphaned as the sole turn of a dead generation). Close
+  // therefore resolves to the newest generation that actually carries turns.
+  function closeKeyFor(): string {
+    let gen = 1;
+    while (staging.get(`${sessionBase}#g${gen + 1}`)) gen++;
+    for (let g = gen; g >= 1; g--) {
+      const b = staging.get(`${sessionBase}#g${g}`);
+      if (b && b.turns.length > 0) return `${sessionBase}#g${g}`;
+    }
     return `${sessionBase}#g${gen}`;
   }
 
@@ -639,6 +667,9 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
   stagingWithTimer.__fireFns.add(fireDueDistillation);
   if (!stagingWithTimer.__idleTimer) {
     stagingWithTimer.__idleTimer = setInterval(() => {
+      try {
+        staging.evictDistilledClosed();
+      } catch { /* eviction failure is hygiene-debt, never fatal */ }
       for (const fire of stagingWithTimer.__fireFns ?? []) {
         try {
           fire();
@@ -672,6 +703,9 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
         // nail-3: edge-distilled importance clamps at 500 — attacker maxing the cap
         // sits level with organic memories, never crushes them.
         ...(isEdgeChannel ? { importanceCap: 500 } : {}),
+        // spec section-5 origin annotation: host/session/time — diagnostic audit only,
+        // self-asserted level, NEVER a trust input.
+        originTags: [...(isEdgeChannel ? ['edge-distilled', `origin-${sessionBase}`] : ['local-distilled']), `distilled-${new Date().toISOString().slice(0, 10)}`],
       }).then((r) => {
         // xiaoc round-1 A-ruling corrected shape: the distiller absorbs endpoint failures
         // into extraction_status by design (it never throws for a 500) — so RETRYABILITY
@@ -722,13 +756,23 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
   // memories NEVER leave through a remote channel; surviving content passes secret-pattern
   // redaction (defense in depth — key material never egresses even if categorization missed it).
   function egressFilterEntries<T extends { entry: { category?: string; tags?: string[]; content?: string } }>(ranked: T[]): T[] {
-    if (!isEdgeChannel) return ranked;
-    return ranked
+    if (egressLevel === null || egressLevel === 'open') return ranked;
+    const base = ranked
       .filter((r) => r.entry.category !== 'secret')
       .filter((r) => !(Array.isArray(r.entry.tags) && r.entry.tags.includes('no-egress')));
+    if (egressLevel === 'standard') return base;
+    // strict: the operator's most intimate confirmed material NEVER leaves the device —
+    // owner_self is the bulk of a personal bank (which is exactly why strict must never
+    // be the invisible default), and human_authority is ratified-critical. tier here is
+    // a coarse privacy PROXY (spec honesty boundary): the precise mechanisms remain the
+    // secret category and the no-egress tag.
+    return base.filter((r) => {
+      const tier = (r.entry as { trust_tier?: string }).trust_tier;
+      return tier !== 'owner_self' && tier !== 'human_authority';
+    });
   }
   function egressRedactText(text: string): string {
-    if (!isEdgeChannel) return text;
+    if (egressLevel === null || egressLevel === 'open') return text;
     // five families minimum (xiaoc round-1 C-ruling): the threat model is owner-mistake-
     // driven leakage — the owner stored a key once and forgot to categorize it. Missing
     // standard shapes is residual-protection theater; over-redaction costs recall quality,
@@ -1136,7 +1180,7 @@ ${fenced}`,
         }
         case 'memory_close': {
           const finalDigest = String(args.final_reply_digest ?? '').trim();
-          const sessionKey = sessionKeyFor();
+          const sessionKey = closeKeyFor();
           if (finalDigest) {
             const cur = staging.get(sessionKey);
             const nextSeq = cur && cur.turns.length > 0 ? Math.max(...cur.turns.map((t) => t.turn_seq)) + 1 : 1;

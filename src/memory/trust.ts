@@ -457,6 +457,16 @@ export function deriveMemoryTrustTier(inputs: {
   }
   if (
     cp &&
+    // reverse-audit Q-1 (xiaoc ruling, probe-empiricized): purpose binding is mandatory.
+    // Erasure-confirm proofs sign the DESTROYED plaintext hash — copied into a same-plaintext
+    // live write they satisfy every other condition of this branch, laundering a destruction
+    // confirmation into a fact ratification. bank.ts write-side declares cross-purpose replay
+    // constructively impossible; this branch now enforces the same proposition at scan time.
+    // Shape note (evidence-driven refinement): purpose is application-defined and open-ended
+    // (core/types.ts — ratification-grade uses in the wild include memory-attest AND
+    // authorize_instruction), so the closure is a blacklist of the destruction domain,
+    // not a one-entry whitelist.
+    cp.purpose !== 'erasure-confirm' &&
     inputs.decryptedContent !== null &&
     ledgerEntry &&
     effectiveStatus === 'active' &&

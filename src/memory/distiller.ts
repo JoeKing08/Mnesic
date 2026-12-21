@@ -229,6 +229,9 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
    *  (cap 800 was a placebo: operator writes live at 300-500). Local distillation keeps the
    *  honest just-below-floor cap when unspecified. */
   importanceCap?: number;
+  /** proto2 spec section-5: promotions carry origin annotation (host/session/time +
+   *  edge-distilled marker) — self-asserted diagnostic, never a trust basis. */
+  originTags?: string[];
 } = {}): Promise<DistillResult> {
   const importanceCap = typeof options.importanceCap === 'number' ? options.importanceCap : DISTILLER_IMPORTANCE_CAP;
   const result: DistillResult = { candidates: 0, written: [], updated: [], skipped_duplicates: [], closed: [], rejected: [], extraction_status: 'empty' };
@@ -396,7 +399,7 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
             content: c.content,
             category: c.category,
             importance: Math.min(c.importance, importanceCap),
-            tags: [...c.tags, 'distilled', 'dup-coexist'],
+            tags: [...c.tags, 'distilled', 'dup-coexist', ...(options.originTags ?? [])],
             ...(c.entities ? { entities: c.entities } : {}),
             ...(options.delegation ? { delegation: options.delegation } : {}),
           });
@@ -432,7 +435,7 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
         result.rejected.push({ content: c.content.slice(0, 60), reason: `add volume cap ${ADD_VOLUME_CAP}/session exceeded — cultivation shape vs distillation shape is separable by magnitude; overflow held for human review` });
         continue;
       }
-      const w = bank.write({ content: c.content, category: c.category, importance: Math.min(c.importance, importanceCap), tags: [...c.tags, 'distilled'], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}) });
+      const w = bank.write({ content: c.content, category: c.category, importance: Math.min(c.importance, importanceCap), tags: [...c.tags, 'distilled', ...(options.originTags ?? [])], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}) });
       result.written.push(w.memory_id);
     } catch (err) {
       result.rejected.push({ content: c.content.slice(0, 60), reason: err instanceof Error ? err.message : String(err) });

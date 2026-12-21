@@ -15,7 +15,7 @@ import { openMemoryContext } from '../src/memory/mcp-server.js';
 
 async function edgeServer(label: string) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), `proto2-${label}-`));
-  initRemoteChannel(home, 'default', {});
+  initRemoteChannel(home, 'default', { egress: 'standard' });
   const token = 'proto2token';
   const tokenFile = path.join(home, 'tokens.json');
   fs.writeFileSync(tokenFile, JSON.stringify({ default: token }), { mode: 0o600 });
@@ -250,3 +250,86 @@ test('P-N4e-surface: egress boundary is surface-complete — plain memory_recall
     srv.close();
   }
 });
+
+test('P-ORIGIN: edge promotions carry origin annotation — host/session/marker (spec section-5 alignment)', async () => {
+  const { home, srv, call } = await edgeServer('origin');
+  const { url, close: closeMock } = await mockExtraction(() => ({
+    choices: [{ message: { content: JSON.stringify([
+      { content: 'origin annotation sentinel fact for audit', category: 'general', importance: 300, tags: [] },
+    ]) } }],
+  }));
+  process.env.THP_MEMORY_DISTILL_URL = url;
+  try {
+    await call('memory_turn', { turn_seq: 1, user_msg_digest: 'audit origin tagging behavior' });
+    await call('memory_close', { final_reply_digest: 'done' });
+    await new Promise((r) => setTimeout(r, 2500));
+    const ctx = openMemoryContext(home);
+    const promoted = ctx.bank.scan().filter((e) => (e.content ?? '').includes('origin annotation sentinel'));
+    assert.ok(promoted.length > 0, 'promotion landed');
+    const tags = promoted[0].tags ?? [];
+    assert.ok(tags.includes('edge-distilled'), `edge-distilled marker required: ${JSON.stringify(tags)}`);
+    assert.ok(tags.some((t) => t.startsWith('origin-edge-')), `host/session origin tag required: ${JSON.stringify(tags)}`);
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    closeMock();
+    srv.close();
+  }
+});
+
+test('S-1 probe: distilled+closed buckets must be evicted — volatile memory cannot be the audit copy, unbounded growth is a leak', async () => {
+  // xiaoc cross-check catch: the round-1 rationale 'keep buckets for audit' is physically void —
+  // process memory dies with the daemon; un-evicted buckets are pure linear growth. The durable
+  // audit face is the distiller product's origin annotation. Eviction is the sweep's job.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 's1-'));
+  const { MemoryBank } = await import('../src/memory/bank.js');
+  const { LocalOfflineEngine } = await import('../src/profile/local-offline/txn-engine.js');
+  const { memoryRegistry } = await import('../src/memory/schema.js');
+  const { TurnStaging } = await import('../src/memory/turn-staging.js');
+  const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() } as never);
+  const bank = new MemoryBank(engine);
+  const staging = new TurnStaging();
+  const { createMemoryMcpHandler } = await import('../src/memory/mcp-server.js');
+  const handler = createMemoryMcpHandler(bank, home, engine, undefined, null as never, staging);
+  // stage + close a session, let distillation complete
+  await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'user asked about deployment timeline' });
+  await handler('memory_close', { final_reply_digest: 'answered with the timeline' });
+  await new Promise((r) => setTimeout(r, 400));
+  // run the eviction sweep — after distillation the closed+distilled bucket must be GONE
+  const evicted = (staging as unknown as { evictDistilledClosed?: () => number }).evictDistilledClosed?.() ?? -1;
+  assert.notStrictEqual(evicted, -1, 'evictDistilledClosed mechanism must exist');
+  const leaked = (staging as unknown as { buckets: Map<string, { distilled: boolean; closed: boolean }> }).buckets;
+  for (const [k, b] of leaked) {
+    assert.ok(!(b.distilled && b.closed), `bucket ${k} is distilled+closed but still resident — volatile audit paradox / linear memory leak`);
+  }
+});
+
+test('S-2 probe: memory_close after idle timeout must close the REAL session bucket, not rotate into a fresh empty generation', async () => {
+  // xiaoc cross-check catch: sessionKeyFor rotates generation when the current gen went idle —
+  // a close arriving after 10 idle minutes lands on a brand-new empty generation and the real
+  // session bucket never closes. Close semantics = complete the ORIGINAL session's final turn.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 's2-'));
+  const { MemoryBank } = await import('../src/memory/bank.js');
+  const { LocalOfflineEngine } = await import('../src/profile/local-offline/txn-engine.js');
+  const { memoryRegistry } = await import('../src/memory/schema.js');
+  const { TurnStaging } = await import('../src/memory/turn-staging.js');
+  const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() } as never);
+  const bank = new MemoryBank(engine);
+  const staging = new TurnStaging();
+  const { createMemoryMcpHandler } = await import('../src/memory/mcp-server.js');
+  const handler = createMemoryMcpHandler(bank, home, engine, undefined, null as never, staging);
+  await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'original session content' });
+  // simulate 11 idle minutes by aging the bucket's last_seen
+  const buckets = (staging as unknown as { buckets: Map<string, { last_seen: string; closed: boolean; turns: unknown[] }> }).buckets;
+  for (const b of buckets.values()) b.last_seen = new Date(Date.now() - 11 * 60_000).toISOString();
+  const before = [...buckets.entries()].map(([k, b]) => ({ k, closed: b.closed, turns: b.turns.length }));
+  assert.strictEqual(before.length, 1);
+  assert.strictEqual(before[0]!.turns, 1);
+  await handler('memory_close', { final_reply_digest: 'final answer of the real session' });
+  const after = [...buckets.values()];
+  const realBucket = after.find((b) => b.turns.length >= 1);
+  assert.ok(realBucket, 'real session bucket must still exist');
+  assert.ok(realBucket!.closed, 'the REAL session bucket must be closed — close-after-idle must not rotate away from it');
+  const closeOriginTurns = (realBucket!.turns as { close_origin?: boolean }[]).filter((t) => t.close_origin);
+  assert.strictEqual(closeOriginTurns.length, 1, 'final reply digest must land in the REAL bucket, not a fresh generation');
+});
+
