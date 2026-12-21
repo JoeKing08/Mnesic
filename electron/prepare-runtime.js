@@ -13,6 +13,31 @@ fs.cpSync(path.join(__dirname, '..', 'dist'), path.join(out, 'dist'), { recursiv
 
 // the chain orchestrator + its script-dir siblings it may reference
 
+// cloudflared — the zero-config tunnel backend (attack round-7 bite-F fix: ngrok's
+// account+token collapsed the zero-commandline doctrine for exactly the users this
+// console exists for). pinned version + sha256: auto-downloading unpinned binaries is
+// a supply-chain hole, so the pin IS the security boundary. bump both together, never
+// one alone.
+const CLOUDFLARED_VERSION = '2026.12.2';
+const CLOUDFLARED_SHA256 = '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264';
+const cfOut = path.join(out, 'bin');
+fs.mkdirSync(cfOut, { recursive: true });
+const cfTarget = path.join(cfOut, 'cloudflared.exe');
+const localCf = path.join(__dirname, '..', 'vendor', 'cloudflared.exe');
+if (fs.existsSync(localCf)) {
+  fs.copyFileSync(localCf, cfTarget);
+} else {
+  const { execFileSync } = require('node:child_process');
+  execFileSync('powershell', ['-NoProfile', '-Command',
+    `Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/download/$\{CLOUDFLARED_VERSION}/cloudflared-windows-amd64.exe" -OutFile "$\{cfTarget}"`], { stdio: 'inherit' });
+}
+const actualSha = require('node:crypto').createHash('sha256').update(fs.readFileSync(cfTarget)).digest('hex');
+if (actualSha !== CLOUDFLARED_SHA256) {
+  fs.rmSync(cfTarget, { force: true });
+  throw new Error(`cloudflared sha256 mismatch — REFUSING to bundle a supply-chain-suspect binary (got $\{actualSha})`);
+}
+console.log('cloudflared pinned binary verified + staged');
+
 // node runtime — end users have no node install
 fs.mkdirSync(path.join(out, 'node-runtime'), { recursive: true });
 fs.copyFileSync(process.execPath, path.join(out, 'node-runtime', 'node.exe'));

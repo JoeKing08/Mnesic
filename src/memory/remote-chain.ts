@@ -59,6 +59,12 @@ if (fs.existsSync(tokenFile)) {
     fail(`tokens.json exists but is unreadable JSON — operator intervention required: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
+// birth certificate — tokens.json credential artifact (bite-11 declarative audit):
+// 复制分类 NEVER leaves this machine — bearer credentials are home-local by definition,
+// replication of credentials would be replication of the attack surface itself.
+// 封口语义 one entry per label, bounded by channel count; entries never rotate silently,
+// operator ceremonies own rotation. 点火源 minted here at chain birth when absent —
+// operator-present by construction since the chain only runs operator-invoked.
 if (!tokens[label]) {
   tokens[label] = crypto.randomBytes(24).toString('base64url');
   fs.writeFileSync(tokenFile, JSON.stringify(tokens, null, 2), { mode: 0o600 });
@@ -75,7 +81,11 @@ if (!fs.existsSync(serverPath)) {
 }
 
 console.error(`remote-chain: home=${home} label=${label} port=${port}`);
-const server = spawn(process.execPath, [serverPath, '--home', home, '--port', String(port), '--host', '127.0.0.1', '--token-file', tokenFile], {
+// backend decided BEFORE the server spawns: the tunnel-front suffix must ride the
+// server's flags at birth (random quick-tunnel hostnames cannot be exact-matched later)
+const preBin = (argVal('tunnel') ?? process.env.MNS_TUNNEL) === 'ngrok' ? null : findBin('cloudflared');
+const tunnelSuffixArgs: string[] = preBin ? ['--allowed-host-suffix', 'trycloudflare.com'] : ['--allowed-host-suffix', 'ngrok-free.app', '--allowed-host-suffix', 'ngrok.io'];
+const server = spawn(process.execPath, [serverPath, '--home', home, '--port', String(port), '--host', '127.0.0.1', '--token-file', tokenFile, ...tunnelSuffixArgs], {
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 server.stderr.on('data', (d) => process.stderr.write(`[mcp-http] ${d}`));
@@ -108,6 +118,15 @@ const printInstructions = (baseUrl: string): void => {
     fs.writeFileSync(path.join(home, `capability-url-${label}.txt`), `${baseUrl}${capabilityPath}
 `, { mode: 0o600 });
   } catch { /* display fallback is the human banner — file failure never kills the chain */ }
+    // birth certificate — capability-url-history ledger: 复制分类 drift evidence local
+    // to this home, never replicates (operator-facing GUI state, not memory content).
+    // 封口语义 one line per chain start — volume bounded by restart frequency, trivially
+    // small forever; no rotation needed. 点火源 written synchronously at URL mint.
+    // bite-G: URL drift silently invalidates every pasted host wiring — the history is
+    // what lets the GUI say so loudly instead of letting users meet a 'dead' memory bank.
+    try {
+      fs.appendFileSync(path.join(home, `capability-url-history.jsonl`), JSON.stringify({ at: new Date().toISOString(), label, url: `${baseUrl}${capabilityPath}` }) + '\n', { mode: 0o600 });
+    } catch { /* history is advisory — the current-url file remains the machine interface */ }
   console.log('');
   console.log('='.repeat(72));
   console.log('CAPABILITY URL — this is the credential itself, treat it like a password:');
@@ -120,12 +139,69 @@ const printInstructions = (baseUrl: string): void => {
   console.log('            leave OAuth fields empty, tick the risk checkbox manually');
   console.log('  Others:   any streamableHTTP-capable MCP client, same URL, no extra auth');
   console.log('');
+  if (!baseUrl.includes('127.0.0.1') && !baseUrl.includes('localhost')) {
+    console.log('');
+    console.log('TRUST TRANSFER — read before wiring: the tunnel terminates TLS at the');
+    console.log('cloudflare edge — cloudflare can technically read what passes (your memory');
+    console.log('content, egress-redacted but still memory, and the token in this URL path).');
+    console.log('the https lock means encrypted-in-transit, never no-third-party. if that');
+    console.log('price is wrong for you: harness-local direct connect rides no third party.');
+  }
   console.log('Host discipline: install skills/mns-memory/SKILL.md per the host skill mechanism.');
   console.log('Verify: ask the host to memory_write a test fact, recall it from a second host.');
   console.log('='.repeat(72));
 };
 
-// 5. ngrok if present
+// 5. tunnel backends — pluggable by design (user ruling: user-selectable tunnels).
+//    cloudflared quick tunnel is the zero-config default: single binary, NO ACCOUNT,
+//    NO token — the zero-commandline doctrine survives end-to-end (attack round-7 bite-F:
+//    ngrok's account+token requirement collapsed the doctrine for exactly the users the
+//    electron console exists for. verified end-to-end: binary -> public https URL in ~10s).
+//    honest tradeoffs, declared not hidden: quick-tunnel URLs are random per restart
+//    (the GUI re-displays; connector re-paste is the price of zero-config), and
+//    trycloudflare is cloudflare's free best-effort tier — fine for personal memory
+//    access, not an SLA. ngrok stays for operators who already have accounts and want
+//    fixed domains. self-hosted relay is the endgame option (design debt, recorded).
+const tunnelChoice = argVal('tunnel') ?? process.env.MNS_TUNNEL ?? 'auto';
+
+function findBin(name: string): string | null {
+  // bundled-sidecar first (electron ships it next to the chain), then PATH
+  const exe = process.platform === 'win32' ? `${name}.exe` : name;
+  for (const cand of [
+    path.join(hereDir, exe),
+    path.join(hereDir, '..', '..', '..', 'bin', exe),      // packaged: mns-runtime/bin/
+    path.join(hereDir, '..', '..', '..', 'vendor', exe),   // dev: repo vendor/ override
+  ]) {
+    if (fs.existsSync(cand)) return cand;
+  }
+  try {
+    execFileSync(process.platform === 'win32' ? 'where' : 'which', [name], { stdio: 'pipe' });
+    return name;
+  } catch { return null; }
+}
+
+const cfBin = tunnelChoice === 'ngrok' ? null : findBin('cloudflared');
+if (cfBin) {
+  console.error('remote-chain: cloudflared found — opening zero-config quick tunnel (no account, no token; URL is random per restart — the connector URL re-pastes, that is the price of zero-config)');
+  const tunnel = spawn(cfBin, ['tunnel', '--url', `http://127.0.0.1:${port}`, '--no-autoupdate'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let urlPrinted = false;
+  const onData = (d: Buffer) => {
+    const m = /https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/.exec(String(d));
+    if (m && !urlPrinted) {
+      urlPrinted = true;
+      printInstructions(m[0]);
+    }
+    process.stderr.write(`[cloudflared] ${d}`);
+  };
+  tunnel.stderr.on('data', onData);
+  tunnel.on('exit', (code) => {
+    console.error(`remote-chain: cloudflared exited (${code}) — public URL dead, loopback service still up`);
+  });
+  setTimeout(() => {
+    if (!urlPrinted) console.error('remote-chain: quick tunnel URL not yet visible after 15s — cloudflare edge may be slow; the loopback service is up regardless');
+  }, 15000);
+} else {
+// ngrok path — operator-supplied account+token, fixed-domain advantage
 let ngrokBin: string | null = null;
 try {
   execFileSync(process.platform === 'win32' ? 'where' : 'which', ['ngrok'], { stdio: 'pipe' });
@@ -167,4 +243,5 @@ if (ngrokBin) {
   console.error('remote-chain: ngrok not on PATH — loopback-only mode. Install ngrok or point your own tunnel/reverse-proxy at the loopback service.');
   printInstructions(`http://127.0.0.1:${port}`);
   console.error('NOTE: the loopback URL is for YOUR tunnel termination — never expose the token path in logs.');
+}
 }

@@ -27,6 +27,9 @@ const host = flagVal('--host') ?? '127.0.0.1';
 const allowedHosts = process.argv
   .map((a, i) => (a === '--allowed-host' ? process.argv[i + 1] : null))
   .filter((x): x is string => typeof x === 'string');
+const allowedHostSuffixes = process.argv
+  .map((a, i) => (a === '--allowed-host-suffix' ? process.argv[i + 1] : null))
+  .filter((x): x is string => typeof x === 'string');
 
 serveMemoryMcpHttp({
   home,
@@ -35,4 +38,5 @@ serveMemoryMcpHttp({
   tokenFile: flagVal('--token-file'),
   plaintextAck: process.argv.includes('--i-know-its-plaintext'),
   allowedHosts,
+  allowedHostSuffixes,
 });

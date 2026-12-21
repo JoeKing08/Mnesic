@@ -37,6 +37,21 @@ async function refresh() {
   } else {
     urlLine.style.display = 'none';
   }
+  const driftLine = document.getElementById('drift-warning');
+  if (st.urlDrift && st.capabilityUrl && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/.test(st.capabilityUrl)) {
+    driftLine.innerHTML = '';
+    const strong = document.createElement('strong');
+    strong.textContent = '⚠ 隧道地址已更换（服务重启所致）——所有已接入的宿主配置里的旧地址已失效，需要逐一重新粘贴新地址：';
+    driftLine.appendChild(strong);
+    const hosts = document.createElement('div');
+    const names = (typeof HOST_GUIDES !== 'undefined' ? HOST_GUIDES.filter((h) => h.id !== 'harness').map((h) => h.name) : []).join(' / ');
+    hosts.textContent = names + ' —— 打开接入教学页逐项重粘（harness 系本地直连不受影响）';
+    hosts.style.marginTop = '4px';
+    driftLine.appendChild(hosts);
+    driftLine.style.display = '';
+  } else {
+    driftLine.style.display = 'none';
+  }
   if (st.crashLoop) {
     document.getElementById('crash-warning').textContent = '崩溃循环已熔断：' + (st.lastError || '') + ' —— 人工排查后重试';
     document.getElementById('crash-warning').style.display = '';

@@ -135,7 +135,27 @@ function chainStatusPayload() {
     lastError: chainState.lastError,
     crashLoop: chainState.restarts.length >= RESTART_CAP,
     capabilityUrl: readCapabilityUrl(),
+    urlDrift: readUrlDrift(),
   };
+}
+
+// bite-G: quick-tunnel URLs re-randomize at every chain start — every pasted host
+// wiring silently dies when that happens, and zero-commandline users cannot bridge
+// the symptom ('memory bank is dead') to the cause ('the URL changed'). the drift
+// evidence is mechanically derivable from the history ledger — surface it loudly.
+function readUrlDrift() {
+  try {
+    const lines = fs.readFileSync(path.join(homeDir(), 'capability-url-history.jsonl'), 'utf8').trim().split('\n').filter(Boolean);
+    if (lines.length < 2) return null;
+    const entries = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    if (entries.length < 2) return null;
+    const latest = entries[entries.length - 1];
+    const prev = entries[entries.length - 2];
+    if (latest.url === prev.url) return null;
+    return { previous: prev.url, since: latest.at };
+  } catch {
+    return null;
+  }
 }
 
 function readCapabilityUrl() {

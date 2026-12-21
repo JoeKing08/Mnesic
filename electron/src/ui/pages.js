@@ -133,8 +133,19 @@ const HOST_GUIDES = [
   },
 ];
 
+// bite-H trust-transfer declaration — the https lock is a presentation, not a trust
+// boundary. quick tunnels terminate TLS at the cloudflare edge: memory content
+// (egress-redacted but still memory content) and the capability token physically
+// pass cloudflare in plaintext-inside-their-edge. this is the REAL price of
+// zero-config, and the operator must see it BEFORE wiring, not discover it after.
+const TRUST_TRANSFER_NOTE = '接入前必读的信任声明：经云隧道（cloudflare）中转时，传输加密在 cloudflare 边缘终止——cloudflare 技术上能看到传输内容（你的记忆条目与接入凭证）。' +
+  'egress-redact 防的是 AI 宿主乱说话，管不到隧道中转这一段，两件事别混。' +
+  '介意者：用 harness 系本地直连（不经过任何第三方），或高级用户自备隧道/中继。这个选择权是你的，不是产品的。';
+
 function connectPage(body) {
-  body.innerHTML = HOST_GUIDES.map((h, i) => `
+  body.innerHTML = `<div class="card" style="border:1px solid #e65100">
+    <p style="color:#e65100;margin:0">${esc(TRUST_TRANSFER_NOTE)}</p>
+  </div>` + HOST_GUIDES.map((h, i) => `
     <div class="card">
       <h1>${i + 1}. ${esc(h.name)}</h1>
       <ol>${h.steps.map((s) => `<li style="margin:6px 0">${esc(s)}</li>`).join('')}</ol>

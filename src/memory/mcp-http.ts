@@ -32,6 +32,14 @@ export interface HttpMcpOptions {
    *  unlisted external Hosts still die. Never use this to disable the check —
    *  there is no disable, only enumeration. */
   allowedHosts?: readonly string[];
+  // host-suffix admission for tunnel fronts (cloudflared quick tunnels mint random
+  // per-restart hostnames discovered after server birth — exact-match cannot enumerate
+  // them). SAFE by deployment shape: traffic bearing a trycloudflare/ngrok host header
+  // can only arrive through YOUR OWN outbound tunnel — an attacker cannot point their
+  // tunnel at your loopback — and DNS-rebinding attacks carry attacker-controlled
+  // domains, never tunnel suffixes. the bearer-token capability path remains the real
+  // credential; this is defense-in-depth shaping, not auth.
+  allowedHostSuffixes?: readonly string[];
 }
 
 function isLoopback(host: string): boolean {
@@ -99,7 +107,9 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
       if (isLoopback(opts.host) && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(hostHeader)) {
         const hostOnly = hostHeader.replace(/:\d+$/, '').toLowerCase();
         const allowed = (opts.allowedHosts ?? []).map((h) => h.toLowerCase());
-        if (!allowed.includes(hostOnly)) {
+        const suffixes = (opts.allowedHostSuffixes ?? []).map((h) => h.toLowerCase());
+        const suffixOk = suffixes.some((sfx) => hostOnly === sfx || hostOnly.endsWith('.' + sfx));
+        if (!allowed.includes(hostOnly) && !suffixOk) {
           res.writeHead(403, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ error: 'forbidden-host' }));
           return;
