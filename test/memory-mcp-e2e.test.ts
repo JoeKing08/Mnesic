@@ -27,12 +27,19 @@ test('MCP e2e: official SDK client drives the memory server end-to-end (peanut f
     for (const expected of ['memory_write', 'memory_recall', 'memory_inject', 'memory_update', 'memory_forget', 'memory_plan_compression', 'memory_project']) {
       assert.ok(names.includes(expected), `missing tool ${expected}`);
     }
+    // stream-memory write interlock: check in first — memory_turn issues the session
+    // beacon every host write must carry (signed v0.3 discipline, this is the real host flow)
+    const turn = await client.callTool({ name: 'memory_turn', arguments: { turn_seq: 1, user_msg_digest: 'user reported a peanut allergy' } });
+    const turnText = (turn.content as Array<{ type: string; text: string }>)[0]?.text ?? '';
+    const beacon = /beacon: (thp-sid-[0-9a-f]{32})/.exec(turnText)?.[1] ?? '';
+    assert.ok(beacon, `check-in must issue the session beacon, got: ${turnText.slice(0, 200)}`);
     // session 1: write the allergy memory
     const wr = await client.callTool({ name: 'memory_write', arguments: {
       content: '用户对花生过敏，严重可致休克，随身携带肾上腺素笔',
       category: 'health',
       importance: 950,
       tags: ['allergy'],
+      beacon,
       // round-18: critical-importance birth requires the anti-dumb ceremony — the harness
       // passes YES as the user-confirmed criticality signal (health fact, user-stated)
       confirmation: 'YES',
@@ -98,6 +105,8 @@ test('round-7 (xiaoc 10+10): critical-floor minting via memory_update importance
     const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
     const bank = new MemoryBank(engine);
     const handler = createMemoryMcpHandler(bank, home, engine, []);
+    const { beaconForSession } = await import('../src/memory/beacons.js');
+    const beacon = beaconForSession(home, 'test-session', 1).beacon;
 
     // a mundane low-importance birth needs no ceremony — same as any fact
     const w = bank.write({ content: '用户中午吃了面', importance: 200, category: 'trivia' });
@@ -105,7 +114,7 @@ test('round-7 (xiaoc 10+10): critical-floor minting via memory_update importance
     // attack shape 1: the update-importance pump. round-18 gated birth-side minting, but
     // memory_update accepts an importance override while the gate inspects only the
     // target's CURRENT importance — one call rides the critical floor, ceremony untouched.
-    const pump = await handler('memory_update', { memory_id: w.memory_id, content: '用户中午吃了面', importance: 950 });
+    const pump = await handler('memory_update', { memory_id: w.memory_id, content: '用户中午吃了面', importance: 950, beacon });
     assert.equal(
       pump.isError,
       true,
@@ -122,7 +131,7 @@ test('round-7 (xiaoc 10+10): critical-floor minting via memory_update importance
     );
 
     // control: YES-confirmed shapes still pass — the ceremony must not overcorrect
-    const pumpYes = await handler('memory_update', { memory_id: w.memory_id, content: '用户中午吃了面（确认 critical）', importance: 950, confirmation: 'YES' });
+    const pumpYes = await handler('memory_update', { memory_id: w.memory_id, content: '用户中午吃了面（确认 critical）', importance: 950, confirmation: 'YES', beacon });
     assert.equal(pumpYes.isError, undefined, `YES-confirmed update must pass: ${JSON.stringify(pumpYes).slice(0, 160)}`);
     const projYes = await handler('memory_project', { memory_ids: [w.memory_id], summary_content: '压缩摘要', importance: 950, confirmation: 'YES' });
     assert.equal(projYes.isError, undefined, `YES-confirmed projection must pass: ${JSON.stringify(projYes).slice(0, 160)}`);
@@ -167,7 +176,9 @@ test('MCP gates must be ceremony-sticky: a chain that once reached human_authori
       );
     }) as never;
     const handler = createMemoryMcpHandler(bank, home, engine, []);
-    const res = await handler('memory_update', { memory_id: w.memory_id, content: 'rewritten without ceremony' });
+    const { beaconForSession } = await import('../src/memory/beacons.js');
+    const beacon = beaconForSession(home, 'test-session', 1).beacon;
+    const res = await handler('memory_update', { memory_id: w.memory_id, content: 'rewritten without ceremony', beacon });
     assert.ok(res.isError, 'update on a chain that once reached human_authority must require YES even after downgrade — otherwise the ceremony wall is reversible decoration');
     const res2 = await handler('memory_forget', { memory_id: w.memory_id, reason: 'test' });
     assert.ok(res2.isError, 'forget on a once-ceremonied chain must require YES even after downgrade');

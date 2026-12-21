@@ -1,0 +1,414 @@
+/**
+ * stream-store — stream-memory v0.3 S1: durable verbatim stream substrate.
+ *
+ * Signed design (docs/specs/stream-memory-v03.md + xiaoc slice rulings):
+ *  - verbatim is the storage truth; digest indexes are projections, distilled
+ *    memories are upstream projections. One store, many projections.
+ *  - per-entry content keys (MemoryKeyStore discipline): TTL expiry is key
+ *    destruction, not file deletion — crypto-shredding, the bank's founding
+ *    doctrine. Undestroyed keys mean the entry is alive regardless of policy.
+ *  - logical segmentation by beacon session; physical rotation (when a segment
+ *    file grows past threshold) is storage economics with NO semantics — the
+ *    continuation carries no meaning of its own (presence-rotation precedent,
+ *    benign borrowing).
+ *  - consumption is PER-ENTRY, never per-session (xiaoc ruling): TTL clocks
+ *    start per entry at its own distillation completion. Undistilled entries
+ *    are immortal — wrap-2 doctrine: destruction authority binds semantic
+ *    consumption, never time.
+ *  - entries carry verbatim:false honestly when a legacy host sends digests
+ *    only — degraded is allowed, silently degraded is not.
+ *
+ * Physical shape:
+ *  <home>/stream/seg-<beacon>.jsonl           append-only, one line per entry
+ *  <home>/stream-keys/<entry_id>.key          per-entry content key (0600)
+ *  <home>/stream/index.json                   small mutable index: entry_id ->
+ *    {beacon, consumed_at|null} — rebuilt from segments by scan when missing.
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { encryptMemoryContent, decryptMemoryContent } from './keys.js';
+
+const KEY_LEN = 32;
+const STREAM_DIR = 'stream';
+const STREAM_KEYS_DIR = 'stream-keys';
+/** physical rotation threshold — storage economics only, zero semantics */
+export const STREAM_SEGMENT_ROTATE_BYTES = 4 * 1024 * 1024;
+
+export interface StreamEntryInput {
+  beacon: string;
+  turn_seq: number;
+  user_msg: string;
+  ai_reply?: string;
+  event_hint?: 'task_state_change' | 'decision' | 'bugfix_green' | 'none';
+  /** false when a legacy/digest-only host sent compressed input — honest degrade marker */
+  verbatim: boolean;
+}
+
+export interface StreamEntry {
+  entry_id: string;
+  beacon: string;
+  turn_seq: number;
+  received_at: string;
+  verbatim: boolean;
+  event_hint?: string;
+  consumed_at: string | null;
+  nonce_b64: string;
+  ciphertext_b64: string;
+  aad_sha256: string;
+}
+
+function assertSafeComponent(value: string, field: string): void {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) {
+    throw new Error(`${field} ${JSON.stringify(value)} is not a safe stream path component`);
+  }
+}
+
+function atomicAppendLine(file: string, line: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.appendFileSync(file, line + '\n', { mode: 0o600 });
+}
+
+export class StreamKeyMissingError extends Error {
+  constructor(entryId: string) {
+    super(`stream key for ${entryId} is missing — entry is shredded (TTL expired) or the key tree is damaged`);
+    this.name = 'StreamKeyMissingError';
+  }
+}
+
+const INDEX_FILE = 'stream-index.jsonl';
+
+/**
+ * digest index (stream-memory v0.3 §6 xiaoc rigid obligation): the projection scan
+ * is the check-in HOT PATH — scanAll over ciphertext segments grows unbounded with
+ * bank age (ever-growing family, CPU dimension). The index is a REBUILDABLE
+ * projection: append-only metadata lines (~200B/entry vs kilobytes of ciphertext),
+ * each carrying the segment's byte size after the write (seg_bytes). Freshness
+ * validation is one stat per segment — a size mismatch means crash mid-append or
+ * external touch, and the index is rebuilt from segments (truth) on the cold path.
+ *
+ * Line shapes:
+ *  { kind:'entry', entry_id, beacon, turn_seq, received_at, verbatim, event_hint?, seg_bytes }
+ *  { kind:'consumed', entry_id, beacon, consumed_at, seg_bytes }
+ */
+export interface StreamIndexEntry {
+  entry_id: string;
+  beacon: string;
+  turn_seq: number;
+  received_at: string;
+  verbatim: boolean;
+  event_hint?: string;
+  consumed_at: string | null;
+}
+
+export class StreamStore {
+  constructor(private readonly homeDir: string) {}
+
+  private indexPath(): string {
+    return path.join(this.homeDir, STREAM_DIR, INDEX_FILE);
+  }
+
+  private appendIndexLine(line: Record<string, unknown>): void {
+    atomicAppendLine(this.indexPath(), JSON.stringify(line));
+  }
+
+  /**
+   * fast metadata scan — the check-in hot path. Returns null when the index is
+   * missing/stale/corrupt so callers fall back to segment truth and rebuild.
+   * Validation: every segment file's byte size must equal the last seg_bytes
+   * recorded for its beacon; anything else means the index lies about NOW.
+   */
+  scanIndex(): StreamIndexEntry[] | null {
+    const ip = this.indexPath();
+    if (!fs.existsSync(ip)) return null;
+    let lines: string[];
+    try {
+      lines = fs.readFileSync(ip, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+    } catch { return null; }
+    const entries = new Map<string, StreamIndexEntry>();
+    const lastSize = new Map<string, number>();
+    try {
+      for (const l of lines) {
+        const rec = JSON.parse(l) as Record<string, unknown>;
+        if (rec.kind === 'entry') {
+          entries.set(String(rec.entry_id), {
+            entry_id: String(rec.entry_id),
+            beacon: String(rec.beacon),
+            turn_seq: Number(rec.turn_seq),
+            received_at: String(rec.received_at),
+            verbatim: Boolean(rec.verbatim),
+            ...(typeof rec.event_hint === 'string' ? { event_hint: rec.event_hint } : {}),
+            consumed_at: null,
+          });
+          lastSize.set(String(rec.beacon), Number(rec.seg_bytes));
+        } else if (rec.kind === 'consumed') {
+          const e = entries.get(String(rec.entry_id));
+          if (e) e.consumed_at = String(rec.consumed_at);
+          lastSize.set(String(rec.beacon), Number(rec.seg_bytes));
+        }
+      }
+    } catch { return null; }
+    // freshness: segment sizes must match the index's view exactly
+    for (const beacon of this.listBeacons()) {
+      const segFile = this.segmentPath(beacon);
+      let size = 0;
+      try { size = fs.statSync(segFile).size; } catch { return null; }
+      if (lastSize.get(beacon) !== size) return null;
+    }
+    // a beacon present in the index but whose segment was deleted externally: stale too
+    for (const beacon of lastSize.keys()) {
+      if (!fs.existsSync(this.segmentPath(beacon))) return null;
+    }
+    return [...entries.values()];
+  }
+
+  /** cold path: rebuild the index projection from segment truth. Idempotent, atomic. */
+  rebuildIndex(): void {
+    const out: string[] = [];
+    for (const beacon of this.listBeacons()) {
+      const segFile = this.segmentPath(beacon);
+      const raw = fs.readFileSync(segFile, 'utf8');
+      const segBytes = Buffer.byteLength(raw, 'utf8');
+      const entries = raw.split('\n').filter((l) => l.trim().length > 0).map((l) => JSON.parse(l) as StreamEntry);
+      entries.forEach((e, i) => {
+        out.push(JSON.stringify({
+          kind: 'entry', entry_id: e.entry_id, beacon, turn_seq: e.turn_seq,
+          received_at: e.received_at, verbatim: e.verbatim,
+          ...(e.event_hint ? { event_hint: e.event_hint } : {}),
+          // only the final entry carries the authoritative size; intermediate sizes are
+          // unknown post-hoc — validation uses the LAST record per beacon, so intermediate
+          // lines carry 0 harmlessly
+          seg_bytes: i === entries.length - 1 && e.consumed_at === null ? segBytes : 0,
+        }));
+        if (e.consumed_at !== null) {
+          out.push(JSON.stringify({ kind: 'consumed', entry_id: e.entry_id, beacon, consumed_at: e.consumed_at, seg_bytes: i === entries.length - 1 ? segBytes : 0 }));
+        }
+      });
+    }
+    fs.mkdirSync(path.dirname(this.indexPath()), { recursive: true, mode: 0o700 });
+    const tmp = `${this.indexPath()}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, out.join('\n') + (out.length > 0 ? '\n' : ''), { mode: 0o600 });
+    fs.renameSync(tmp, this.indexPath());
+  }
+
+  /**
+   * metadata scan with automatic fallback: index fast path, segment truth cold path.
+   * This is THE scan entry point for projections and sweeps.
+   */
+  scanMetadata(): StreamIndexEntry[] {
+    const fast = this.scanIndex();
+    if (fast !== null) return fast;
+    // cold: derive from truth, rebuild the projection for next time
+    const entries = this.scanAll().map((e) => ({
+      entry_id: e.entry_id, beacon: e.beacon, turn_seq: e.turn_seq,
+      received_at: e.received_at, verbatim: e.verbatim,
+      ...(e.event_hint ? { event_hint: e.event_hint } : {}),
+      consumed_at: e.consumed_at,
+    }));
+    try { this.rebuildIndex(); } catch { /* projection rebuild failure degrades to slow scans, never fatal */ }
+    return entries;
+  }
+
+  private keyPath(entryId: string): string {
+    assertSafeComponent(entryId, 'entry_id');
+    return path.join(this.homeDir, STREAM_KEYS_DIR, `${entryId}.key`);
+  }
+
+  private segmentPath(beacon: string): string {
+    assertSafeComponent(beacon, 'beacon');
+    return path.join(this.homeDir, STREAM_DIR, `seg-${beacon}.jsonl`);
+  }
+
+  private createKey(entryId: string): Buffer {
+    const p = this.keyPath(entryId);
+    if (fs.existsSync(p)) {
+      const existing = fs.readFileSync(p);
+      if (existing.length === KEY_LEN) return existing;
+      throw new Error(`stream key debris for ${entryId}: partial-length key file`);
+    }
+    const key = crypto.randomBytes(KEY_LEN);
+    fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(p, key, { mode: 0o600, flag: 'wx' });
+    return key;
+  }
+
+  /**
+   * append one verbatim turn. entry_id is server-minted — callers never choose it
+   * (round-20 precedent: caller-controlled ids squat channels).
+   * Idempotency anchor (xiaoc binding constraint): (beacon, turn_seq) is the unique
+   * key — a duplicate submission returns the FIRST entry unchanged instead of
+   * minting a new one, so network-retry is safe. The scan surface is the beacon's
+   * own segment, bounded by the rotation discipline.
+   */
+  append(input: StreamEntryInput): StreamEntry {
+    for (const existing of this.entriesOf(input.beacon)) {
+      if (existing.turn_seq === input.turn_seq) return existing;
+    }
+    const entryId = `se-${crypto.randomBytes(12).toString('hex')}`;
+    const key = this.createKey(entryId);
+    // plaintext payload binds user/assistant text as one object — the aad additionally
+    // binds entry identity so ciphertext cannot be transplanted onto another entry.
+    const plaintext = JSON.stringify({ user_msg: input.user_msg, ...(input.ai_reply !== undefined ? { ai_reply: input.ai_reply } : {}) });
+    const aadParts = ['stream-entry', entryId, input.beacon];
+    const enc = encryptMemoryContent(key, plaintext, aadParts);
+    const entry: StreamEntry = {
+      entry_id: entryId,
+      beacon: input.beacon,
+      turn_seq: input.turn_seq,
+      received_at: new Date().toISOString(),
+      verbatim: input.verbatim,
+      ...(input.event_hint ? { event_hint: input.event_hint } : {}),
+      consumed_at: null,
+      ...enc,
+    };
+    const segFile = this.segmentPath(input.beacon);
+    atomicAppendLine(segFile, JSON.stringify(entry));
+    try {
+      const segBytes = fs.statSync(segFile).size;
+      this.appendIndexLine({
+        kind: 'entry', entry_id: entryId, beacon: input.beacon, turn_seq: input.turn_seq,
+        received_at: entry.received_at, verbatim: input.verbatim,
+        ...(input.event_hint ? { event_hint: input.event_hint } : {}),
+        seg_bytes: segBytes,
+      });
+    } catch { /* index append failure degrades to cold-path rebuild on next scan — never fatal to the truth write */ }
+    return entry;
+  }
+
+  /** decrypt one entry's verbatim payload. missing key = shredded, fail-closed honest. */
+  readVerbatim(entry: StreamEntry): { user_msg: string; ai_reply?: string } {
+    const p = this.keyPath(entry.entry_id);
+    if (!fs.existsSync(p)) throw new StreamKeyMissingError(entry.entry_id);
+    const key = fs.readFileSync(p);
+    if (key.length !== KEY_LEN) throw new StreamKeyMissingError(entry.entry_id);
+    const plain = decryptMemoryContent(key, entry.entry_id, entry, ['stream-entry', entry.entry_id, entry.beacon]);
+    return JSON.parse(plain) as { user_msg: string; ai_reply?: string };
+  }
+
+  /** enumerate segment files present (beacon order is file discovery order — unordered by design). */
+  listBeacons(): string[] {
+    const dir = path.join(this.homeDir, STREAM_DIR);
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir)
+      .filter((f) => f.startsWith('seg-') && f.endsWith('.jsonl'))
+      .map((f) => f.slice('seg-'.length, -'.jsonl'.length))
+      .sort();
+  }
+
+  /** read all entries of one beacon segment, in append order. */
+  entriesOf(beacon: string): StreamEntry[] {
+    const file = this.segmentPath(beacon);
+    if (!fs.existsSync(file)) return [];
+    return fs.readFileSync(file, 'utf8')
+      .split('\n')
+      .filter((l) => l.trim().length > 0)
+      .map((l) => JSON.parse(l) as StreamEntry);
+  }
+
+  /** all entries across beacons — scan projection, unordered across segments. */
+  scanAll(): StreamEntry[] {
+    const out: StreamEntry[] = [];
+    for (const b of this.listBeacons()) out.push(...this.entriesOf(b));
+    return out;
+  }
+
+  /**
+   * crypto-shredding: overwrite+unlink the entry's content key. The ciphertext in
+   * the segment is immutable append-only history — after this it is permanently
+   * undecryptable. Returns false when the key was already absent (idempotent).
+   */
+  shredKey(entryId: string): boolean {
+    const p = this.keyPath(entryId);
+    if (!fs.existsSync(p)) return false;
+    try {
+      const size = fs.statSync(p).size;
+      fs.writeFileSync(p, crypto.randomBytes(size));
+    } catch { /* overwrite best-effort — unlink is the authoritative destruction */ }
+    fs.rmSync(p, { force: true });
+    return true;
+  }
+
+  hasKey(entryId: string): boolean {
+    return fs.existsSync(this.keyPath(entryId));
+  }
+
+  /** mark an entry distilled-consumed — the TTL clock's per-entry start gun (S5 consumes). */
+  markConsumed(entryId: string, beacon: string): boolean {
+    const file = this.segmentPath(beacon);
+    if (!fs.existsSync(file)) return false;
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    let hit = false;
+    const now = new Date().toISOString();
+    const rewritten = lines.map((l) => {
+      if (!l.trim()) return l;
+      const e = JSON.parse(l) as StreamEntry;
+      if (e.entry_id === entryId && e.consumed_at === null) {
+        hit = true;
+        return JSON.stringify({ ...e, consumed_at: now });
+      }
+      return l;
+    });
+    if (hit) {
+      // rewrite-in-place: segment files are small by rotation discipline; atomicity via tmp+rename
+      const tmp = `${file}.tmp-${process.pid}`;
+      fs.writeFileSync(tmp, rewritten.join('\n'), { mode: 0o600 });
+      fs.renameSync(tmp, file);
+      try {
+        this.appendIndexLine({ kind: 'consumed', entry_id: entryId, beacon, consumed_at: now, seg_bytes: fs.statSync(file).size });
+      } catch { /* projection failure — cold rebuild covers it */ }
+    }
+    return hit;
+  }
+}
+
+/**
+ * TTL sweep (stream-memory v0.3 §3 signed semantics): entries whose consumption
+ * watermark is older than the TTL are crypto-shredded — key destruction, never
+ * file deletion. The ciphertext remains in the append-only segment as permanently
+ * undecryptable history; that IS the forget doctrine, not a leak.
+ *
+ * Signed invariants:
+ *  - undistilled entries (consumed_at null) are IMMORTAL regardless of age —
+ *    destruction authority binds semantic consumption, never time (wrap-2 doctrine)
+ *  - ttlDays <= 0 means the operator configured permanent retention — the sweep
+ *    is honestly inert, not silently skipped
+ *  - every shred is loud: the return list is the operator-facing audit evidence
+ */
+export function sweepStreamTtl(
+  homeDir: string,
+  ttlDays: number,
+  now: Date = new Date(),
+): { shredded: string[]; scanned: number; immortalSkipped: number } {
+  const store = new StreamStore(homeDir);
+  const shredded: string[] = [];
+  let scanned = 0;
+  let immortalSkipped = 0;
+  if (!(ttlDays > 0)) return { shredded, scanned, immortalSkipped };
+  const ttlMs = ttlDays * 24 * 3600_000;
+  const candidates: Array<{ entry_id: string; beacon: string }> = [];
+  for (const e of store.scanMetadata()) {
+    scanned++;
+    if (e.consumed_at === null) {
+      immortalSkipped++;
+      continue;
+    }
+    if (now.getTime() - Date.parse(e.consumed_at) > ttlMs) {
+      candidates.push({ entry_id: e.entry_id, beacon: e.beacon });
+    }
+  }
+  // destruction decisions must ride TRUTH, never projection (irreversible-operation
+  // insurance): the index is a cost projection whose size-validation is blind to
+  // fixed-width same-size surgery. Before any key dies, re-read the entry's
+  // consumed_at from its segment — candidates are few by TTL design, the cost is
+  // negligible, and a stale projection must never back irreversible destruction.
+  const truthCache = new Map<string, StreamEntry[]>();
+  for (const c of candidates) {
+    if (!truthCache.has(c.beacon)) truthCache.set(c.beacon, store.entriesOf(c.beacon));
+    const truth = truthCache.get(c.beacon)!.find((x) => x.entry_id === c.entry_id);
+    if (!truth || truth.consumed_at === null) continue; // truth says unconsumed — projection lied, entry lives
+    if (now.getTime() - Date.parse(truth.consumed_at) > ttlMs) {
+      if (store.shredKey(c.entry_id)) shredded.push(c.entry_id);
+    }
+  }
+  return { shredded, scanned, immortalSkipped };
+}

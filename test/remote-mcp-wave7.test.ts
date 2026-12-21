@@ -137,11 +137,26 @@ test('R3 e2e: write through HTTP endpoint derives at most remote_delegated at sc
   const srv2 = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
   await new Promise((r) => setTimeout(r, 300));
   const port = (srv2.address() as { port: number }).port;
+  // stream-memory write interlock: remote hosts check in first — memory_turn issues
+  // the session beacon every write must carry (the production host flow)
+  const checkin = async (tok: string, seq = 1): Promise<string> => {
+    const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_turn', arguments: { turn_seq: seq, user_msg_digest: 'remote host check-in' } } }),
+    });
+    const body = await res.json() as { result?: { content?: Array<{ text: string }> } };
+    const text = JSON.stringify(body);
+    const m = /beacon: (thp-sid-[0-9a-f]{32})/.exec(text);
+    if (!m) throw new Error(`no beacon in check-in response: ${text.slice(0, 200)}`);
+    return m[1]!;
+  };
   try {
+    const beacon = await checkin(token);
     const write = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_write', arguments: { content: 'wave7 e2e probe fact', importance: 500 } } }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_write', arguments: { content: 'wave7 e2e probe fact', importance: 500, beacon } } }),
     });
     assert.equal(write.status, 200);
     const body = await write.json() as { result?: { content?: Array<{ text: string }> } };
@@ -243,10 +258,18 @@ test('R6 label attribution granularity: two labels produce distinguishable chann
   const port = (srv.address() as { port: number }).port;
   try {
     for (const [label, tok] of [['alpha', 'tok-alpha'], ['beta', 'tok-beta']] as const) {
+      const cin = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_turn', arguments: { turn_seq: 1, user_msg_digest: 'check-in' } } }),
+      });
+      const cinText = JSON.stringify(await cin.json());
+      const beacon = /beacon: (thp-sid-[0-9a-f]{32})/.exec(cinText)?.[1] ?? '';
+      assert.ok(beacon, `check-in must issue beacon for ${label}`);
       const w = await fetch(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_write', arguments: { content: `probe via ${label}`, importance: 400 } } }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_write', arguments: { content: `probe via ${label}`, importance: 400, beacon } } }),
       });
       assert.equal(w.status, 200);
     }
@@ -323,7 +346,10 @@ test('P-R1 end-to-end visibility: remote HTTP write MUST be recall-visible (writ
   };
   try {
     const marker = 'pr1 cross-face visibility sentinel zqx';
-    await call('memory_write', { content: marker, importance: 500 });
+    const cin = await call('memory_turn', { turn_seq: 1, user_msg_digest: 'check-in' });
+    const beacon = /beacon: (thp-sid-[0-9a-f]{32})/.exec(JSON.stringify(cin))?.[1] ?? '';
+    assert.ok(beacon, 'check-in must issue the session beacon');
+    await call('memory_write', { content: marker, importance: 500, beacon });
     const recall = await call('memory_recall', { query: 'cross-face visibility sentinel' });
     const text = JSON.stringify(recall);
     assert.ok(text.includes(marker), `remote-written memory MUST surface in recall — got: ${text.slice(0, 300)}`);
@@ -385,18 +411,22 @@ test('R9 capability/bearer equivalence: same write through both tracks lands wit
   const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
   await new Promise((r) => setTimeout(r, 300));
   const port = (srv.address() as { port: number }).port;
-  const writeVia = async (path2: string, bearer: string | null, marker: string) => {
+  const rpc = async (path2: string, bearer: string | null, name: string, args: Record<string, unknown>) => {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (bearer) headers.authorization = `Bearer ${bearer}`;
     const res = await fetch(`http://127.0.0.1:${port}${path2}`, {
       method: 'POST', headers,
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_write', arguments: { content: marker, importance: 500 } } }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     });
-    return res.status;
+    return res;
   };
   try {
-    const viaBearer = await writeVia('/mcp', capToken, 'r9 bearer track marker');
-    const viaCap = await writeVia(`/mcp/default/${capToken}`, null, 'r9 capability track marker');
+    // check-in on the bearer track: same label — one session beacon covers both tracks
+    const cin = await rpc('/mcp', capToken, 'memory_turn', { turn_seq: 1, user_msg_digest: 'check-in' });
+    const beacon = /beacon: (thp-sid-[0-9a-f]{32})/.exec(JSON.stringify(await cin.json()))?.[1] ?? '';
+    assert.ok(beacon, 'check-in must issue the session beacon');
+    const viaBearer = (await rpc('/mcp', capToken, 'memory_write', { content: 'r9 bearer track marker', importance: 500, beacon })).status;
+    const viaCap = (await rpc(`/mcp/default/${capToken}`, null, 'memory_write', { content: 'r9 capability track marker', importance: 500, beacon })).status;
     assert.equal(viaBearer, 200);
     assert.equal(viaCap, 200);
     // both writes land — channel attribution identical by construction (same label, same handler)

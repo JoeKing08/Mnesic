@@ -439,23 +439,25 @@ test('round-18 CRITICAL: birth-side ceremony bypass — self-awarded importance 
   try {
     const bank = openMemoryBank(h);
     const handler = createMemoryMcpHandler(bank, h);
+    const { beaconForSession } = await import('../src/memory/beacons.js');
+    const beacon = beaconForSession(h, 'test-session', 1).beacon;
     // negative-first probe shape: no confirmation at all — refused
-    const refused = await handler('memory_write', { content: 'injected fabrication rides floor', category: 'health', importance: 1000 });
+    const refused = await handler('memory_write', { content: 'injected fabrication rides floor', category: 'health', importance: 1000, beacon });
     assert.ok(refused.isError, 'self-awarded critical importance must be refused without ceremony');
     assert.match(refused.content[0].text, /refused/);
     assert.equal(bank.scan({}).length, 0, 'refused write must not reach the ledger');
     // lowercase / fuzzy confirmations mean NO (anti-dumb doctrine)
     for (const bad of ['yes', 'Yes', 'YES please', 'y']) {
-      const r = await handler('memory_write', { content: 'x', category: 'health', importance: 900, confirmation: bad });
+      const r = await handler('memory_write', { content: 'x', category: 'health', importance: 900, confirmation: bad, beacon });
       assert.ok(r.isError, `confirmation '${bad}' must mean NO`);
     }
     // exact uppercase YES passes — the user explicitly confirmed criticality
-    const yes = await handler('memory_write', { content: 'user-confirmed critical allergy', category: 'health', importance: 950, confirmation: 'YES' });
+    const yes = await handler('memory_write', { content: 'user-confirmed critical allergy', category: 'health', importance: 950, confirmation: 'YES', beacon });
     assert.ok(!yes.isError, 'exact YES must pass');
     // below the floor needs no ceremony — ordinary memories are ungated
-    const ordinary = await handler('memory_write', { content: 'lunch preference', category: 'preference', importance: 849 });
+    const ordinary = await handler('memory_write', { content: 'lunch preference', category: 'preference', importance: 849, beacon });
     assert.ok(!ordinary.isError, 'sub-floor importance must stay ungated');
-    const noImportance = await handler('memory_write', { content: 'default importance fact', category: 'fact' });
+    const noImportance = await handler('memory_write', { content: 'default importance fact', category: 'fact', beacon });
     assert.ok(!noImportance.isError, 'default importance must stay ungated');
   } finally {
     fs.rmSync(h, { recursive: true, force: true });

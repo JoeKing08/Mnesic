@@ -29,6 +29,7 @@ import { runActivationScan, genesisAssessment, recordGenesisCeremony, activation
 import { memoryRegistry } from './schema.js';
 import { erasurePetitionBinding, MemoryBank } from './bank.js';
 import { keyDistributionCycle } from './rewrap.js';
+import { StreamStore } from './stream-store.js';
 
 // ─── wave-8 hole-A: export-side wrap destruction obligation registry ──────────
 // Shape: one JSON registry per home dir. Entries never auto-expire into destruction —
@@ -132,10 +133,62 @@ async function main(): Promise<void> {
     console.log('usage: memory-sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean'].includes(verb)) fail(`unknown verb: ${verb}`);
   // wave-8: stale wrap-destruction obligations print on every invocation — the warning
   // surface is mechanical, closure remains the operator's ritual (export-clean).
   warnStaleObligations(home);
+
+  if (verb === 'stream-clean') {
+    // stream-memory user-seed clause: manual cleanup of stream entries older than N days.
+    // Owner authority IS the source of destruction authority — manual-shred is isomorphic
+    // to the forget doctrine. xiaoc binding constraints:
+    //  - default shape cleans only CONSUMED entries (distillation already extracted value —
+    //    destruction is garbage collection, never content loss)
+    //  - --include-undistilled is the dangerous shape: undistilled content dies leaving NO
+    //    product behind (silent-abortion family). It demands the anti-dumb ceremony:
+    //    explicit --yes flag AND a loud warning naming the exact consequence, ceremony not menu.
+    const days = Number(arg(args, 'days') ?? NaN);
+    if (!Number.isFinite(days) || days < 0) fail('usage: memory-sync stream-clean --home <dir> --days N [--include-undistilled --yes]');
+    const includeUndistilled = args.includes('--include-undistilled');
+    const yes = args.includes('--yes');
+    const store = new StreamStore(home);
+    const cutoff = Date.now() - days * 24 * 3600_000;
+    const entries = store.scanMetadata();
+    const consumedTargets: Array<{ entry_id: string; beacon: string; consumed_at: string }> = [];
+    const undistilledTargets: Array<{ entry_id: string; beacon: string }> = [];
+    for (const e of entries) {
+      if (e.consumed_at !== null && Date.parse(e.consumed_at) < cutoff) {
+        consumedTargets.push({ entry_id: e.entry_id, beacon: e.beacon, consumed_at: e.consumed_at });
+      } else if (e.consumed_at === null && Date.parse(e.received_at) < cutoff) {
+        undistilledTargets.push({ entry_id: e.entry_id, beacon: e.beacon });
+      }
+    }
+    console.log(`stream-clean: ${consumedTargets.length} consumed entries older than ${days}d are cleanup candidates; ${undistilledTargets.length} undistilled entries older than ${days}d exist`);
+    if (includeUndistilled && undistilledTargets.length > 0) {
+      console.error('WARNING — you requested cleanup of UNDISTILLED stream entries.');
+      console.error('These entries were NEVER distilled: destroying them loses the content');
+      console.error('permanently with NO distilled product left behind. This is irreversible');
+      console.error('crypto-shredding, not file deletion — recovery is constructively impossible.');
+      if (!yes) {
+        fail('refused — undistilled cleanup requires the explicit --yes ceremony flag (anti-dumb discipline). Re-run with --include-undistilled --yes if you fully accept the permanent loss.');
+      }
+    }
+    let shredded = 0;
+    for (const t of consumedTargets) {
+      if (store.shredKey(t.entry_id)) shredded++;
+    }
+    console.log(`stream-clean: ${shredded} consumed entries crypto-shredded (keys destroyed, ciphertext permanently undecryptable)`);
+    if (includeUndistilled && yes) {
+      let hardShredded = 0;
+      for (const t of undistilledTargets) {
+        if (store.shredKey(t.entry_id)) hardShredded++;
+      }
+      console.error(`stream-clean OPERATOR-OVERRIDE: ${hardShredded} UNDISTILLED entries destroyed by explicit operator ceremony — content permanently unrecoverable, no distilled product exists`);
+    } else if (undistilledTargets.length > 0) {
+      console.log(`stream-clean: ${undistilledTargets.length} undistilled entries untouched — undistilled stream is immortal by doctrine (pass --include-undistilled --yes to override)`);
+    }
+    process.exit(0);
+  }
 
   if (verb === 'gui') {
     // wave-7 P-C: read-only bank browser. loopback-only — there is deliberately no
