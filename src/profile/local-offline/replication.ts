@@ -597,6 +597,15 @@ function monotoneWindowFloor(homeDir: string, wallWindow: number): number {
   return floor;
 }
 
+/**
+ * wave-9 signed v0.2 four-bucket taxonomy, fourth bucket: NEVER-REPLICATED by design.
+ * Members: engine-private storage (state.sqlite + journals) and non-authoritative
+ * derived projections (lineage.json — rebuilt from the space's own projections, carrying
+ * it would be transport-state pollution, not evidence). Transport-local receiver state
+ * (rep-*) never enters the scan domain at all — it lives outside space roots.
+ */
+const NEVER_REPLICATED_RE = /(^|\/)state\.sqlite(-wal|-shm)?$|(^|\/)lineage\.json$/;
+
 export function scanArtifacts(spaceRootDir: string, homeDir?: string): DiscoveredArtifact[] {
   const out: DiscoveredArtifact[] = [];
   const walk = (dir: string): void => {
@@ -630,6 +639,17 @@ export function scanArtifacts(spaceRootDir: string, homeDir?: string): Discovere
             size: fs.statSync(p).size,
             born_sealed: cls.born_sealed,
           });
+        } else if (!NEVER_REPLICATED_RE.test(rel)) {
+          // wave-9 signed v0.2: artifact-shape explicitness = failure audibility. An
+          // unclassified artifact in the scan domain is NEVER carried — and the family's
+          // unifying symptom is silence (rewrap never-completes / stall infinite-loop /
+          // unclassified silently-dropped are all zero-error-surface failures). The
+          // warning is the generalized shape of the C4-1 reserved-prefix precedent:
+          // not a new mechanism, an existing verdict promoted to cover the whole class.
+          // state.sqlite and its journals are engine-private storage, legitimately
+          // never-replicated (fourth bucket) — excluded from the warning surface.
+          process.stderr.write(`[replication] UNCLASSIFIED artifact never carried: ${rel} — every artifact shape must be explicitly designed (immutable / append-with-continuation / segmented / never-replicated)
+`);
         }
       }
     }

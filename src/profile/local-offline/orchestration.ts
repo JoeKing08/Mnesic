@@ -315,7 +315,7 @@ export class Orchestrator {
     try {
       files = fs.readdirSync(presenceRoot).filter((f) => f.endsWith('.jsonl'));
     } catch {
-      return 0;
+      files = []; // no presence dir is not an exit — rewrap/keywrap classes still sweep below
     }
     for (const f of files) {
       const fp = path.join(presenceRoot, f);
@@ -337,7 +337,7 @@ export class Orchestrator {
     // tree, and the rewrap-request rebroadcasts continuously until consumption (signed
     // binding condition). Deletion here never threatens key-material survival; it only
     // bounds how long encrypted-to-recipient ciphertext courier artifacts litter the pipe.
-    for (const [dir, pattern] of [['rewrap', '.seq'], ['keywrap', '.wrap.json']] as const) {
+    for (const [dir, pattern] of [['rewrap', '.json'], ['keywrap', '.wrap.json']] as const) {
       const root = path.join(this.homeDir, dir);
       let entries: string[] = [];
       try {

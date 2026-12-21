@@ -1,0 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+const h = fs.mkdtempSync(path.join(os.tmpdir(), 'sw2-'));
+const f = path.join(h, 'x.json');
+fs.writeFileSync(f, '{}');
+const old = new Date(Date.now() - 25 * 3600 * 1000);
+fs.utimesSync(f, old, old);
+const st = fs.statSync(f);
+console.log('mtimeMs age hours:', (Date.now() - st.mtimeMs) / 3600000);
+fs.rmSync(h, { recursive: true, force: true });

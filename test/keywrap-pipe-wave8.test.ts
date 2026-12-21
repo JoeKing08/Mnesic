@@ -251,3 +251,26 @@ test('P-W1′ pipe-apply residue window: forget replicates through pipe, B never
     fs.rmSync(hB, { recursive: true, force: true });
   }
 });
+
+test('P-W5 sweep: superseded rewrap broadcasts are reclaimed (TTL path) — courier artifacts never litter the pipe forever', () => {
+  const hA = homeOf('sweep');
+  try {
+    const engA = engineOf(hA);
+    // minimal federation config so unionRegistry is non-empty (sweep early-returns otherwise)
+    writeFed(hA, [{ peer_device_id: 'peer-x', egress_dir: path.join(hA, 'federation-ingress', 'peer-x'), banks: ['bank'] }]);
+    const dir = path.join(hA, 'rewrap');
+    fs.mkdirSync(dir, { recursive: true });
+    const stale = path.join(dir, `${engA.identity.device_id}.seq000001.json`);
+    const fresh = path.join(dir, `${engA.identity.device_id}.seq000002.json`);
+    fs.writeFileSync(stale, '{}');
+    fs.writeFileSync(fresh, '{}');
+    // backdate the stale one beyond the 24h TTL
+    const old = new Date(Date.now() - 25 * 3600 * 1000);
+    fs.utimesSync(stale, old, old);
+    new Orchestrator(hA).runCycle();
+    assert.ok(!fs.existsSync(stale), 'stale broadcast swept — TTL authorizes destruction of superseded courier artifacts');
+    assert.ok(fs.existsSync(fresh), 'fresh broadcast survives — sweep never blind-destroys in-window signals');
+  } finally {
+    fs.rmSync(hA, { recursive: true, force: true });
+  }
+});
