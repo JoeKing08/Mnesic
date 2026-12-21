@@ -1,4 +1,6 @@
 # 可选演进 Profile 契约（Shared-Log / Online-Consensus / Low-Latency Directory）
+> **规范层声明（capstone 蜕变分类）**：本文是**契约规范**不是实现总结——它规定 profile/实现必须满足的契约，合法规范性来自"契约是被实现服从的对象"而非"代码的影子"。验证锚：契约的每条强制性条款应由 test/ 套件对应 probe 覆盖；发现无 probe 背书的强制条款即按 capstone 判词处理（补 probe 或诚实降级）。上游 PCA 纲领（JoeKing08/Poly-Consistency-Architecture）冻结为纯范式，本文是其下游实例化契约——引用方向永不倒置。
+
 
 归属层级：`Pluggable Profile` 规范；不得把任一 Profile 的物理假设上移到 `Pure Core`。
 适用范围：定义三类可选演进 Profile 的部署前提、端口实现映射、事务/仲裁/恢复语义、故障边界、互通与验收要求。默认 `Local-Offline Profile` 仍是一等基线；本文不要求 ThreadPass 用户启用在线服务。

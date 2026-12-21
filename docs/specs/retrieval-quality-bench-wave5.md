@@ -1,4 +1,6 @@
 # retrieval quality bench 设计稿（wave-5 v0.2 攻防修稿）
+> **档案性质声明（capstone 蜕变分类）**：本文是**设计史档案**——它记录的是先于代码的设计/攻防过程，不是对现行系统行为的声明。历史记录永远不被改写（改写历史本身就是谎言）；要查系统现在实际如何行为，看对应的实现总结文档与 probe 套件。本文不受 spec-probe-lint 新鲜度规则约束——档案不会过期，正如历史不会过期。
+
 
 > 立项：wave-4 压缩 bench 签署时小C 裁定'plumbing bench vs quality bench 分层是正确
 > 架构'——plumbing 测机制不变量（零失明/零泄漏），quality 测**用户可感知结果**。

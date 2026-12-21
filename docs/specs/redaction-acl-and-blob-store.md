@@ -1,4 +1,6 @@
 # 脱敏、独占权限、内容寻址 Blob 与离线同步规范
+> **规范层声明（capstone 蜕变分类）**：本文是**契约规范**不是实现总结——它规定 profile/实现必须满足的契约，合法规范性来自"契约是被实现服从的对象"而非"代码的影子"。验证锚：契约的每条强制性条款应由 test/ 套件对应 probe 覆盖；发现无 probe 背书的强制条款即按 capstone 判词处理（补 probe 或诚实降级）。上游 PCA 纲领（JoeKing08/Poly-Consistency-Architecture）冻结为纯范式，本文是其下游实例化契约——引用方向永不倒置。
+
 
 归属层级：`Local-Offline Profile` 安全与存储底盘规范（`src/profile/local-offline/redaction.ts`、`src/profile/local-offline/acl-and-fs.ts`、`src/profile/local-offline/crypto-keys.ts`、`src/profile/local-offline/txn-engine.ts`）。
 适用范围：定义入站流式脱敏与出站门禁、跨平台独占文件系统 ACL、不可变硬链接发布、内容寻址 Blob 存储与垃圾回收、设备身份与机器指纹及介质无关离线同步白名单。

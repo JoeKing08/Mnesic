@@ -1,4 +1,6 @@
 # 通用分布式内核规范（Universal Distributed Kernel）
+> **规范层声明（capstone 蜕变分类）**：本文是**契约规范**不是实现总结——它规定 profile/实现必须满足的契约，合法规范性来自"契约是被实现服从的对象"而非"代码的影子"。验证锚：契约的每条强制性条款应由 test/ 套件对应 probe 覆盖；发现无 probe 背书的强制条款即按 capstone 判词处理（补 probe 或诚实降级）。上游 PCA 纲领（JoeKing08/Poly-Consistency-Architecture）冻结为纯范式，本文是其下游实例化契约——引用方向永不倒置。
+
 
 归属层级：`Pure Core`（`src/core/`）。
 适用范围：定义遵循**多态一致性架构（Poly-Consistency Architecture）**的业务无关、物理部署无关通用分布式状态与协调内核，包括通用词汇、PACELC 一致性策略模型及可执行生命周期、跨路径接缝原语、抽象端口、`ArbiterPort`、应用记录类型注册契约、调用记录地位、通用投影冲突隔离及三层验证要求。
