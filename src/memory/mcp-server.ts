@@ -723,7 +723,52 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
       // path was never designed to absorb). Synchronous claims are race-free in-process.
       if (distillationInFlight.has(bucket.key)) continue;
       distillationInFlight.add(bucket.key);
-      const transcript = staging.transcriptOf(bucket);
+      // proto2 扶正 drift-① migration (xiaoc ratified, three binding constraints):
+      // distiller input rides the verbatim STREAM, not the staging digests — the
+      // digest ceiling demotes from physical necessity to host-cooperation function.
+      //  a) token cap closure: input bounded per-entry-inclusion; truncated turns
+      //     are excluded WHOLE (an entry is either in the input or not — partial
+      //     inclusion would blur the consumption watermark), truncation annotated.
+      //  b) watermark precision: ONLY entries actually in the input get consumed.
+      //  c) beacon↔bucket mapping is injective by construction (bucket key carries
+      //     the generation; beaconForSession is a pure function of base+gen).
+      // Fallback: no stream entries (pre-stream legacy bucket) → staging digests,
+      // and nothing is consume-marked because there is nothing to consume.
+      const STREAM_INPUT_CHAR_CAP = Number(process.env.THP_STREAM_DISTILL_CHAR_CAP ?? 24000) || 24000;
+      let transcript = staging.transcriptOf(bucket);
+      let streamInputEntryIds: string[] = [];
+      let streamInputBeacon = '';
+      if (homeDir) {
+        try {
+          const genM0 = bucket.key.match(/#g(\d+)$/);
+          const gen0 = genM0 ? Number(genM0[1]) : 1;
+          const base0 = bucket.key.replace(/#g\d+$/, '');
+          const bRec0 = beaconForSession(homeDir, base0, gen0);
+          const sStore = new StreamStore(homeDir);
+          const sEntries = sStore.entriesOf(bRec0.beacon).sort((a, b) => a.turn_seq - b.turn_seq);
+          if (sEntries.length > 0) {
+            const lines: string[] = [];
+            let chars = 0;
+            let truncatedCount = 0;
+            for (const e of sEntries) {
+              const content = sStore.readVerbatim(e);
+              const line = `[turn ${e.turn_seq} @ ${e.received_at}] user${e.verbatim ? '' : ' (digest-only, verbatim never arrived — degraded honestly)'}: ${content.user_msg}${content.ai_reply ? `\n[turn ${e.turn_seq}] assistant: ${content.ai_reply}` : ''}`;
+              if (chars + line.length > STREAM_INPUT_CHAR_CAP) {
+                truncatedCount++;
+                continue;
+              }
+              chars += line.length;
+              lines.push(line);
+              streamInputEntryIds.push(e.entry_id);
+            }
+            if (truncatedCount > 0) lines.push(`[TRUNCATED: ${truncatedCount} turn(s) exceeded the distiller input cap and were NOT in this input — they remain unconsumed and will ride the next distillation window]`);
+            transcript = lines.join('\n');
+            streamInputBeacon = bRec0.beacon;
+          }
+        } catch (err) {
+          console.error(`memory-mcp: stream-backed transcript assembly failed for bucket ${bucket.key}, falling back to staging digests (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       void distillTranscript(bank, transcript, {
         // nail-1: promotion MUST sign with the delegate sub-identity — the signing key
         // states 'who signed', and promotion content semantically originates from
@@ -761,21 +806,19 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
         // Entries of this session's beacon up to the bucket's distilled watermark are
         // marked consumed — the sweep's destruction authority binds THIS semantic
         // consumption, never time alone (undistilled entries stay immortal).
-        if (homeDir) {
+        if (homeDir && streamInputBeacon) {
           try {
-            const genM = bucket.key.match(/#g(\d+)$/);
-            const gen = genM ? Number(genM[1]) : 1;
-            const base = bucket.key.replace(/#g\d+$/, '');
-            const bRec = beaconForSession(homeDir, base, gen);
-            const maxTurn = Math.max(0, ...bucket.turns.map((t) => t.turn_seq));
+            // watermark precision (xiaoc binding constraint b): consume EXACTLY the
+            // entries that rode this distillation input — never the turn_seq<=maxTurn
+            // superset. Truncated entries stay unconsumed and immortal until they
+            // actually enter a distiller input; marking them here would perforate
+            // the undistilled-immortality doctrine into silent abortion.
             const store = new StreamStore(homeDir);
             let consumed = 0;
-            for (const e of store.entriesOf(bRec.beacon)) {
-              if (e.turn_seq <= maxTurn && e.consumed_at === null) {
-                if (store.markConsumed(e.entry_id, e.beacon)) consumed++;
-              }
+            for (const entryId of streamInputEntryIds) {
+              if (store.markConsumed(entryId, streamInputBeacon)) consumed++;
             }
-            if (consumed > 0) console.error(`memory-mcp: stream consumption watermark advanced — ${consumed} entries of ${bRec.beacon.slice(0, 18)}… consumed (TTL clocks started)`);
+            if (consumed > 0) console.error(`memory-mcp: stream consumption watermark advanced — ${consumed} entries of ${streamInputBeacon.slice(0, 18)}… consumed (TTL clocks started; input-precise, truncated turns untouched)`);
           } catch (err) {
             console.error(`memory-mcp: stream consumption marking failed for bucket ${bucket.key} (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
           }

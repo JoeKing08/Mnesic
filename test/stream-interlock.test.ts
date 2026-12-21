@@ -518,3 +518,101 @@ test('S5-L7: stream-clean CLI end-to-end — default cleans consumed only, undis
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+// ===== proto2 扶正 migration locks (xiaoc three binding constraints) =====
+
+test('MIG-L1: distiller input rides stream verbatim — digest ceiling demoted to host-cooperation function', async () => {
+  // probe the assembled input itself: verbatim user_msg text must appear in what the
+  // distiller is fed. We intercept at the extraction endpoint boundary — a local
+  // HTTP sink captures the exact prompt the distiller sends.
+  const home = tempHome('migl1');
+  const http = await import('node:http');
+  let capturedPrompt = '';
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      capturedPrompt = body;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: '[]' } }] }));
+    });
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  const port = (sink.address() as { port: number }).port;
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    const { handler } = setup(home);
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'digest-of-verbatim-turn', user_msg: 'VERBATIM-CANARY the user said this exact sentence' });
+    await handler('memory_close', { final_reply_digest: 'done' });
+    await new Promise((r) => setTimeout(r, 900));
+    assert.ok(capturedPrompt.length > 0, 'extraction endpoint actually received a call');
+    assert.ok(capturedPrompt.includes('VERBATIM-CANARY'), 'the verbatim stream content rides the distiller input — migration real, not digest shadow');
+    assert.ok(!capturedPrompt.includes('digest-of-verbatim-turn') || capturedPrompt.includes('VERBATIM-CANARY'), 'verbatim preferred even where digest differs');
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('MIG-L2: truncation precision — entries exceeding the input cap are NEVER consume-marked (undistilled immortality unperforated)', async () => {
+  const home = tempHome('migl2');
+  const http = await import('node:http');
+  let capturedPrompt = '';
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      capturedPrompt = body;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: '[]' } }] }));
+    });
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  const port = (sink.address() as { port: number }).port;
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    // tiny cap: turn 1 fits, turn 2 (large) does not
+    process.env.THP_STREAM_DISTILL_CHAR_CAP = '400';
+    const { handler } = setup(home);
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'small', user_msg: 'small turn' });
+    await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'big', user_msg: 'X'.repeat(3000) });
+    await handler('memory_close', { final_reply_digest: 'done' });
+    await new Promise((r) => setTimeout(r, 900));
+    const store = new StreamStore(home);
+    const entries = store.entriesOf(store.listBeacons()[0]!);
+    const t1 = entries.find((e) => e.turn_seq === 1)!;
+    const t2 = entries.find((e) => e.turn_seq === 2)!;
+    assert.ok(t1.consumed_at !== null, 'turn 1 rode the input — consumed');
+    assert.equal(t2.consumed_at, null, 'turn 2 was truncated OUT of the input — consumption watermark must NOT touch it (silent-abortion perforation lock)');
+    assert.ok(capturedPrompt.includes('TRUNCATED'), 'truncation honestly annotated in the input itself');
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.THP_STREAM_DISTILL_CHAR_CAP;
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('MIG-L3: beacon↔bucket injective mapping — one bucket generation maps to exactly one beacon and back', async () => {
+  const home = tempHome('migl3');
+  try {
+    const { beaconForSession } = await import('../src/memory/beacons.js');
+    // forward: bucket key stdio-local#g3 → gen 3 beacon; injectivity = distinct gens
+    // never share a beacon and the same gen always yields the same one
+    const b1 = beaconForSession(home, 'stdio-local', 1).beacon;
+    const b1again = beaconForSession(home, 'stdio-local', 1).beacon;
+    const b2 = beaconForSession(home, 'stdio-local', 2).beacon;
+    const bx = beaconForSession(home, 'edge-gemini', 1).beacon;
+    assert.equal(b1, b1again, 'same base+gen is a pure function — re-issue stable');
+    assert.notEqual(b1, b2, 'distinct generations never share a beacon (forward injective)');
+    assert.notEqual(b1, bx, 'distinct session bases never share a beacon');
+    // reverse: the bucket key shape carries the generation — parsing is the exact inverse
+    const key = 'stdio-local#g2';
+    const genM = key.match(/#g(\d+)$/);
+    assert.equal(Number(genM![1]), 2, 'bucket key generation parses back to the beacon input');
+    assert.equal(beaconForSession(home, key.replace(/#g\d+$/, ''), Number(genM![1])).beacon, b2, 'round-trip: key→beacon recovers the forward mapping exactly');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

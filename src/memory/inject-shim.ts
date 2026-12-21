@@ -2,7 +2,7 @@
  * inject-shim — the host-side half of passive injection.
  * DEPRECATED (proto2 amendment 2026-12-20): hook-based shapes are retired experiments,
  * not the architecture mainline — the pure-MCP memory_turn/memory_close protocol is the
- * only supported channel (docs/specs/memory-autopilot-proto2.md §0.1 hooks fully cut).
+ * only supported channel (docs/specs/memory-autopilot-v1.md §0.1 hooks fully cut).
  * Soft migration: files remain functional for 12 weeks, then removal.
  *
  * memory_inject as an MCP tool still requires the model to call it (active recall in

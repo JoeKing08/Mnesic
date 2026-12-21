@@ -1,7 +1,7 @@
 /**
  * turn-staging — proto2 implementation: per-session staging buckets for memory_turn.
  *
- * Signed shape (memory-autopilot-proto2 + impl v0.2):
+ * Signed shape (memory-autopilot-v1 + impl v0.2):
  *  - in-memory buckets keyed by bucketKey (session id or session+time-slice fallback)
  *  - idempotent ingestion: duplicate turn_seq or prev_reply_hash dropped, not written
  *  - gap detection: turn_seq jumps recorded in bucket metadata — 'this bucket has

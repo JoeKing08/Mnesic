@@ -133,10 +133,47 @@ async function main(): Promise<void> {
     console.log('usage: memory-sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume'].includes(verb)) fail(`unknown verb: ${verb}`);
   // wave-8: stale wrap-destruction obligations print on every invocation — the warning
   // surface is mechanical, closure remains the operator's ritual (export-clean).
   warnStaleObligations(home);
+
+  if (verb === 'stream-consume') {
+    // stream-memory xiaoc binding constraint: manual-consume is DANGEROUS GOODS.
+    // It declares 'distillation happened' — if it actually did not, the TTL clock
+    // starts anyway and the verbatim dies leaving NO product behind: silent abortion
+    // of memory. The ceremony shape is therefore mandatory:
+    //  - exact uppercase --yes required (anti-dumb discipline)
+    //  - the consequence spelled in capitals at execution time
+    //  - every consumed entry's marking is operator-override loud evidence
+    // usage: memory-sync stream-consume --home <dir> --beacon <thp-sid-...> [--through-turn N] --yes
+    const beacon = arg(args, 'beacon');
+    if (!beacon) fail('usage: memory-sync stream-consume --home <dir> --beacon <thp-sid-...> [--through-turn N] --yes');
+    const throughTurn = Number(arg(args, 'through-turn') ?? Infinity);
+    const yes = args.includes('--yes');
+    console.error('WARNING — manual-consume declares that distillation of this session stream is COMPLETE.');
+    console.error('If distillation did NOT actually happen, the TTL clock starts now and the verbatim');
+    console.error('content will be crypto-shredded after expiry with NO distilled product left behind.');
+    console.error('This declaration is irreversible in effect — the consumption watermark cannot be unwound.');
+    if (!yes) {
+      fail('refused — manual-consume requires the explicit --yes ceremony flag. Re-run with --yes only if you KNOW distillation completed.');
+    }
+    const store = new StreamStore(home);
+    const entries = store.entriesOf(beacon);
+    if (entries.length === 0) fail(`no stream entries for beacon ${beacon} — check the beacon id`);
+    let marked = 0;
+    let already = 0;
+    for (const e of entries) {
+      if (e.turn_seq > throughTurn) continue;
+      if (e.consumed_at !== null) {
+        already++;
+        continue;
+      }
+      if (store.markConsumed(e.entry_id, e.beacon)) marked++;
+    }
+    console.error(`stream-consume OPERATOR-OVERRIDE: ${marked} entries of ${beacon.slice(0, 18)}… marked consumed by operator ceremony — TTL clocks started (${already} already consumed, skipped)`);
+    process.exit(0);
+  }
 
   if (verb === 'stream-clean') {
     // stream-memory user-seed clause: manual cleanup of stream entries older than N days.

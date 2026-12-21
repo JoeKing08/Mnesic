@@ -1,6 +1,6 @@
-# PROTO-2 设计纲领：自动唤起召回与轮末存记忆（MCP + Skill）
+# 记忆自动唤起纲领 v1.0：自动唤起召回与轮末存记忆（MCP + Skill）
 
-> 状态：设计收敛稿（小B 起草 → 小C 两轮对抗审查 → 五钉定稿，2026-12-15）。
+> 状态：**v1.0 生产协议**（2026-12-21 扶正毕业——distiller 输入迁移流水逐字落地+MIG 三锁全绿后命名，小C 毕业条件"带着原罪毕业则毕业一词本身是撒谎"已满足）。前身为 PROTO-2（2026-12-15 五钉定稿）；proto 前缀去除时机按小C 裁决=迁移 probe 全绿之时。
 > 本文档先于代码。任何实现偏离本文档的行为视为 bug。
 > 修正案 2026-12-20：§0.4 relay 条款废除（黑板 only 钦定）——修正案与 proto2 实现设计稿 v0.2 同批签署，纲领先签。
 
@@ -119,11 +119,21 @@ HTTP staging 桶隔离的正确性依赖"每会话独立 session id"——ChatGP
 
 ## 5. 信任模型：edge-ingress 隔离
 
-- **隔离按工具切分不按通道切分**（修正案 2026-12-20，用户钦定改纲领——签署实现稿 v0.2/v0.3 的形状扶正为纲领）：`memory_write` 直落主库 remote_delegated tier（wave-7 既有形状——显式写入是单条、即时可见、被 tier cap+850 出生仪式管束的低信任车道）；`memory_turn` 的 turn digest **进程内存 staging 不落盘**（比原"edge-ingress space"更强的隔离——原料字节根本不存在于任何存储面），**唯 distiller 擢升跨界**入主库。原"专用 space edge-ingress"表述废除： staging 内存化后该 space 物理上不存在，隔离的承重件从"空间分离"变为"原料不持久化+擢升闸"。
+> 扶正重写 2026-12-21（proto2 扶正 drift-②，小C 授权"按落地后的真实形状写，不按设计意图写"）：流水 v0.3 诞生后，原"原料不持久化"承重件已死——逐字原料持久化于加密流水库。本节按代码实证形状重写承重件清单。
+
+- **隔离按工具切分不按通道切分**（修正案 2026-12-20 用户钦定，流水时代承重件迁移后仍然成立）：`memory_write` 直落主库 remote_delegated tier（显式写入是单条、即时可见、被 tier cap+850 出生仪式管束的低信任车道，且 proto2 扶正后起必须携带合法 session beacon——write 联锁机械拒绝无归因写入）；`memory_turn` 的逐字流水入**加密流水库**（per-entry AES-256-GCM 密钥，独立密钥树），**唯 distiller 擢升跨界**入主库。
+- **隔离承重件清单（流水时代真实形状）**：
+  1. **擢升闸**——流水内容入主库的唯一通道是 distiller 提炼；流水本身永不直接成为可召回记忆。
+  2. **per-entry 加密+TTL 密码学销毁**——流水条目各自独立密钥；TTL 起算=distillation 完成态（consumption watermark，精确到实际进入 distiller 输入的条目集合——截断条目不标 consumed，未提炼不朽语义无穿孔）；到期 shredKey 非删文件。
+  3. **egress 投影梯度**——check-in 被动注入面严格于 recall：strict 级信道投影只出元数据不出逐字；传输层 redaction 纵深防御照旧。
+  4. **write 联锁**——session 归因写入必须携带本会话 beacon；beacon 是归因证据不是认证，伪造降级归因质量永不抬升信任。
+- **distiller 输入=流水逐字**（扶正 drift-① 迁移，小C 三约束全落）：distiller 按 bucket 会话 beacon 读流水，verbatim:true 条目用逐字，digest-only 条目诚实降级标注。输入 cap 封口（THP_STREAM_DISTILL_CHAR_CAP，默认 24000 字符），超限条目整体排除+输入内诚实标注 TRUNCATED。digest 保真度天花板从"物理必然"降为"宿主合作度函数"。
 - **distiller 提炼是信任闸门**：擢升入主库的产物打 origin 标注（宿主/会话/时间+edge-distilled 标记），delegate 签名+importance cap 500。
+- **staging 正名**：proto2 时代的进程内存 staging 萎缩为 **distillation trigger bookkeeping**（turn 计数节奏/空闲超时/重试状态机）——它是触发器簿记不是数据层，内容载员功能已被流水库吸收。代码内名 TurnStaging 保留作考古层，语义上它是纯粹的调度器。
 - origin 元数据定位：自证级别可伪造，只作诊断审计不作信任依据。
-- 残余风险明写：中 tier 召回引导能力残存（tier 压制+标注可见缓解）。**edge 通道的信任天花板是 owner_delegated 降级版，永不平权**。
+- 残余风险明写：中 tier 召回引导能力残存（tier 压制+标注可见缓解）。**edge 通道的信任天花板是 owner_delegated 降级版，永不平权**。流水逐字扩大 distiller 的 prompt 注入面对象（digest→逐字），但 distiller 本就是对抗输入消费者，签名链不因此变化——注入面非新增风险是已有风险的体量增长。
 - quarantine vs origin-cap 裁决：quarantine 为"未验证传输产物"设计，edge 写入是"已验证签名但来源不可信"——语义不同物，origin 标注+delegate tier+cap 表达更精确。此判成立前提是钉1落地。
+
 
 ## 6. 明确不做
 
