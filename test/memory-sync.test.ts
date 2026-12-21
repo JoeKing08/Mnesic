@@ -213,7 +213,7 @@ test('crypto-shredding follows forget evidence fleet-wide: replicas shred on syn
 
     // erasure is enforced at the bank's universal consumption point — any consumption
     // (recall/injection/scan) completes the shred for every forget the evidence carries;
-    // the memory-sync operator path enforces the same invariant immediately at import time
+    // the mns sync operator path enforces the same invariant immediately at import time
     new MemoryBank(engineB).scan();
 
     assert.equal(
@@ -558,7 +558,7 @@ test('fsck two-tier reporting: revoked residue is visible but not fresh quaranti
   }
 });
 
-test('memory-sync CLI must expose admin-root pinning — trust lifecycle federation is operator-inaccessible otherwise (xiaob s2 round-2 probe)', () => {
+test('mns sync CLI must expose admin-root pinning — trust lifecycle federation is operator-inaccessible otherwise (xiaob s2 round-2 probe)', () => {
   // wedge: trust-admin root authorizations deliberately never self-admit from packages
   // (self-certifying prevention) — they need OUT-OF-BAND operator pinning. The pin verb
   // exists for device keys but NO CLI path exists for admin roots: fleet trust lifecycle

@@ -21,7 +21,7 @@ delegate 身份可以执行 forget 且即时生效。攻击面：持 delegation 
   `pending_owner_confirmation: true`，scan 可见（状态诚实——不假装死也不假装活），
   memory_inject/scan 输出对 operator 定期 surface 升级提示（有 pending erasure 存在时
   inject 尾部一行审计提示）
-- (b) owner 确认通道：memory-attest CLI 增 `--confirm-erasure` 模式——owner 设备
+- (b) owner 确认通道：mns attest CLI 增 `--confirm-erasure` 模式——owner 设备
   本地一键确认 pending erasure 队列，确认动作签名后 shred 执行生效（仪式的物理
   在场与擦除的不可逆性对称——毁灭性操作就该要物理在场证据）
 - (c) owner_self/human_authority tier 的 forget 照旧即时生效不受影响
@@ -97,7 +97,7 @@ evidence_quote 字段时机械校验 byte-level substring 命中（chain 任一 
 可靠"，W2-1 恰好在这堵墙上开了洞（delegated forget 惰性化）。裁定明文：
 **secret remediation 的唯一通道是 owner-tier forget 即时生效路径**——operator 发现
 secret 误入后，必须走 owner 设备本地 forget（owner_self 签名即时 shred），或
-memory-attest --confirm-erasure 确认 pending。usage 文档将此通道写成 runbook
+mns attest --confirm-erasure 确认 pending。usage 文档将此通道写成 runbook
 步骤化。绞索缓解但不消失：secret 从写入到 remediation 的窗口期内在 N 台 replica
 存在是物理事实，披露进 usage。
 

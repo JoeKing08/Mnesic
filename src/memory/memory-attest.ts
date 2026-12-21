@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * memory-attest — standalone bin alias for `memory-sync attest`.
+ * mns attest — standalone bin alias for `mns sync attest`.
  * Single implementation, no second edge (same-effect-path doctrine):
  * this file only rewrites argv and delegates to memory-sync.
  */

@@ -412,7 +412,7 @@ function signAcksRuntime<T extends { op: 'REP_ACK' }>(acks: readonly T[], instan
   });
 }
 
-/** daemon entry — memory-sync federation start. Foreground process v1:
+/** daemon entry — mns sync federation start. Foreground process v1:
  *  supervision is the operator's choice, not the mechanism's problem (signed §9) */
 export function runOrchestratorLoop(homeDir: string, opts: { once?: boolean; cycleMs?: number; afterCycle?: () => void } = {}): void {
   const orch = new Orchestrator(homeDir);

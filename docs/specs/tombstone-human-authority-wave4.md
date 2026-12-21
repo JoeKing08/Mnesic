@@ -21,7 +21,7 @@ attest 的 proof 绑 content_sha256（明文 hash）——但擦除语义是**�
 - memory_id + requested_up_to_revision + 所见内容 hash（若能解密——undecryptable
   时绑定`null`并明文标注"operator 在未读内容情况下确认销毁"——这本身是仪式
   质量证据，知情闸 vs 人肉闸的区分，destruction chain 第二环语义）
-- purpose 字段独立取值 `erasure-confirm`（不复用 memory-attest——purpose 混淆
+- purpose 字段独立取值 `erasure-confirm`（不复用 mns attest——purpose 混淆
   会让 attestation proof 被重放成 erasure proof，跨用途重放必须结构性不可能）
 
 验证侧语义：scan 验 proof 签名有效+signer=owner key+purpose 正确+绑定 memory_id

@@ -11,7 +11,7 @@ type OpenBankFn = (homeDir: string) => { engine: LocalOfflineEngine; bank: Memor
  * The production afterCycle hook — ONE wiring consumed by the federation verb AND by
  * probes (same-effect-path doctrine: a lookalike harness would probe nothing).
  * Lives in its own module so probes import it WITHOUT the CLI side effects of
- * memory-sync (`void main()` at import). Duties per cycle, every failure
+ * mns sync (`void main()` at import). Duties per cycle, every failure
  * loud-never-fatal:
  *  1. activation ignition (D3 signed v0.2 — pipe hauls bytes, nothing fires without this)
  *  2. EAGER erasure enforcement (wave-8 LOW closure — scan-side invariant-4 is lazy;

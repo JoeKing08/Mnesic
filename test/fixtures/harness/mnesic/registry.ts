@@ -35,8 +35,8 @@ export const MNESIC_JOURNAL_POLICIES = {
   'mnesic:baton_handoff': monotonic,
 } as const satisfies Record<string, OperationPolicy>;
 
-type ThpControlType = keyof typeof MNESIC_CONTROL_POLICIES;
-type Ctrl<T extends ThpControlType> = Extract<MnesicControlPayload, { type: T }>;
+type MnsControlType = keyof typeof MNESIC_CONTROL_POLICIES;
+type Ctrl<T extends MnsControlType> = Extract<MnesicControlPayload, { type: T }>;
 type Ev<T extends MnesicEventPayload['type']> = Extract<MnesicEventPayload, { type: T }>;
 const opt = (s: string | undefined, scrub: (s: string) => string) => (s ? scrub(s) : undefined);
 
@@ -62,7 +62,7 @@ const validateControl = (type: string, required: Record<string, 'string' | 'numb
     assertRecordShape(payload, type, required);
   };
 
-const control = <T extends ThpControlType>(
+const control = <T extends MnsControlType>(
   type: T,
   def: Omit<RecordTypeDefinition<Ctrl<T>>, 'domain' | 'type' | 'namespace' | 'policy' | 'contract_version'>,
 ): RecordTypeDefinition<Ctrl<T>> => ({

@@ -463,7 +463,7 @@ export function deriveMemoryTrustTier(inputs: {
     // confirmation into a fact ratification. bank.ts write-side declares cross-purpose replay
     // constructively impossible; this branch now enforces the same proposition at scan time.
     // Shape note (evidence-driven refinement): purpose is application-defined and open-ended
-    // (core/types.ts — ratification-grade uses in the wild include memory-attest AND
+    // (core/types.ts — ratification-grade uses in the wild include mns attest AND
     // authorize_instruction), so the closure is a blacklist of the destruction domain,
     // not a one-entry whitelist.
     cp.purpose !== 'erasure-confirm' &&

@@ -62,7 +62,7 @@ const REGISTRY = [
     gateHome: 'src/memory/delegate-init.ts',
     rawReadPatterns: [/delegate\/.*-cert\.json/, /loadRemoteChannel/],
     exempt: ['src/memory/mcp-server.ts', 'src/memory/mcp-http.ts', 'src/memory/memory-sync.ts'],
-    exemptReason: 'mcp servers consume certs exclusively through loadDelegation/loadRemoteChannel typed loaders (wave-7 P-B); memory-sync remote-init is the birth ceremony — it WRITES certs, never reads them for trust decisions',
+    exemptReason: 'mcp servers consume certs exclusively through loadDelegation/loadRemoteChannel typed loaders (wave-7 P-B); mns sync remote-init is the birth ceremony — it WRITES certs, never reads them for trust decisions',
   },
   {
     id: 'trust-evidence-artifact',

@@ -76,7 +76,7 @@ export interface ActivationState {
   activated: Record<string, { artifact_path: string; at: string; package_id: string }>;
   /** retry budgets for content-corrupt failures only — dependency-missing never consumes budget */
   corrupt_failures: Record<string, { count: number; last_error: string; permanent: boolean }>;
-  /** genesis ceremony record — written once by the operator ritual (memory-sync activate --genesis-yes) */
+  /** genesis ceremony record — written once by the operator ritual (mns sync activate --genesis-yes) */
   genesis_ceremony?: {
     at: string;
     ledger_head_chain_hash: string | null;
@@ -306,7 +306,7 @@ export function runActivationScan(
   // setups wait — delay is the honest price, silent trust is not.
   if (!state.genesis_ceremony && Object.keys(state.activated).length === 0) {
     report.genesis_pending = true;
-    report.notes.push('genesis ceremony required — run memory-sync activate --genesis-yes after comparing against an independent copy (or knowingly consent-only)');
+    report.notes.push('genesis ceremony required — run mns sync activate --genesis-yes after comparing against an independent copy (or knowingly consent-only)');
     return report;
   }
 
@@ -622,7 +622,7 @@ export function activationIgnition(homeDir: string, engine: Parameters<typeof ru
     try {
       const report = runActivationScan(homeDir, engine);
       if (report.genesis_pending) {
-        process.stderr.write('[activation] GENESIS PENDING — receiver waits for the operator ceremony (memory-sync activate --genesis-yes); replicated bytes are NOT activated until then\n');
+        process.stderr.write('[activation] GENESIS PENDING — receiver waits for the operator ceremony (mns sync activate --genesis-yes); replicated bytes are NOT activated until then\n');
       }
       for (const note of report.notes) {
         process.stderr.write(`[activation] ${note}\n`);

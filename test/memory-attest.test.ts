@@ -14,7 +14,7 @@ function homeOf(label: string): string {
 
 const CLI = path.join(process.cwd(), 'dist', 'src', 'memory', 'memory-sync.js');
 
-test('memory-attest CLI: typed YES mints human_authority — the only channel that can', () => {
+test('mns attest CLI: typed YES mints human_authority — the only channel that can', () => {
   const home = homeOf('yes');
   const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
   const bank = new MemoryBank(engine);
@@ -43,7 +43,7 @@ test('memory-attest CLI: typed YES mints human_authority — the only channel th
   void 0;
 });
 
-test('memory-attest CLI: non-YES input mints nothing — fail-closed', () => {
+test('mns attest CLI: non-YES input mints nothing — fail-closed', () => {
   const home = homeOf('no');
   const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
   const bank = new MemoryBank(engine);
@@ -63,7 +63,7 @@ test('memory-attest CLI: non-YES input mints nothing — fail-closed', () => {
   void 0;
 });
 
-test('memory-attest CLI: batch >10 samples proof-of-reading — mismatch skips, match attests', async () => {
+test('mns attest CLI: batch >10 samples proof-of-reading — mismatch skips, match attests', async () => {
   const home = homeOf('batch');
   const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
   const bank = new MemoryBank(engine);

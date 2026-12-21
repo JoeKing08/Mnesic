@@ -25,53 +25,13 @@ npm run build
 }
 ```
 
-五个工具：`memory_write` / `memory_update` / `memory_forget` / `memory_recall` / `memory_inject`，另加压缩两段 `memory_plan_compression` / `memory_project`。
+主通道是 `memory_turn`——每轮对话一次调用同时完成召回注入+逐字流水写盘（proto2 纯 MCP 协议，行为契约见 `docs/specs/memory-autopilot-v1.md`）。其余工具：`memory_write` / `memory_update` / `memory_forget` / `memory_recall` / `memory_export`（收割分页）/ `memory_harvest_start` / `memory_harvest_status` / `memory_banks`（多库发现）；`memory_inject` 是遗留通道非主线。多库服务器上写入必须显式声明 targets（库数组或 `'*'`）——不声明即拒绝（silent placement is silent loss）。
 
-### 3. 被动注入（核心差异化）
+### 3. 注入与提炼的现行形状（hook 系已废弃）
 
-工具召回仍是"模型想起来才有记忆"。真正的被动注入走宿主钩子——以 Claude Code 为例，`settings.json`：
+**hook 系（inject-shim/distill-shim）是废弃实验遗存，不进架构主线**——proto2 裁定纯 MCP 是唯一主通道：召回与注入不再需要宿主钩子，由 `memory_turn` 在每轮对话内原子完成；蒸馏（session 末提炼）是 server 侧自动机制——流水达到触发节奏（计数/空闲/关闭三扳机）自动蒸馏，产物落库带 `distilled` 标签+溯源账本（哪个产物吃掉了哪些流水条目双向可查）。成本门不变：未配置提炼端点（OpenAI 兼容 chat completions，env `MNS_MEMORY_DISTILL_URL/KEY/MODEL`）时蒸馏诚实跳过。
 
-```json
-{
-  "hooks": {
-    "UserPromptSubmit": [{
-      "matcher": "",
-      "hooks": [{
-        "type": "command",
-        "command": "node <repo>/dist/src/memory/inject-shim.js --home ~/.mns-memory"
-      }]
-    }]
-  }
-}
-```
-
-效果：你每次发消息，shim 先检索记忆库，相关记忆**在模型看到你消息之前**已注入上下文。模型不需要"想到去查"——弱模型同样受益。
-
-**实证状态（2026-12-09）**：该链路已在真实 Claude Code（v2.1.x）上端到端验证——mock 模型端点抓包确认：过敏记忆全文+fencing+provenance+trust tier 出现在发往模型的 payload 中，无关输入零泄漏。两个接线注意点（都是真 e2e 抓出来的）：(1) command 里**不要嵌套引号**——需要包裹逻辑时用独立脚本文件，嵌套引号会导致钩子静默不触发；(2) print 模式（`claude -p`）钩子正常触发，`--bare` 才会跳过。
-
-### 3.5 会话末提炼（可选，第三写入路径）
-
-在 `hooks` 里再加 Stop 钩子，每次会话结束自动提炼持久价值事实落库：
-
-```json
-"Stop": [{
-  "matcher": "",
-  "hooks": [{
-    "type": "command",
-    "command": "node <repo>/dist/src/memory/distill-shim.js --home ~/.mns-memory"
-  }]
-}]
-```
-
-**成本门**：必须配置提炼端点（OpenAI 兼容 chat completions）才会启用——未配置时钩子诚实静默零副作用：
-
-```bash
-export MNS_MEMORY_DISTILL_URL=https://api.openai.com/v1/chat/completions   # 或任何兼容端点
-export MNS_MEMORY_DISTILL_KEY=sk-...
-export MNS_MEMORY_DISTILL_MODEL=gpt-4o-mini   # 默认，可换
-```
-
-语义约束（纲领 §11.6）：提炼产物是**模型推断非用户陈述**——自动带 `distilled` 标签可机审；提炼前先查重（同一事实不会被记两遍）；只提炼持久价值事实（偏好/决定/修复/方向），不记寒暄瞬态。实证状态：真 Claude Code 全链验证（2026-12-09）——写入落地/成本门/去重三性质逐项锁定。
+宿主接线手册：`scripts/start-chain.md`——远程链路（mns mcp-http+隧道）一键拉起后，ChatGPT/Gemini/Grok 网页端与 harness 系客户端的逐步接线各有专节； Electron 控制台（`electron/`，Windows msi）提供零命令行形状：初始化向导→egress 仪式→一键起链。
 
 ### 4. 语义增强（可选）
 
@@ -179,17 +139,17 @@ coverage 闸（锚定 lexical negative-control p90=0.198 取 0.2）的角色是*
 
 | 通道 | tier | 天花板 |
 |---|---|---|
-| operator 本地 memory-attest CLI | human_authority | 1000，可骑地板，仲裁 R1 优先 |
+| operator 本地 mns attest CLI | human_authority | 1000，可骑地板，仲裁 R1 优先 |
 | YES 确认升级后 | owner_self | 1000，可骑地板 |
 | MCP 写入（未确认） | owner_delegated | 800，永不骑地板 |
 | distiller 提炼 | owner_delegated | 800，永不骑地板 |
 
-### human_authority 与 memory-attest（wave-1 C 节）
+### human_authority 与 mns attest（wave-1 C 节）
 
 human_authority 是比 owner_self 更高的仪式层级，**唯一 mint 通道是 operator 在 owner
-设备本地运行 `memory-attest` CLI**——密钥物理在场本身就是这个 tier 的含义，任何 MCP
+设备本地运行 `mns attest` CLI**——密钥物理在场本身就是这个 tier 的含义，任何 MCP
 路径（包括上面的 YES 仪式）数学上永远 mint 不出它（host 模型不持有 owner 私钥）。
-形态：`memory-sync attest --home <dir> <memory_id...>` 逐条展示内容、逐字 YES 确认；
+形态：`mns sync attest --home <dir> <memory_id...>` 逐条展示内容、逐字 YES 确认；
 批量超过 10 条时随机抽 2 条要求输入内容末 5 字（proof-of-reading——人类在第 30 条
 起不再读是文献级现象，防盲签必须有机械抽查）。
 
@@ -236,7 +196,7 @@ query_length_class 分档与 single-token coverage cap 校准**主要适用于 l
 
 ```
 # 在 owner 设备上，用 attest CLI 的确认通道或直接 owner 签名 forget：
-# 1. 若请求来自 delegated 路径：memory-sync attest --confirm-erasure 逐条确认
+# 1. 若请求来自 delegated 路径：mns sync attest --confirm-erasure 逐条确认
 # 2. 紧急情况（secret 已泄露需立即销毁）：operator 直接调 memory_forget owner 通道
 #    ——owner_self/human_authority 层级的 forget 即时 shred，无 pending 环节
 ```

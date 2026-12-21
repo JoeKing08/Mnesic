@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * memory-sync — thin operator CLI over the sync-package + key-wrap machinery.
+ * mns sync — thin operator CLI over the sync-package + key-wrap machinery.
  *
  * Blackboard-model prerequisite (charter §12): multi-machine memory sync must have an
  * operator entry point; the library functions in profile/local-offline/sync-package.ts
@@ -121,7 +121,7 @@ function openBank(homeDir: string): { engine: LocalOfflineEngine; bank: MemoryBa
 }
 
 function fail(msg: string): never {
-  console.error(`memory-sync: ${msg}`);
+  console.error(`mns sync: ${msg}`);
   process.exit(1);
 }
 
@@ -130,7 +130,7 @@ async function main(): Promise<void> {
   const verb = args[0];
   const home = arg(args, 'home');
   if (!verb || !home) {
-    console.log('usage: memory-sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
+    console.log('usage: mns sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
   if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump'].includes(verb)) fail(`unknown verb: ${verb}`);
@@ -265,7 +265,7 @@ async function main(): Promise<void> {
         unconsumed: meta.filter((e) => e.consumed_at === null).length,
       },
       staleHorizonHours: staleHours,
-      interventionPaths: 'stuck entries mean distillation never consumed them — paths: raise MNS_STREAM_DISTILL_CHAR_CAP / memory-sync stream-consume ceremony / check MNS_MEMORY_DISTILL_URL health',
+      interventionPaths: 'stuck entries mean distillation never consumed them — paths: raise MNS_STREAM_DISTILL_CHAR_CAP / mns sync stream-consume ceremony / check MNS_MEMORY_DISTILL_URL health',
     };
     console.log(JSON.stringify(report, null, 2));
     const stuckCount = report.beacons.filter((b) => b.stuck).length;
@@ -281,9 +281,9 @@ async function main(): Promise<void> {
     //  - exact uppercase --yes required (anti-dumb discipline)
     //  - the consequence spelled in capitals at execution time
     //  - every consumed entry's marking is operator-override loud evidence
-    // usage: memory-sync stream-consume --home <dir> --beacon <mns-sid-...> [--through-turn N] --yes
+    // usage: mns sync stream-consume --home <dir> --beacon <mns-sid-...> [--through-turn N] --yes
     const beacon = arg(args, 'beacon');
-    if (!beacon) fail('usage: memory-sync stream-consume --home <dir> --beacon <mns-sid-...> [--through-turn N] --yes');
+    if (!beacon) fail('usage: mns sync stream-consume --home <dir> --beacon <mns-sid-...> [--through-turn N] --yes');
     const throughTurn = Number(arg(args, 'through-turn') ?? Infinity);
     const yes = args.includes('--yes');
     console.error('WARNING — manual-consume declares that distillation of this session stream is COMPLETE.');
@@ -317,7 +317,7 @@ async function main(): Promise<void> {
     //    product behind (silent-abortion family). It demands the anti-dumb ceremony:
     //    explicit --yes flag AND a loud warning naming the exact consequence, ceremony not menu.
     const days = Number(arg(args, 'days') ?? NaN);
-    if (!Number.isFinite(days) || days < 0) fail('usage: memory-sync stream-clean --home <dir> --days N [--include-undistilled --yes]');
+    if (!Number.isFinite(days) || days < 0) fail('usage: mns sync stream-clean --home <dir> --days N [--include-undistilled --yes]');
     const includeUndistilled = args.includes('--include-undistilled');
     const yes = args.includes('--yes');
     const store = new StreamStore(home);
@@ -391,7 +391,7 @@ async function main(): Promise<void> {
       cert_id: r.cert_id,
       identity_path: r.identity_path,
       cert_path: r.cert_path,
-      next: `memory-mcp-http --home <dir> --port 8710  (token label: ${label})`,
+      next: `mns mcp-http --home <dir> --port 8710  (token label: ${label})`,
     }, null, 2));
     return;
   }
@@ -434,7 +434,7 @@ async function main(): Promise<void> {
     let pinned: string | null = null;
     if (pinFile) {
       const peer = JSON.parse(fs.readFileSync(pinFile, 'utf8')) as { device_id?: string; public_key_spki_b64?: string };
-      if (!peer.device_id || !peer.public_key_spki_b64) fail('pin-file must be the JSON output of `memory-sync device` from the peer');
+      if (!peer.device_id || !peer.public_key_spki_b64) fail('pin-file must be the JSON output of `mns sync device` from the peer');
       pinTrustedDeviceKey(home, {
         device_id: peer.device_id,
         public_key_spki_b64: peer.public_key_spki_b64,
@@ -467,11 +467,11 @@ async function main(): Promise<void> {
       ? (JSON.parse(fs.readFileSync(keysFile, 'utf8')) as { keys?: unknown[] }).keys?.length ?? 0
       : 0;
     const steps = [
-      '1. IDENTITY — this device is ready. Give the JSON below to your OTHER devices (each runs `memory-sync device` and you exchange the outputs out-of-band):',
-      '2. TRUST — on each other device run: memory-sync init --home <dir> --pin-file <this-device.json>  (one command both bootstraps and pins)',
-      '3. FIRST SYNC — on the device holding memories: memory-sync export --home <dir> --out pkg --target-device <peer-id> --recipient-pub <peer-encryption-pub>; move pkg + pkg-wraps to the peer; there: memory-sync import --home <dir> --pkg pkg',
-      '4. DELEGATION — for AI hosts writing on your behalf: memory-delegate-init --home <dir> (mints owner_delegated certs; erasure/coverage powers require this in the federation)',
-      '5. HOST WIRING — desktop hosts: point at memory-mcp (stdio). Web hosts: run memory-sync remote-init --label <name> then memory-mcp-http --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). Install the skill file skills/mns-memory/SKILL.md into the host per its own skill mechanism',
+      '1. IDENTITY — this device is ready. Give the JSON below to your OTHER devices (each runs `mns sync device` and you exchange the outputs out-of-band):',
+      '2. TRUST — on each other device run: mns sync init --home <dir> --pin-file <this-device.json>  (one command both bootstraps and pins)',
+      '3. FIRST SYNC — on the device holding memories: mns sync export --home <dir> --out pkg --target-device <peer-id> --recipient-pub <peer-encryption-pub>; move pkg + pkg-wraps to the peer; there: mns sync import --home <dir> --pkg pkg',
+      '4. DELEGATION — for AI hosts writing on your behalf: mns delegate-init --home <dir> (mints owner_delegated certs; erasure/coverage powers require this in the federation)',
+      '5. HOST WIRING — desktop hosts: point at mns mcp (stdio). Web hosts: run mns sync remote-init --label <name> then mns mcp-http --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). Install the skill file skills/mns-memory/SKILL.md into the host per its own skill mechanism',
       '6. VERIFY — ask the host to memory_write a test fact, then memory_recall it from a second host. Cross-host memory is live when the second host reads what the first one wrote',
     ];
     console.log(JSON.stringify({
@@ -516,10 +516,10 @@ async function main(): Promise<void> {
       // wave-8 signed v0.3 (hole-A closure): the export-side copy is a DESTRUCTION OBLIGATION,
       // not a memory exercise. The obligation registers mechanically here; `export-clean`
       // is the closure ceremony (overwrite+unlink) and stale obligations print loud warnings
-      // on every memory-sync invocation. Warning-without-mechanism was the death sentence
+      // on every mns sync invocation. Warning-without-mechanism was the death sentence
       // confessing itself — the registry is the mechanism.
       registerDestructionObligation(home, out + '-wraps', wrapCount);
-      console.error('WRAP OBLIGATION REGISTERED: ' + out + '-wraps holds ' + wrapCount + ' live key copies. Once the recipient confirms import, close the ceremony: memory-sync export-clean --home <this-home>. Until then these copies make forget reversible — timeout only WARNS, never blind-destroys (availability loss outranks leak risk).');
+      console.error('WRAP OBLIGATION REGISTERED: ' + out + '-wraps holds ' + wrapCount + ' live key copies. Once the recipient confirms import, close the ceremony: mns sync export-clean --home <this-home>. Until then these copies make forget reversible — timeout only WARNS, never blind-destroys (availability loss outranks leak risk).');
     }
     console.log(JSON.stringify({ ...report, wrapped_keys: wrapCount }, null, 2));
     return;
@@ -655,7 +655,7 @@ async function main(): Promise<void> {
       public_key_spki_b64: dev.public_key_spki_b64,
       encryption_public_key_spki_b64: dev.encryption_public_key_spki_b64 ?? undefined,
       status: 'active',
-      note: dev.note ?? 'pinned via memory-sync pin (out-of-band)',
+      note: dev.note ?? 'pinned via mns sync pin (out-of-band)',
     } as Parameters<typeof pinTrustedDeviceKey>[1]);
     console.log(JSON.stringify({ pinned: entry.device_id, status: entry.status }, null, 2));
     return;
@@ -751,7 +751,7 @@ async function main(): Promise<void> {
   }
 
   if (verb === 'attest') {
-    // memory-attest (wave-1 C-1b): the ONLY mint channel for human_authority — the owner
+    // mns attest (wave-1 C-1b): the ONLY mint channel for human_authority — the owner
     // device key is physically present here, which is exactly what the tier means. MCP YES
     // can never mint this tier (the host model does not hold the owner key); its ceiling is
     // owner_self. Threat-model honesty (C-1d): the cryptographic increment over owner_self
@@ -847,7 +847,7 @@ async function main(): Promise<void> {
     const positional = ids.filter((a) => a !== 'attest');
     const memIds = positional.filter((a, i) => args[args.indexOf(a) - 1] !== '--home' && !['--home'].includes(a) && a !== home);
     const targets = memIds.filter((a) => !a.startsWith('-') && a !== verb);
-    if (targets.length === 0) fail('usage: memory-sync attest --home <dir> <memory_id...>');
+    if (targets.length === 0) fail('usage: mns sync attest --home <dir> <memory_id...>');
     // line-queue input reader: attach the line listener IMMEDIATELY and buffer every
     // line — rl.question loses piped lines that arrive before a question is pending
     // (line events fire whether or not anyone is listening), which truncates batch
@@ -912,7 +912,7 @@ async function main(): Promise<void> {
       const unsignedProof = {
         nonce: crypto.randomBytes(16).toString('hex'),
         content_sha256: crypto.createHash('sha256').update(entry.content, 'utf8').digest('hex'),
-        purpose: 'memory-attest',
+        purpose: 'mns attest',
         channel: 'local_cli',
         confirmed_at: new Date().toISOString(),
         signer_device_id: identity.device_id,

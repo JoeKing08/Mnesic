@@ -277,7 +277,7 @@ export function loadRemoteChannel(homeDir: string, label: string): {
   const certPath = path.join(dir, `remote-mcp-${label}-cert.json`);
   if (!fs.existsSync(identityPath) || !fs.existsSync(certPath)) {
     throw new Error(
-      `remote channel '${label}' not initialized — run: memory-sync remote-init --home <dir> --label ${label}`,
+      `remote channel '${label}' not initialized — run: mns sync remote-init --home <dir> --label ${label}`,
     );
   }
   const identity = JSON.parse(fs.readFileSync(identityPath, 'utf8'));
@@ -296,7 +296,7 @@ export function loadRemoteChannel(homeDir: string, label: string): {
   if (!ok) {
     throw new Error(
       `remote channel '${label}' cert signature INVALID — the certificate was tampered with after signing ` +
-        '(egress level or scope edited?). A text editor must never edit a security level: re-run memory-sync remote-init to re-mint through the owner ceremony.',
+        '(egress level or scope edited?). A text editor must never edit a security level: re-run mns sync remote-init to re-mint through the owner ceremony.',
     );
   }
   return { identity, cert };

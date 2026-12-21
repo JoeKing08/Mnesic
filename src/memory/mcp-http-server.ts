@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * memory-mcp-http — standalone HTTP endpoint launcher.
+ * mns mcp-http — standalone HTTP endpoint launcher.
  *
- * Split from memory-mcp (mcp-server.ts) because `--http` there was a circular-import
+ * Split from mns mcp (mcp-server.ts) because `--http` there was a circular-import
  * deadlock: mcp-server dynamically imported mcp-http, which statically imports
  * mcp-server — top-level-await cycle, the import never settles and the process
  * silently hangs. The dependency arrow is one-way here:
@@ -20,7 +20,7 @@ const flagVal = (name: string): string | undefined => {
 const home = flagVal('--home') ?? path.join(os.homedir(), '.mns-memory');
 const port = Number(flagVal('--port') ?? '8710');
 if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-  console.error('memory-mcp-http: --port must be a valid TCP port');
+  console.error('mns mcp-http: --port must be a valid TCP port');
   process.exit(1);
 }
 const host = flagVal('--host') ?? '127.0.0.1';

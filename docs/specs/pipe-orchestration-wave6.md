@@ -60,7 +60,7 @@ ack 签名需要 instance cert（MEDIUM-3 裁定）。编排环启动时 bootstr
 
 ## §9 接入点
 
-- `memory-sync federation start` —— daemon 化入口（前台进程首版，supervisor/systemd 是 operator 选择不是机制问题）。
+- `mns sync federation start` —— daemon 化入口（前台进程首版，supervisor/systemd 是 operator 选择不是机制问题）。
 - mcp-server 不内嵌编排环——关注点分离：mcp-server 是宿主接入面，编排环是设备级基础设施。两者可同机共存互不依赖。
 
 ## §10 signoff 核销表声明

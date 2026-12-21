@@ -128,7 +128,7 @@ v0 稿的"绝对语义"措辞是犯了与病灶同族的错误——把另一组
 
 | artifact 类别 | 激活动作 |
 | --- | --- |
-| memory 空间事件流分片（shards） | 走 memory-sync import 路径注入本地 bank——**但格式阻抗匹配是未验证断言**（小C MEDIUM-5）：sync-package 消费批式 package 目录布局，replication artifact 是流式 shard，两条通道是平行宇宙。实施第一步是 artifact→import format spike probe：实证兼容则直走，不兼容则 adapter shim 层先行且 shim 的语义 spec（shard→package layout 变换是否损失 pin/range 证据）必须在实现前补进本节。probe 结果未出前本行是设计意向不是设计承诺 |
+| memory 空间事件流分片（shards） | 走 mns sync import 路径注入本地 bank——**但格式阻抗匹配是未验证断言**（小C MEDIUM-5）：sync-package 消费批式 package 目录布局，replication artifact 是流式 shard，两条通道是平行宇宙。实施第一步是 artifact→import format spike probe：实证兼容则直走，不兼容则 adapter shim 层先行且 shim 的语义 spec（shard→package layout 变换是否损失 pin/range 证据）必须在实现前补进本节。probe 结果未出前本行是设计意向不是设计承诺 |
 | keys/wraps | 进 key-tree staging，按既有 pin/验证纪律激活 |
 | 未识别类型 | 停留 inbox + operator 可见报告，**绝不静默丢弃** |
 
@@ -216,7 +216,7 @@ operator 一条命令可见。复制的验收终点从此可读。
   如实声明——YES 路径产出 owner_self，**human_authority 的唯一 mint 通道是
   owner 设备本地 CLI**（密钥物理在场是 tier 语义的一部分，不是缺陷）。诚实优先
   于能力假象（round-1 注释撒谎教条的应用）。
-- **C-1b owner CLI mint 工具**：`memory-attest` CLI——operator 在 owner 设备上
+- **C-1b owner CLI mint 工具**：`mns attest` CLI——operator 在 owner 设备上
   对 memory_id 列表批量执行 YES 仪式（本地签名 mint proof + rewrite commit），
   交互逐条展示内容防盲签。这是 human_authority 唯一入口的最小实现。**仪式疲劳
   对策**（小C LOW-4）：批量 >10 条时随机抽 2 条要求 operator 输入内容片段末 5 字

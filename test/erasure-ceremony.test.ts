@@ -130,7 +130,7 @@ test('erasure-ceremony T4: cross-purpose replay fails — an attestation proof i
     memory_id: w.memory_id,
     requested_up_to_revision: pending.requested_up_to_revision,
     petition_binding: erasurePetitionBinding(w.memory_id, pending.requested_up_to_revision, pending.commit_txn_id ?? ''),
-    purpose: 'memory-attest',
+    purpose: 'mns attest',
   });
   assert.throws(() => bank.confirmErasure(w.memory_id, undefined, proof as never), /purpose mismatch/);
   fs.rmSync(home, { recursive: true, force: true });

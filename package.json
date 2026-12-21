@@ -1,17 +1,13 @@
 {
   "name": "mnesic",
   "version": "0.1.0",
-  "description": "Mnesic cross-host session continuity kernel and reference shell",
+  "description": "Mnesic \u2014 cross-host long-term memory bank for AI agents (PCA reference application)",
   "type": "module",
   "engines": {
     "node": ">=22.18.0"
   },
   "bin": {
-    "memory-sync": "./dist/src/memory/memory-sync.js",
-    "memory-mcp": "./dist/src/memory/mcp-server.js",
-    "memory-delegate-init": "./dist/src/memory/delegate-init.js",
-    "memory-attest": "./dist/src/memory/memory-attest.js",
-    "memory-mcp-http": "./dist/src/memory/mcp-http-server.js"
+    "mns": "./dist/src/memory/mns-cli.js"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

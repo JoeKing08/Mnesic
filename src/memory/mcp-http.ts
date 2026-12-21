@@ -41,7 +41,7 @@ function isLoopback(host: string): boolean {
 export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
   if (!isLoopback(opts.host) && opts.plaintextAck !== true) {
     console.error(
-      'memory-mcp: refusing to start — non-loopback bind without TLS terminates bearer tokens in plaintext. ' +
+      'mns mcp: refusing to start — non-loopback bind without TLS terminates bearer tokens in plaintext. ' +
         'Put a TLS reverse proxy (cloudflared/caddy/nginx) in front, or re-run with --i-know-its-plaintext to accept the exposure explicitly.',
     );
     process.exit(1);
@@ -53,19 +53,19 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
     try {
       tokens = JSON.parse(fs.readFileSync(opts.tokenFile, 'utf8')) as Record<string, string>;
     } catch (err) {
-      console.error(`memory-mcp: cannot read token file ${opts.tokenFile}: ${(err as Error).message}`);
+      console.error(`mns mcp: cannot read token file ${opts.tokenFile}: ${(err as Error).message}`);
       process.exit(1);
     }
   } else {
     const generated = crypto.randomBytes(24).toString('base64url');
     tokens = { default: generated };
-    console.log(`memory-mcp: generated bearer token for label 'default' (shown once, restart rotates): ${generated}`);
-    console.log('memory-mcp: for stable per-channel tokens use --token-file <json> mapping label -> token (chmod 600).');
+    console.log(`mns mcp: generated bearer token for label 'default' (shown once, restart rotates): ${generated}`);
+    console.log('mns mcp: for stable per-channel tokens use --token-file <json> mapping label -> token (chmod 600).');
   }
 
   const labels = Object.keys(tokens);
   if (labels.length === 0) {
-    console.error('memory-mcp: token configuration is empty — no-token operation does not exist');
+    console.error('mns mcp: token configuration is empty — no-token operation does not exist');
     process.exit(1);
   }
 
@@ -77,7 +77,7 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
     try {
       channel = loadRemoteChannel(opts.home, label);
     } catch (err) {
-      console.error(`memory-mcp: ${(err as Error).message}`);
+      console.error(`mns mcp: ${(err as Error).message}`);
       process.exit(1);
     }
     handlers.set(
@@ -161,13 +161,13 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
   });
 
   server.listen(opts.port, opts.host, () => {
-    console.log(`memory-mcp: http listening on http://${opts.host}:${opts.port}/mcp (labels: ${labels.join(', ')})`);
+    console.log(`mns mcp: http listening on http://${opts.host}:${opts.port}/mcp (labels: ${labels.join(', ')})`);
     if (opts.allowedHosts?.length) {
-      console.log(`memory-mcp: reverse-proxy host whitelist active: ${opts.allowedHosts.join(', ')}`);
+      console.log(`mns mcp: reverse-proxy host whitelist active: ${opts.allowedHosts.join(', ')}`);
     }
-    console.log('memory-mcp: transport subset = POST+JSON stateless, no SSE, no sessions.');
-    console.log('memory-mcp: witness honesty — who-signed = host channel key (true), what-said = payload-bound (true), who-received = remote caller (UNPROVABLE).');
-    console.log('memory-mcp: trust ceiling — every write through this endpoint derives at most remote_delegated by mechanism.');
+    console.log('mns mcp: transport subset = POST+JSON stateless, no SSE, no sessions.');
+    console.log('mns mcp: witness honesty — who-signed = host channel key (true), what-said = payload-bound (true), who-received = remote caller (UNPROVABLE).');
+    console.log('mns mcp: trust ceiling — every write through this endpoint derives at most remote_delegated by mechanism.');
   });
   return server;
 }

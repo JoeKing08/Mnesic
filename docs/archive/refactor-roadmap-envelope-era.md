@@ -1,4 +1,5 @@
 # Mnesic 架构演进与实施路线图
+> **档案性质声明**：信封时代实施路线图，所述 src/apps shell 已整树删除——历史已执行完毕，非现行计划。现行架构见 `../ARCHITECTURE.md`。
 
 本文档对应架构宪章第二层，定义 `Pure Core ← Pluggable Profile ← Application Shell` 的分阶段实施依赖顺序、各阶段交付契约、验收门禁及架构变更管理要求。各阶段的落地进度不属于本文档内容；仓库本身即是状态的唯一权威来源。
 
@@ -9,7 +10,7 @@
 | 层级 | 文档 | 职责 |
 | --- | --- | --- |
 | 第一层（宪章与边界） | `docs/mnesic-architecture-baseline.md` | 多态一致性架构（Poly-Consistency Architecture）、三层解耦定位、PACELC 可调策略空间、核心不变量、跨子系统归属表 |
-| 第二层（实施与门禁） | `docs/mnesic-refactor-roadmap.md`（本文档） | 依赖顺序、阶段交付契约、验收门禁、架构变更流程 |
+| 第二层（实施与门禁） | `docs/archive/refactor-roadmap-envelope-era.md`（本文档） | 依赖顺序、阶段交付契约、验收门禁、架构变更流程 |
 | 第三层（子系统规范） | `docs/specs/universal-distributed-kernel.md` | 纯核心原语、端口契约、PACELC 策略表、`ArbiterPort`、应用注册与通用投影 |
 | 第三层（子系统规范） | `docs/specs/lineage-dag-transactions-and-mailbox.md` | 谱系 DAG、5 步事务提交、终结证书、崩溃恢复、重协调、三态信箱 |
 | 第三层（子系统规范） | `docs/specs/redaction-acl-and-blob-store.md` | 滑动窗口脱敏、出站门禁、跨平台独占 ACL、内容寻址 Blob 与 GC、离线同步白名单 |

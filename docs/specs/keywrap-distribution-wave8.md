@@ -11,7 +11,7 @@
 ## §1 现状清点（probe 实证，非回忆）
 
 1. **wrap 不进复制管道**：replication artifact 种类仅 evidence/record/perishable 三类七种（trust_evidence/finalization_cert/txn_manifest/ctl_ack/history_shard/journal_shard/presence_stream）——pipe 本体干净，教义在 streaming 面已守住。
-2. **wrap 走手工带外**：`memory-sync export` 把 wrap 落在 `<pkg>-wraps/*.wrap.json` sibling 文件，物理搬运（U盘/scp/共享文件夹）到 peer，`import` 后**接收侧自动销毁**（机制在）。
+2. **wrap 走手工带外**：`mns sync export` 把 wrap 落在 `<pkg>-wraps/*.wrap.json` sibling 文件，物理搬运（U盘/scp/共享文件夹）到 peer，`import` 后**接收侧自动销毁**（机制在）。
 3. **洞面 A——导出侧副本是纪律不是机制**：memory-sync.ts:220 自己印了 WARNING"THIS export copy remains your responsibility: delete the directory once transport completes"——警告即自首：导出侧密钥副本的销毁靠的是 operator 自觉。备份/传输中介/共享文件夹残余全部在机制射程外。**教义死刑的正脸：warning 的存在证明机制知道自己护不住。**
 4. **洞面 B——perishable 机制现成但 wrap 没用**：presence_stream 已是 perishable kind 有 sweep 机器——wrap 若进管道必须进这个桶，但当前 wrap 根本不进管道（手工带外），perishable 机器空转。
 5. ~~洞面 C~~【推翻 2026-12-20：小C 树内证据驳倒小B grep 结论——洞面 C **早已闭合**且正是小C 本人在 10+10 round-4 咬修。三执法点逐行实证：bank.ts:2301 scan() 本体对每个 forgotten id 机械 shredKey（chartered invariant-4 豁免判词：erasure-as-continuously-enforced-invariant，forget evidence self-executing at every consumption point）；memory-sync.ts:244 import 路径 enforceForgetErasure() 在 wrap 应用前先跑；bank.ts:1777 wrap-import 路径同样前置 enforce。小B 的 grep 漏抓（树内调用点共五处 556/702/787/1661/2301），误判归档：证据型反驳必须用枚举全调用点验证，grep 输出截断不等于全集。**残余 LOW（wave8 正式范围行）**：scan-side 执法是 lazy 语义——orchestrated pipe 复制 apply 路径对 enforceForgetErasure 零引用（此条 grep 为真），pipe 时代 tombstone 落地后若 peer 不 scan，密钥文件躺盘上构成取证残留窗口；单 operator mesh 下 MCP server scan 高频窗口小，但取证纯粹主义下应闭合：pipe-apply 侧 eager enforcement 候补——一行调用的事。】
@@ -54,7 +54,7 @@ recipient 端密钥丢失（设备重装/钥匙树腐败）→rewrap 请求的�
 洞面排序裁定（小C）：**A（导出残留）死刑正脸唯一真洞；B 良性未点火非洞；eager-enforcement 残留窗口 LOW 入范围行**。排序 A>>LOW>B。
 
 落地分解：
-1. **乙仪式化确认销毁**（洞面 A 闭合）：`memory-sync export` 产出即登记销毁义务；`memory-sync export-clean`（或 import 完成后 operator 一句话确认）执行 overwrite+unlink；超时**告警**不自毁。
+1. **乙仪式化确认销毁**（洞面 A 闭合）：`mns sync export` 产出即登记销毁义务；`mns sync export-clean`（或 import 完成后 operator 一句话确认）执行 overwrite+unlink；超时**告警**不自毁。
 2. **甲 perishable key_wrap kind**（pipe 拓扑点火）：artifact kind 扩展+消费即毁语义+TTL 过期毁。rewrap 通道形状见 §4bis scope 裁定。
 3. **LOW eager enforcement**：pipe-apply 侧 tombstone 落地时一行调用 enforceForgetErasure。
 

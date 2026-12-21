@@ -245,7 +245,7 @@ function assertDelegationClockValid(cert: { issued_at: string; expires_at: strin
   if (expires !== null && !Number.isNaN(expires) && now > expires) {
     throw new Error(
       `delegation certificate expired at ${cert.expires_at} — refusing to write. ` +
-        'Renewal path: re-run memory-delegate-init (it retires the predecessor pin and issues a fresh cert). ' +
+        'Renewal path: re-run mns delegate-init (it retires the predecessor pin and issues a fresh cert). ' +
         'Writing through an expired cert would produce memories scanning as unverified_import regardless — silent quality collapse, never a shortcut',
     );
   }
@@ -739,12 +739,12 @@ export class MemoryBank {
     // wire record would execute on every replica regardless of the pending state. Instead
     // the request is recorded as a first-class mem:pending-erasure: the memory stays alive
     // and honestly annotated on every replica until an owner-tier device confirms with a
-    // real tombstone (memory-attest --confirm-erasure). No shred happens here — nothing
+    // real tombstone (mns attest --confirm-erasure). No shred happens here — nothing
     // is destroyed at request time, and the return text must say exactly that.
     // campaign-2 round-16: ceremony completion is the exception to the pending-erasure
     // diversion — the owner-confirmed tombstone must replicate with owner-family authority
     // or cross-device erasure is dead under the destruction-power ruling. The human gate
-    // is the memory-attest CLI ceremony, not the key choice: the tombstone signs with the
+    // is the mns attest CLI ceremony, not the key choice: the tombstone signs with the
     // delegate identity + cert so replicas derive owner_delegated (owner-family). A bare
     // delegated request still diverts to pending-erasure exactly as before.
     if (delegation && !internal?.ceremonyCompletion) {

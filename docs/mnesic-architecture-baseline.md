@@ -11,7 +11,7 @@
 Mnesic 架构宪章分为三个规范性设计层级：
 
 1. 本基线定义**三层架构定位（`Pure Core ← Pluggable Profile ← Application Shell`）**、通用分布式架构元模型、统一目标架构、语义权威以及各类决策的归属组件。
-2. `mnesic-refactor-roadmap.md` 定义内核优先与确定性故障仿真门禁、应用薄壳 MVP 及可选外挂的分阶段实现依赖顺序、验收门禁及架构变更管理要求。
+2. `archive/refactor-roadmap-envelope-era.md` 定义内核优先与确定性故障仿真门禁、应用薄壳 MVP 及可选外挂的分阶段实现依赖顺序、验收门禁及架构变更管理要求。
 3. 子系统规范定义精确的数据结构、序列化格式、统一粘贴交接模板、预算与归并算法、事务崩溃恢复协议与可执行契约测试。
 
 对对应核心路径进行实质性重写前，以下子系统规范须按三层归属就绪：
@@ -786,7 +786,7 @@ Coordinator Journal 是协作空间级的不可变协调事实日志，与 Main 
 
 ## 10. 实现依赖顺序
 
-具体阶段里程碑划分与验收排期由 `mnesic-refactor-roadmap.md` 统一管理。底层工程实现遵循**「`Pure Core` 与默认 `Local-Offline Profile` 内核优先 + DST 仿真与 `Profile Independence` 门禁 → Mnesic 统一粘贴应用薄壳 MVP → 可选外挂与扩展 Profile」**的依赖顺序；基础契约与仿真门禁未通过前不得跨步堆砌上层特性：
+具体阶段里程碑划分与验收排期由 `archive/refactor-roadmap-envelope-era.md` 统一管理。底层工程实现遵循**「`Pure Core` 与默认 `Local-Offline Profile` 内核优先 + DST 仿真与 `Profile Independence` 门禁 → Mnesic 统一粘贴应用薄壳 MVP → 可选外挂与扩展 Profile」**的依赖顺序；基础契约与仿真门禁未通过前不得跨步堆砌上层特性：
 
 1. **【`Pure Core` 端口与默认 `Local-Offline Profile` 事务底座】** 定义 `Pure Core` 的 `StoragePort` / `Sync/TransportPort` / `Coordination/ConsensusPort` 抽象端口、接缝原语与状态契约（可见性与释放栅栏 / `Fencing Token` / 含 `clock_domain_id`、`boot_epoch` 与挂起降级语义的 `Lease` / `Advisory Hint` / 诚实状态契约）及通用脱敏策略回调钩子，并在默认 `Local-Offline Profile` 中落地 `StateStore`（`node:sqlite` WAL + CAS + 租约 + `fencing_epoch` + `txn_log`）与 `CodecProvider` 抽象、跨平台目录独占 ACL、跨缓冲区重叠滑动窗口流式脱敏管道与出站复核门禁、`PublishImmutable`（`tmp + fsync + fs.link`）原语、SQLite 写锁内复验链接的证书即提交 `.finalized.json`（含 `commit_intent_proof` 签名声明 `Signed Attestation` 与 `publication_closure_proof`）事务证明、Ed25519 `trusted_device_keys`（带外钉入、`project_id` 作用域、`active / retired / revoked`）管理、崩溃前滚及受引用/租约保护的 Blob 安全 GC。
 2. **【`Pure Core` 业务无关状态机与默认 Profile 持久化】** 落地 `Pure Core` 的 Lineage / Input Dependency / Provenance 严格分离关系模型、CALM/`I-Confluence` 分层协调状态机（区分 `coordinator_designated`（Mnesic 实例化为 `main_designated`）创世不可变唯一性、`result_receipt_recorded` 与目标流唯一权威 `Lifecycle Observations` vs `Lifecycle Projection`）、Capability + `Escrow` 配额切分与不可逆撤销链、抽象派发恢复快照接口（由应用壳实例化为 `Dispatch Recovery Capsule`）、固定检查点外部来源 `adopt` 与防重入反查接口、抽象外部工作副本单一活跃绑定约束（由应用壳映射为 `host_session_id`）、多权威独立并存、不可恢复态恢复分支与迟到复活核对，以及默认 Profile 下的分片式不可变 Coordinator Journal（含局部 `coordinator_epoch`）、独立灾备包、Release Gate 与 `mns fsck` 四步验证及跨事务依赖闭包重建（含 `untrusted_unverified_txn` / `incomplete_unverified_txn` / `broken_dependency_closure` 隔离、`partial_blobs_local_only` 标注与冲突对账）。

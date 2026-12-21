@@ -8,7 +8,7 @@
  *   2. verifies the remote channel cert exists — same refusal discipline
  *   3. ensures the bearer token file exists (operator-present generation, 0600,
  *      high-entropy, per label) — existing tokens are never rotated silently
- *   4. starts memory-mcp-http on loopback
+ *   4. starts mns mcp-http on loopback
  *   5. if ngrok is on PATH, opens the tunnel and prints the EXACT capability URL
  *      plus per-host connector instructions; without ngrok prints the loopback
  *      capability URL for your own tunnel/reverse-proxy
@@ -42,12 +42,12 @@ function fail(msg) {
 
 // 1. home initialized? the init shape is the device-identity directory
 if (!fs.existsSync(path.join(home, 'device-identity', 'device-key.json'))) {
-  fail(`memory home ${home} is not initialized — run first:\n  memory-sync init --home "${home}"`);
+  fail(`memory home ${home} is not initialized — run first:\n  mns sync init --home "${home}"`);
 }
 // 2. channel cert minted?
 const certPath = path.join(home, 'delegate', `remote-mcp-${label}-cert.json`);
 if (!fs.existsSync(certPath)) {
-  fail(`remote channel '${label}' not initialized — run first:\n  memory-sync remote-init --home "${home}" --label ${label} --egress strict|standard|open`);
+  fail(`remote channel '${label}' not initialized — run first:\n  mns sync remote-init --home "${home}" --label ${label} --egress strict|standard|open`);
 }
 
 // 3. token file — generate for this label when missing, never rotate existing silently
@@ -79,7 +79,7 @@ const server = spawn(process.execPath, [serverPath, '--home', home, '--port', St
 });
 server.stderr.on('data', (d) => process.stderr.write(`[mcp-http] ${d}`));
 server.on('exit', (code) => {
-  console.error(`start-remote-chain: memory-mcp-http exited (${code}) — chain down`);
+  console.error(`start-remote-chain: mns mcp-http exited (${code}) — chain down`);
   process.exit(code ?? 1);
 });
 
@@ -92,12 +92,12 @@ async function waitReady(timeoutMs = 8000) {
       req.end();
     });
     if (ok) return;
-    if (Date.now() - start > timeoutMs) fail(`memory-mcp-http never came up on 127.0.0.1:${port}`);
+    if (Date.now() - start > timeoutMs) fail(`mns mcp-http never came up on 127.0.0.1:${port}`);
     await new Promise((r) => setTimeout(r, 250));
   }
 }
 await waitReady();
-console.error(`start-remote-chain: memory-mcp-http up on 127.0.0.1:${port}`);
+console.error(`start-remote-chain: mns mcp-http up on 127.0.0.1:${port}`);
 
 const capabilityPath = `/mcp/${label}/${token}`;
 const printInstructions = (baseUrl) => {

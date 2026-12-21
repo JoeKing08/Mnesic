@@ -69,7 +69,7 @@ async function clusterPage(body) {
     </div>
     <div class="card">
       <h1>pin 对端设备</h1>
-      <p class="status">把对端 <code>memory-sync device</code> 输出的 JSON 完整粘贴于此（它是对方设备的身份凭证——确认来源真实再 pin）。</p>
+      <p class="status">把对端 <code>mns sync device</code> 输出的 JSON 完整粘贴于此（它是对方设备的身份凭证——确认来源真实再 pin）。</p>
       <textarea id="pin-json" rows="5" style="width:100%"></textarea><br>
       <button class="act" id="btn-pin">pin 这台设备</button>
       <pre id="pin-out" style="display:none"></pre>
@@ -153,7 +153,7 @@ function harvestPage(body) {
     <div class="card">
       <h1>收割仪式（收编）</h1>
       <p class="status">收割协议防呆形状：server 侧账本机械判完整性——进度条显示的是真实页发放完成度，不是感觉。收割由接入的 AI 宿主执行（memory_harvest_start/export/status 三动词），此页面观察与导出。</p>
-      <h1 style="margin-top:14px">operator 导出（memory-sync dump）</h1>
+      <h1 style="margin-top:14px">operator 导出（mns sync dump）</h1>
       <p class="status">导出默认加密形态（毁 key 即销毁导出物）。明文导出是危险品仪式——需要键入 YES 的文本摩擦，永不按钮化。</p>
       <button class="act" id="btn-dump">加密导出全部记忆</button>
       <pre id="dump-out" style="display:none"></pre>
@@ -190,7 +190,7 @@ function browsePage(body) {
   body.innerHTML = `
     <div class="card">
       <h1>记忆浏览（只读）</h1>
-      <p class="status">只读面继承 memory-gui 姿势：内容经转义、零写路径。完整检索体验用 <code>memory-sync gui</code> 的独立浏览器实例；此处为内嵌精简版。</p>
+      <p class="status">只读面继承 memory-gui 姿势：内容经转义、零写路径。完整检索体验用 <code>mns sync gui</code> 的独立浏览器实例；此处为内嵌精简版。</p>
       <input type="text" id="q" placeholder="搜索内容或标签…" style="width:60%;padding:5px">
       <button class="act" id="btn-q" style="margin-left:8px">搜索</button>
       <div id="browse-out" style="margin-top:12px"></div>

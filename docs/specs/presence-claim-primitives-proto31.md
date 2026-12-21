@@ -212,7 +212,7 @@ patch 后必验证+出生权+提请权三环+destruction 权力族+owner_self �
 诚实边界范本——wave-4 开工前全文 review 作开工纪律。
 
 8. **安装/上手链路（onboarding，用户流程捋断点合并立项，用户 2026-12-18 指令）**：
-   ①npm 安装形状：bin 只暴露 memory-sync，MCP server/attest/delegate-init 无入口，
+   ①npm 安装形状：bin 只暴露 mns sync，MCP server/attest/delegate-init 无入口，
    未发布 npm；②配置记忆库/集群零向导：pinning 手抄 JSON，无"新手第一步"引导；
    ③远程 MCP 拉起靠手搓脚本不在 repo，ngrok 域名漂移无方案；④skill 分发纯手动；
    ⑤收编 ritual 存在但端到端未实测；⑥多 agent 协作纪律未写进 SKILL.md

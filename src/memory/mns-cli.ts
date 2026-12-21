@@ -1,0 +1,54 @@
+#!/usr/bin/env node
+/**
+ * mns — unified command router (kubectl/git shape). Zero re-implemented logic:
+ * every verb delegates to the existing CLI entrypoints as a child process,
+ * argv passed through untouched. The memory-* bins remain first-class; this
+ * is a convenience router, not a replacement.
+ *
+ *   mns sync <verb> [args]      -> mns sync
+ *   mns mcp [args]              -> mns mcp (stdio server)
+ *   mns mcp-http [args]         -> mns mcp-http
+ *   mns attest [args]           -> mns attest
+ *   mns delegate-init [args]    -> mns delegate-init
+ *   mns chain [args]            -> scripts/start-remote-chain.mjs
+ */
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+const ROUTES: Record<string, { target: string; desc: string }> = {
+  sync: { target: path.join(here, 'memory-sync.js'), desc: '记忆库运维 CLI（init/device/export/dump/gui/…）' },
+  mcp: { target: path.join(here, 'mcp-server.js'), desc: 'MCP stdio server（harness 系本地直连）' },
+  'mcp-http': { target: path.join(here, 'mcp-http-server.js'), desc: 'MCP streamableHTTP server（远程链路本体）' },
+  attest: { target: path.join(here, 'memory-attest.js'), desc: '人证仪式 CLI' },
+  'delegate-init': { target: path.join(here, 'delegate-init.js'), desc: '委派证书铸造' },
+  chain: { target: path.join(here, '..', '..', '..', 'scripts', 'start-remote-chain.mjs'), desc: '远程链路一键拉起（mcp-http+隧道+接线指引）' },
+};
+
+const verb = process.argv[2];
+if (!verb || verb === 'help' || verb === '--help' || verb === '-h') {
+  console.log('mns — Mnesic unified command router\n');
+  for (const [name, r] of Object.entries(ROUTES)) {
+    console.log(`  mns ${name.padEnd(14)} ${r.desc}`);
+  }
+  console.log('\nverb 后的参数原样透传。原 memory-* 独立命令仍然有效。');
+  process.exit(verb ? 0 : 1);
+}
+
+const route = ROUTES[verb];
+if (!route) {
+  console.error(`mns: unknown verb '${verb}' — run 'mns help'`);
+  process.exit(1);
+}
+
+const child = spawn(process.execPath, [route.target, ...process.argv.slice(3)], {
+  stdio: 'inherit',
+  env: process.env,
+});
+child.on('exit', (code) => process.exit(code ?? 1));
+child.on('error', (err) => {
+  console.error(`mns: failed to spawn ${verb}: ${err.message}`);
+  process.exit(1);
+});

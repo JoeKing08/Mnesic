@@ -8,13 +8,13 @@
 
 1. **files 白名单已是最小面**：dist/src + skills。homeDir 密钥永不进包。
 2. **prepublishOnly 门禁**：build + 全测试 + check:architecture，非绿不发。
-3. **bin 缺口补全**：memory-attest 晋级第四 bin；memory-sync init 向导落地（建 homeDir/生成设备密钥/写 federation.json 骨架，纯本机）。
+3. **bin 缺口补全**：mns attest 晋级第四 bin；mns sync init 向导落地（建 homeDir/生成设备密钥/写 federation.json 骨架，纯本机）。
 4. **版本纪律**：0.x minor 加机制 patch 修洞；README 诚实声明无 provenance。
 5. 名称占用核查在真实发布时进行。
 
 ## P-B 内置 StreamableHTTP 远程 MCP
 
-1. **传输**：MCP SDK 官方 StreamableHTTP transport，`memory-mcp-http --port <p>`。默认 bind 127.0.0.1，跨机暴露必须显式 `--host`。
+1. **传输**：MCP SDK 官方 StreamableHTTP transport，`mns mcp-http --port <p>`。默认 bind 127.0.0.1，跨机暴露必须显式 `--host`。
 2. **通道认证**：token 制。支持 `--token-label <name>`：每 label 独立 token 且在 pin 注册表登记独立条目 `remote-mcp-host-<label>`——**审计归因粒度=label**（round-1 M2修：单token单身份构造性归因塌陷，operator 不 label 才退化单条目）。token 支持文件形式 0600 权限（--token-file）或启动生成打印一次；两者互斥。无 token 配置=拒绝启动。token 永不进 git 进日志（打印输出除外）。
 3. **信任面裁定（round-1 H1修——机制级封顶不是文档声明）**：
    - 远程调用方无设备身份。所有经远程 MCP 端点的写入，commit proof 由宿主设备私钥代签，proof 内携带 delegation cert，cert 的 scope 增加通道标记 `channel_class: 'remote-mcp'` 与 `channel_label`。
@@ -27,7 +27,7 @@
 
 ## P-C GUI
 
-1. **形态**：`memory-sync gui` 起本地 HTTP，环回-only bind 无 --host 选项（GUI 永远不许网络暴露——构造性取消）。
+1. **形态**：`mns sync gui` 起本地 HTTP，环回-only bind 无 --host 选项（GUI 永远不许网络暴露——构造性取消）。
 2. **环回认证（round-1 M1修——'环回即信任'拒绝）**：启动随机 URL 路径 token 打印一次+浏览器开完整 URL；Host 头非 127.0.0.1 即拒；带 Origin 的跨站预检一律拒。DNS rebinding 三件套。
 3. **XSS 机制级三件套（round-1 H2修）**：①渲染禁 innerHTML 强制 textContent——lint grep 红线进 check:same-effect-path 或独立 GUI lint②响应头 CSP `default-src 'self'; script-src 'none'`③HTML 输出统一转义函数单源。探针：植入 script 标签的记忆渲染后 DOM 无 script 元素。
 4. **默认只读**：第一版零写路径。未来写操作必须过 tier 门禁同一消费面——GUI 出生即登记 P2 注册表，不许成为第九消费者。

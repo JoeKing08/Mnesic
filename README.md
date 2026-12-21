@@ -24,7 +24,7 @@ npm test
 2. **设备委托**（每台机器一次）：`node dist/src/memory/delegate-init.js --home ~/.mns-memory --days 90`
 3. **多机同步**：`node dist/src/memory/memory-sync.js device|pin|export|import`
 
-> hook 系（inject-shim/distill-shim）为废弃实验遗存，不进架构主线——proto2 纯 MCP 协议是唯一主通道（`docs/specs/memory-autopilot-proto2.md`）。
+> hook 系（inject-shim/distill-shim）为废弃实验遗存，不进架构主线——proto2 纯 MCP 协议是唯一主通道（`docs/specs/memory-autopilot-v1.md`）。
 
 **远程 MCP 接入**（wave-7，让网页端/远端宿主走 HTTP 而不是 stdio）：
 

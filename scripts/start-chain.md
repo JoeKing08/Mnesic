@@ -1,11 +1,11 @@
 # 远程 MCP 链路拉起手册（web 宿主接入）
 
-本链路把 stdio 的 `memory-mcp` 桥成 web 宿主（ChatGPT/Gemini 等）可达的 HTTPS MCP endpoint。
-2026-12-16 三宿主实测链路：宿主 → ngrok(https 随机域名) → supergateway(streamableHttp, :8765) → stdio memory-mcp。
+本链路把 stdio 的 `mns mcp` 桥成 web 宿主（ChatGPT/Gemini 等）可达的 HTTPS MCP endpoint。
+2026-12-16 三宿主实测链路：宿主 → ngrok(https 随机域名) → supergateway(streamableHttp, :8765) → stdio mns mcp。
 
 ## 组成
 
-1. **memory-mcp**（本 repo）：stdio MCP server，`--home <dir>` 指定记忆库目录。
+1. **mns mcp**（本 repo）：stdio MCP server，`--home <dir>` 指定记忆库目录。
 2. **supergateway**（npm 包 `supergateway`）：stdio→streamableHttp 桥。
    `npx supergateway --stdio "node dist/src/memory/mcp-server.js --home ~/.mns-memory" --port 8765 --outputTransport streamableHttp`
 3. **ngrok**（需 authtoken）：`ngrok http 8765` 出稳定 HTTPS URL。
@@ -39,7 +39,7 @@ instance cert 链落地后 device key 签名频率从"每条记录"降到"每次
 **不是离线化**——instance cert 会话级短命，每次进程启动都要 device key 当场签发，
 离线 key=instance 无法自举=系统死。真实红利是暴露面收窄：
 
-1. device key 保持在线可及，但**只用两种工具触碰它**：`memory-sync init`/`delegate-init`/
+1. device key 保持在线可及，但**只用两种工具触碰它**：`mns sync init`/`delegate-init`/
    instance bootstrap——不要把 device 私钥复制进任何 agent 的 prompt 上下文或环境变量
 2. 签名次数锐减的运维含义：key 使用审计可读——`trust-evidence/` 下的签发记录
    应当稀疏（进程启动频率量级）。发现密集签发=异常进程行为或 cert 滥用，立案

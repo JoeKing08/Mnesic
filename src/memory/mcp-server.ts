@@ -196,7 +196,7 @@ const TOOLS = [
   },
   {
     name: 'memory_confirm_upgrade',
-    description: 'Upgrade a memory to owner_self trust after the USER explicitly confirms it. Protocol: show the user the exact memory content, ask them to reply YES or NO. Only if the user replies with uppercase YES exactly, call this tool with confirmation="YES". Anything else — lowercase, approximate, silence, ambiguity — means NO: do not call. The rewrite is verbatim; the content cannot change during upgrade. Honest ceiling: this path mints owner_self at most — human_authority can ONLY be minted by the operator running the memory-attest CLI on the owner device (the key must be physically present; that IS what the tier means), never through this or any MCP tool.',
+    description: 'Upgrade a memory to owner_self trust after the USER explicitly confirms it. Protocol: show the user the exact memory content, ask them to reply YES or NO. Only if the user replies with uppercase YES exactly, call this tool with confirmation="YES". Anything else — lowercase, approximate, silence, ambiguity — means NO: do not call. The rewrite is verbatim; the content cannot change during upgrade. Honest ceiling: this path mints owner_self at most — human_authority can ONLY be minted by the operator running the mns attest CLI on the owner device (the key must be physically present; that IS what the tier means), never through this or any MCP tool.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -217,7 +217,7 @@ const TOOLS = [
   },
   {
     name: 'memory_export',
-    description: 'Mechanical full-bank dump as jsonl — NEVER recall: precision questions do not exist on this face. Strict-egress channels are refused and taught the operator CLI path; verbatim stream content never rides this surface (the memory-sync dump ceremony owns that).',
+    description: 'Mechanical full-bank dump as jsonl — NEVER recall: precision questions do not exist on this face. Strict-egress channels are refused and taught the operator CLI path; verbatim stream content never rides this surface (the mns sync dump ceremony owns that).',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -718,7 +718,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
       ? edgeScope.egress_level
       : 'strict';
   if (egressLevel === 'open') {
-    console.error('memory-mcp: WARNING — this channel is configured egress=open: recall surfaces are UNFILTERED. Legitimate only for your own trusted remote harness.');
+    console.error('mns mcp: WARNING — this channel is configured egress=open: recall surfaces are UNFILTERED. Legitimate only for your own trusted remote harness.');
   }
   const sessionBase = isEdgeChannel ? `edge-${edgeScope?.channel_label ?? 'remote'}` : 'stdio-local';
 
@@ -787,7 +787,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
         } catch { /* per-beacon recovery failure never blocks the others */ }
       }
     } catch (err) {
-      console.error(`memory-mcp: continuation recovery scan error (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
+      console.error(`mns mcp: continuation recovery scan error (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
     }
   };
   recoverStreamContinuations();
@@ -807,7 +807,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
         try {
           fire();
         } catch (err) {
-          console.error(`memory-mcp: idle distillation sweep error (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
+          console.error(`mns mcp: idle distillation sweep error (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
         }
       }
     }, 60_000);
@@ -826,10 +826,10 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
       try {
         const r = sweepStreamTtl(sweepHome, ttlDays);
         if (r.shredded.length > 0) {
-          console.error(`memory-mcp: stream TTL sweep — ${r.shredded.length} entries crypto-shredded (consumed > ${ttlDays}d ago); ${r.immortalSkipped} undistilled entries remain immortal by doctrine`);
+          console.error(`mns mcp: stream TTL sweep — ${r.shredded.length} entries crypto-shredded (consumed > ${ttlDays}d ago); ${r.immortalSkipped} undistilled entries remain immortal by doctrine`);
         }
       } catch (err) {
-        console.error(`memory-mcp: stream TTL sweep error (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
+        console.error(`mns mcp: stream TTL sweep error (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
       }
     };
     runSweep();
@@ -1105,7 +1105,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
             if (truncatedInput) streamTruncatedInput = true;
           }
         } catch (err) {
-          console.error(`memory-mcp: stream-backed transcript assembly failed for bucket ${bucket.key}, falling back to staging digests (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
+          console.error(`mns mcp: stream-backed transcript assembly failed for bucket ${bucket.key}, falling back to staging digests (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
         }
       }
       void distillTranscript(bank, transcript, {
@@ -1159,7 +1159,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
               // multi-entry batch: evidence strength is suspicion only — never convict
               // the innocent by association; suspects ride future windows alone
               recordDistillFailureLines(homeDir, streamInputEntryIds, 'suspect');
-              console.error(`memory-mcp: parse_error in ${streamInputEntryIds.length}-entry batch — entries marked SUSPECT (never convicted by association); attribution windows will isolate them one at a time`);
+              console.error(`mns mcp: parse_error in ${streamInputEntryIds.length}-entry batch — entries marked SUSPECT (never convicted by association); attribution windows will isolate them one at a time`);
             }
           }
           if (bucket.attempts >= 3) {
@@ -1175,15 +1175,15 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           } catch { /* settlement bookkeeping must never crash the daemon */ }
         }
 
-            console.error(`memory-mcp: PERMANENT FAILURE distilling bucket ${bucket.key} after ${bucket.attempts} attempts (${r.extraction_status}) — bucket content stays OUT of the bank; operator intervention required`);
+            console.error(`mns mcp: PERMANENT FAILURE distilling bucket ${bucket.key} after ${bucket.attempts} attempts (${r.extraction_status}) — bucket content stays OUT of the bank; operator intervention required`);
           } else {
-            console.error(`memory-mcp: distillation of bucket ${bucket.key} ${r.extraction_status} (attempt ${bucket.attempts}/3, retry next trigger window)`);
+            console.error(`mns mcp: distillation of bucket ${bucket.key} ${r.extraction_status} (attempt ${bucket.attempts}/3, retry next trigger window)`);
           }
           return;
         }
         staging.markDistilled(bucket.key);
         if (r.written.length > 0 || r.rejected.length > 0) {
-          console.error(`memory-mcp: distillation bucket ${bucket.key}: ${r.written.length} promoted, ${r.rejected.length} rejected, extraction=${r.extraction_status}`);
+          console.error(`mns mcp: distillation bucket ${bucket.key}: ${r.written.length} promoted, ${r.rejected.length} rejected, extraction=${r.extraction_status}`);
         }
         // multi-bank v2 boundary-1 repair (xiaoc ruling: real hole, never debt): the stream
         // is home-level shared while memory banks are per-space — so the entire semantics of
@@ -1216,7 +1216,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
               } catch (propErr) {
                 // loud-never-silent: propagation failure surfaces in the daemon log and the
                 // idempotent retry rides the next distillation — but never crash the daemon
-                console.error(`memory-mcp: distill propagation of ${mid} to bank '${space}' failed (idempotent retry next window): ${propErr instanceof Error ? propErr.message : String(propErr)}`);
+                console.error(`mns mcp: distill propagation of ${mid} to bank '${space}' failed (idempotent retry next window): ${propErr instanceof Error ? propErr.message : String(propErr)}`);
               }
             }
           }
@@ -1255,7 +1255,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
                 fs.appendFileSync(path.join(homeDir, 'stream-provenance.jsonl'), provLine + '\n', { mode: 0o600 });
               } catch { /* provenance bookkeeping must never crash the daemon */ }
             }
-            if (consumed > 0) console.error(`memory-mcp: stream consumption watermark advanced — ${consumed} entries of ${streamInputBeacon.slice(0, 18)}… consumed (TTL clocks started; input-precise, truncated turns untouched)`);
+            if (consumed > 0) console.error(`mns mcp: stream consumption watermark advanced — ${consumed} entries of ${streamInputBeacon.slice(0, 18)}… consumed (TTL clocks started; input-precise, truncated turns untouched)`);
             // round-9+11 composed settlement: the beacon dies only when the stream is
             // fully consumed (or provably unmakeable-progress). Mid-distillation writes
             // land unconsumed (accept-and-defer); the scan here catches them:
@@ -1270,18 +1270,18 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
               if (remain.length === 0) {
                 settleBeacon(homeDir, streamInputBeacon, 'distilled');
               } else if (consumed > 0) {
-                console.error(`memory-mcp: stream consumption incomplete — ${remain.length} unconsumed entries of ${streamInputBeacon.slice(0, 18)}… (mid-distillation arrivals or cap residue); re-arming bucket for the next window, settlement deferred`);
+                console.error(`mns mcp: stream consumption incomplete — ${remain.length} unconsumed entries of ${streamInputBeacon.slice(0, 18)}… (mid-distillation arrivals or cap residue); re-arming bucket for the next window, settlement deferred`);
                 staging.rearmDistillation(bucket.key);
                 setTimeout(() => fireDueDistillation(), 0);
               } else {
-                console.error(`memory-mcp: stream residue immovable — ${remain.length} unconsumed entries made zero progress this window (cap-exhausted immortals); settling honestly, operator paths: stream-scan / stream-consume ceremony`);
+                console.error(`mns mcp: stream residue immovable — ${remain.length} unconsumed entries made zero progress this window (cap-exhausted immortals); settling honestly, operator paths: stream-scan / stream-consume ceremony`);
                 settleBeacon(homeDir, streamInputBeacon, 'distilled');
               }
             } catch (err) {
-              console.error(`memory-mcp: settlement scan failed for ${streamInputBeacon.slice(0, 18)}… — settling deferred-never-dropped, beacon stays open (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
+              console.error(`mns mcp: settlement scan failed for ${streamInputBeacon.slice(0, 18)}… — settling deferred-never-dropped, beacon stays open (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
             }
           } catch (err) {
-            console.error(`memory-mcp: stream consumption marking failed for bucket ${bucket.key} (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
+            console.error(`mns mcp: stream consumption marking failed for bucket ${bucket.key} (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
           }
         }
       }).catch((err) => {
@@ -1305,9 +1305,9 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           } catch { /* settlement bookkeeping must never crash the daemon */ }
         }
 
-          console.error(`memory-mcp: PERMANENT FAILURE distilling bucket ${bucket.key} after ${bucket.attempts} attempts: ${msg} — bucket content stays OUT of the bank; operator intervention required`);
+          console.error(`mns mcp: PERMANENT FAILURE distilling bucket ${bucket.key} after ${bucket.attempts} attempts: ${msg} — bucket content stays OUT of the bank; operator intervention required`);
         } else {
-          console.error(`memory-mcp: distillation of bucket ${bucket.key} failed (attempt ${bucket.attempts}/3, retry next trigger window): ${msg}`);
+          console.error(`mns mcp: distillation of bucket ${bucket.key} failed (attempt ${bucket.attempts}/3, retry next trigger window): ${msg}`);
         }
       }).finally(() => {
         // xiaoc round-3 terminal ruling: claim release is a mechanism, not per-path
@@ -1836,7 +1836,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           }
           return textResult(
             result.pending_owner_confirmation
-              ? `erase pending, NOT yet destroyed — the request is recorded (txn ${result.txn_id}) and the memory stays alive and visible everywhere. Execution requires the operator to run memory-sync attest --confirm-erasure on the owner device. Say exactly this to the user: the erasure is requested, not done.${pendingBurstWarning}${propagationLine}`
+              ? `erase pending, NOT yet destroyed — the request is recorded (txn ${result.txn_id}) and the memory stays alive and visible everywhere. Execution requires the operator to run mns sync attest --confirm-erasure on the owner device. Say exactly this to the user: the erasure is requested, not done.${pendingBurstWarning}${propagationLine}`
               : `forgotten — key shredded, content unrecoverable (txn ${result.txn_id})${propagationLine}`,
           );
         }
@@ -1879,7 +1879,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
             tags: current.tags,
             source: 'user-confirmed',
           });
-          return textResult(`upgraded ${mid} -> revision ${u.revision}: now owner_self tier, eligible for the critical floor. The user confirmed this exact content with YES. Note: human_authority is a stronger tier this path cannot mint — it requires the operator-run memory-attest CLI on the owner device.`);
+          return textResult(`upgraded ${mid} -> revision ${u.revision}: now owner_self tier, eligible for the critical floor. The user confirmed this exact content with YES. Note: human_authority is a stronger tier this path cannot mint — it requires the operator-run mns attest CLI on the owner device.`);
         }
         case 'memory_recall': {
           const { ranked: rankedRaw, undecryptable_count } = await rankWithOptionalSemantic(bank, String(args.query ?? ''), typeof args.top_k === 'number' ? args.top_k : 5, homeDir, scanSpaces, engine);
@@ -2139,7 +2139,7 @@ ${block}`);
         }
         case 'memory_harvest_start': {
           if (egressLevel === 'strict') {
-            return textResult(`refused — harvest rides memory_export pages, which never ride a strict-egress channel. Operator path: memory-sync dump CLI ceremony, then hand the file to your AI — strict guards machine-face bulk egress, never the operator's sovereign right to share.`, true);
+            return textResult(`refused — harvest rides memory_export pages, which never ride a strict-egress channel. Operator path: mns sync dump CLI ceremony, then hand the file to your AI — strict guards machine-face bulk egress, never the operator's sovereign right to share.`, true);
           }
           const all = bank.scan({});
           const id = `harvest-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -2174,7 +2174,7 @@ ${block}`);
           if (egressLevel === 'strict') {
             return textResult(
               'refused — memory_export never rides a strict-egress channel: a one-shot full-bank dump is the maximum exfiltration surface, not the same risk genus as gradual recall. ' +
-                'Operator path: memory-sync dump --home <dir> --out <file> (default encrypted form; plaintext is the dangerous-goods ceremony).',
+                'Operator path: mns sync dump --home <dir> --out <file> (default encrypted form; plaintext is the dangerous-goods ceremony).',
               true,
             );
           }
@@ -2452,8 +2452,8 @@ if (invokedDirectly) {
     // mcp-http.js, which statically imports this module — a top-level-await cycle
     // whose import never settles (the process hung silently). The HTTP launcher now
     // lives in its own binary with a one-way dependency arrow.
-    console.error('memory-mcp: --http moved to the memory-mcp-http binary (circular-import deadlock repair).');
-    console.error('  run: memory-mcp-http --home <dir> [--port 8710] [--host 127.0.0.1] [--token-file <f>] [--allowed-host <h>]...');
+    console.error('mns mcp: --http moved to the mns mcp-http binary (circular-import deadlock repair).');
+    console.error('  run: mns mcp-http --home <dir> [--port 8710] [--host 127.0.0.1] [--token-file <f>] [--allowed-host <h>]...');
     process.exit(1);
   }
   serveMemoryMcp(home);

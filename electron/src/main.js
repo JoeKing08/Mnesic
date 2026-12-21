@@ -3,7 +3,7 @@
  *
  * Design rulings (v0.1, xiaoc adversarial review pending — see relay):
  *  - GUI never re-implements logic: every operation spawns the existing CLI
- *    (memory-sync / memory-mcp). The GUI is an orchestration layer, never a
+ *    (mns sync / mns mcp). The GUI is an orchestration layer, never a
  *    second implementation — same-effect-path family defense.
  *  - single-instance lock: a second instance activates the first window —
  *    two instances writing the same bank is a corruption surface.
@@ -105,9 +105,9 @@ function createTray() {
 }
 
 // ── service management (xiaoc-corrected shape) ──────────────────────────────
-// the managed object is NOT a stdio memory-mcp child — stdio is a per-client spawn
+// the managed object is NOT a stdio mns mcp child — stdio is a per-client spawn
 // model and no host could ever reach a child whose pipes electron holds. The real
-// channel is the memory-mcp-http + tunnel chain — exactly what start-remote-chain.mjs
+// channel is the mns mcp-http + tunnel chain — exactly what start-remote-chain.mjs
 // already orchestrates. the console spawns THAT script (orchestration, never
 // reimplementation) and supervises it.
 const CHAIN_SCRIPT = path.join(REPO_ROOT, 'scripts', 'start-remote-chain.mjs');
@@ -214,7 +214,7 @@ function stopChain() {
 ipcMain.handle('chain:start', () => startChain());
 ipcMain.handle('chain:stop', () => stopChain());
 ipcMain.handle('chain:status', () => chainStatusPayload());
-// runSync: spawn the memory-sync CLI as a one-shot child — the orchestration
+// runSync: spawn the mns sync CLI as a one-shot child — the orchestration
 // contract. GUI passes verbs+args through untouched; zero re-implemented logic.
 function runSync(verb, extraArgs) {
   return new Promise((resolve) => {

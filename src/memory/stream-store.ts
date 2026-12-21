@@ -518,13 +518,13 @@ export function sweepStreamTtl(
     for (const artifact of scanStreamForgetEvidence(homeDir)) {
       const r = enforceStreamForgetEvidence(homeDir, artifact, (id) => store.shredKey(id));
       if (r.refused) {
-        console.error(`memory-mcp: stream-forget artifact ${artifact.batch_id} FAILED signature verification — refused, never enforced (fail-closed)`);
+        console.error(`mns mcp: stream-forget artifact ${artifact.batch_id} FAILED signature verification — refused, never enforced (fail-closed)`);
       } else if (r.enforced > 0) {
-        console.error(`memory-mcp: stream-forget evidence ${artifact.batch_id} enforced — ${r.enforced} entries shredded on this device by evidence, not clock`);
+        console.error(`mns mcp: stream-forget evidence ${artifact.batch_id} enforced — ${r.enforced} entries shredded on this device by evidence, not clock`);
       }
     }
   } catch (err) {
-    console.error(`memory-mcp: stream-forget enforcement scan error (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`mns mcp: stream-forget enforcement scan error (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
   }
   const convicted: Array<{ entry_id: string; beacon: string; consumed_at: string }> = [];
   let scanned = 0;
@@ -566,7 +566,7 @@ export function sweepStreamTtl(
     try {
       store.compactIndex();
     } catch (err) {
-      console.error(`memory-mcp: stream index compaction failed (delay-never-death — cold rebuild remains correct): ${err instanceof Error ? err.message : String(err)}`);
+      console.error(`mns mcp: stream index compaction failed (delay-never-death — cold rebuild remains correct): ${err instanceof Error ? err.message : String(err)}`);
     }
     // round-4 federation closure (xiaoc attack accepted): time-triggered
     // destruction has no natural evidence shape — evidence must be MANUFACTURED.
@@ -581,10 +581,10 @@ export function sweepStreamTtl(
       const identity = loadOrCreateDeviceIdentity(homeDir);
       const artifact = mintStreamForgetEvidence(homeDir, identity, convicted);
       if (artifact) {
-        console.error(`memory-mcp: stream TTL expiry tombstone minted — ${convicted.length} entries convicted in batch ${artifact.batch_id}; evidence rides the pipe, forgetting follows it`);
+        console.error(`mns mcp: stream TTL expiry tombstone minted — ${convicted.length} entries convicted in batch ${artifact.batch_id}; evidence rides the pipe, forgetting follows it`);
       }
     } catch (err) {
-      console.error(`memory-mcp: STREAM FORGET EVIDENCE MINT FAILURE — ${shredded.length} entries destroyed locally but peers will NOT know (federal forgetting gap, documented): ${err instanceof Error ? err.message : String(err)}`);
+      console.error(`mns mcp: STREAM FORGET EVIDENCE MINT FAILURE — ${shredded.length} entries destroyed locally but peers will NOT know (federal forgetting gap, documented): ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return { shredded, scanned, immortalSkipped };
