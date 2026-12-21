@@ -110,15 +110,28 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
         res.end(JSON.stringify({ error: 'forbidden-origin' }));
         return;
       }
-      if (req.method !== 'POST' || req.url !== '/mcp') {
+      // capability-URL track (signed constraint — the path's secret segment MUST be
+      // the high-entropy token itself, never a bare label): hosts that cannot attach
+      // an authorization header (Gemini/GPT web connector UIs) embed the credential
+      // in the URL instead: /mcp/<label>/<token>. Security is identical to bearer —
+      // the same unguessable string, over TLS, no shorter. A bare /mcp/<label> is an
+      // ENUMERABLE DOORPLATE, not a capability: it never matches (the token regex
+      // demands length+charset entropy) and falls through to 404 like everything else.
+      // Implementation constraint: never write req.url to any log here — an access
+      // log that records paths would leak the credential we just embedded.
+      const capMatch = typeof req.url === 'string' ? req.url.match(/^\/mcp\/([a-z0-9][a-z0-9-]*)\/([A-Za-z0-9_-]{20,})$/) : null;
+      if (req.method !== 'POST' || (req.url !== '/mcp' && !capMatch)) {
         res.writeHead(404, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'not-found' }));
         return;
       }
       const auth = String(req.headers.authorization ?? '');
-      const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-      const label = labels.find((l) => {
-        const a = Buffer.from(tokens[l]);
+      const bearer = capMatch ? capMatch[2] : auth.startsWith('Bearer ') ? auth.slice(7) : '';
+      const labelScope = capMatch ? [capMatch[1]] : labels;
+      const label = labelScope.find((l) => {
+        const expected = tokens[l];
+        if (typeof expected !== 'string') return false;
+        const a = Buffer.from(expected);
         const b = Buffer.from(bearer);
         return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
       });

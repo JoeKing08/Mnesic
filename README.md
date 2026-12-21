@@ -30,7 +30,7 @@ npm test
 
 ```bash
 node dist/src/memory/memory-sync.js remote-init --home ~/.thp-memory --label default   # 每台主机一次
-node dist/src/memory/mcp-server.js --http --home ~/.thp-memory --port 8710             # 启动远程端点
+node dist/src/memory/mcp-http-server.js --home ~/.thp-memory --port 8710             # 启动远程端点
 ```
 
 **远程接入的诚实声明**（这些不是警告而是设计事实）：

@@ -169,7 +169,7 @@ async function main(): Promise<void> {
       cert_id: r.cert_id,
       identity_path: r.identity_path,
       cert_path: r.cert_path,
-      next: `memory-mcp --http --home <dir> --port 8710  (token label: ${label})`,
+      next: `memory-mcp-http --home <dir> --port 8710  (token label: ${label})`,
     }, null, 2));
     return;
   }
@@ -249,7 +249,7 @@ async function main(): Promise<void> {
       '2. TRUST — on each other device run: memory-sync init --home <dir> --pin-file <this-device.json>  (one command both bootstraps and pins)',
       '3. FIRST SYNC — on the device holding memories: memory-sync export --home <dir> --out pkg --target-device <peer-id> --recipient-pub <peer-encryption-pub>; move pkg + pkg-wraps to the peer; there: memory-sync import --home <dir> --pkg pkg',
       '4. DELEGATION — for AI hosts writing on your behalf: memory-delegate-init --home <dir> (mints owner_delegated certs; erasure/coverage powers require this in the federation)',
-      '5. HOST WIRING — desktop hosts: point at memory-mcp (stdio). Web hosts: run memory-sync remote-init --label <name> then memory-mcp --http --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). Install the skill file skills/thp-memory/SKILL.md into the host per its own skill mechanism',
+      '5. HOST WIRING — desktop hosts: point at memory-mcp (stdio). Web hosts: run memory-sync remote-init --label <name> then memory-mcp-http --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). Install the skill file skills/thp-memory/SKILL.md into the host per its own skill mechanism',
       '6. VERIFY — ask the host to memory_write a test fact, then memory_recall it from a second host. Cross-host memory is live when the second host reads what the first one wrote',
     ];
     console.log(JSON.stringify({

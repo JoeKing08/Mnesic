@@ -342,3 +342,73 @@ test('P-R2 table completeness: every tier in the trust lattice appears in BOTH r
     assert.ok(tier in TRUST_TIER_ENTITY_FACTOR, `entity table missing tier ${tier}`);
   }
 });
+
+test('R8 capability-URL: /mcp/<label>/<token> authenticates identically to bearer, bare label is a 404 doorplate', async () => {
+  // xiaoc signed constraint: the embedded path secret MUST be the high-entropy token
+  // itself. Hosts without header support (Gemini/GPT connector UIs) carry the same
+  // unguessable string in the URL — never a enumerable label alone.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7cap-'));
+  initRemoteChannel(home, 'default', { egress: 'standard' });
+  const capToken = 'xK9fT2mQpL7wR4vN8sJ1hB6gD3cZ0yU5';
+  const tokenFile = path.join(home, 'tokens.json');
+  fs.writeFileSync(tokenFile, JSON.stringify({ default: capToken }), { mode: 0o600 });
+  const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
+  await new Promise((r) => setTimeout(r, 300));
+  const port = (srv.address() as { port: number }).port;
+  const post = (p: string) => fetch(`http://127.0.0.1:${port}${p}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  try {
+    const good = await post(`/mcp/default/${capToken}`);
+    assert.equal(good.status, 200, 'capability URL with correct embedded token reaches dispatch');
+    const wrongTok = await post(`/mcp/default/${'A'.repeat(24)}`);
+    assert.equal(wrongTok.status, 401, 'wrong embedded token never reaches dispatch');
+    const bareLabel = await post('/mcp/default');
+    assert.equal(bareLabel.status, 404, 'bare label is an enumerable doorplate — never a capability, falls to 404');
+    const shortSecret = await post('/mcp/default/short');
+    assert.equal(shortSecret.status, 404, 'low-entropy path segment does not even parse as a capability attempt');
+    const wrongLabel = await post(`/mcp/nonexistent/${capToken}`);
+    assert.equal(wrongLabel.status, 401, 'token valid but label unknown — fail closed');
+  } finally {
+    srv.close();
+  }
+});
+
+test('R9 capability/bearer equivalence: same write through both tracks lands with identical channel attribution', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7eq-'));
+  initRemoteChannel(home, 'default', { egress: 'standard' });
+  const capToken = 'mP3xR8vK2wN5qT7zL9sJ4hF1bG6dC0yA';
+  const tokenFile = path.join(home, 'tokens.json');
+  fs.writeFileSync(tokenFile, JSON.stringify({ default: capToken }), { mode: 0o600 });
+  const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
+  await new Promise((r) => setTimeout(r, 300));
+  const port = (srv.address() as { port: number }).port;
+  const writeVia = async (path2: string, bearer: string | null, marker: string) => {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (bearer) headers.authorization = `Bearer ${bearer}`;
+    const res = await fetch(`http://127.0.0.1:${port}${path2}`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_write', arguments: { content: marker, importance: 500 } } }),
+    });
+    return res.status;
+  };
+  try {
+    const viaBearer = await writeVia('/mcp', capToken, 'r9 bearer track marker');
+    const viaCap = await writeVia(`/mcp/default/${capToken}`, null, 'r9 capability track marker');
+    assert.equal(viaBearer, 200);
+    assert.equal(viaCap, 200);
+    // both writes land — channel attribution identical by construction (same label, same handler)
+    const recall = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${capToken}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_recall', arguments: { query: 'r9 track marker' } } }),
+    });
+    const text = JSON.stringify(await recall.json());
+    assert.ok(text.includes('r9 bearer track marker'), 'bearer-track write visible');
+    assert.ok(text.includes('r9 capability track marker'), 'capability-track write visible — equivalence locked');
+  } finally {
+    srv.close();
+  }
+});

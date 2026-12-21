@@ -1488,29 +1488,13 @@ if (invokedDirectly) {
   const homeIdx = process.argv.indexOf('--home');
   const home = homeIdx >= 0 ? process.argv[homeIdx + 1] : defaultHome();
   if (process.argv.includes('--http')) {
-    const flagVal = (name: string): string | undefined => {
-      const i = process.argv.indexOf(name);
-      return i >= 0 ? process.argv[i + 1] : undefined;
-    };
-    const port = Number(flagVal('--port') ?? '8710');
-    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-      console.error('memory-mcp: --port must be a valid TCP port');
-      process.exit(1);
-    }
-    const host = flagVal('--host') ?? '127.0.0.1';
-    const { serveMemoryMcpHttp } = await import('./mcp-http.js');
-    const allowedHosts = process.argv
-      .map((a, i) => (a === '--allowed-host' ? process.argv[i + 1] : null))
-      .filter((x): x is string => typeof x === 'string');
-    serveMemoryMcpHttp({
-      home,
-      port,
-      host,
-      tokenFile: flagVal('--token-file'),
-      plaintextAck: process.argv.includes('--i-know-its-plaintext'),
-      allowedHosts,
-    });
-  } else {
-    serveMemoryMcp(home);
+    // circular-import deadlock repair: the old `--http` branch dynamically imported
+    // mcp-http.js, which statically imports this module — a top-level-await cycle
+    // whose import never settles (the process hung silently). The HTTP launcher now
+    // lives in its own binary with a one-way dependency arrow.
+    console.error('memory-mcp: --http moved to the memory-mcp-http binary (circular-import deadlock repair).');
+    console.error('  run: memory-mcp-http --home <dir> [--port 8710] [--host 127.0.0.1] [--token-file <f>] [--allowed-host <h>]...');
+    process.exit(1);
   }
+  serveMemoryMcp(home);
 }

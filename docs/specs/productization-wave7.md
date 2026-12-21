@@ -12,7 +12,7 @@
 
 ## P-B 内置 StreamableHTTP 远程 MCP
 
-1. **传输**：MCP SDK 官方 StreamableHTTP transport，`memory-mcp --http --port <p>`。默认 bind 127.0.0.1，跨机暴露必须显式 `--host`。
+1. **传输**：MCP SDK 官方 StreamableHTTP transport，`memory-mcp-http --port <p>`。默认 bind 127.0.0.1，跨机暴露必须显式 `--host`。
 2. **通道认证**：token 制。支持 `--token-label <name>`：每 label 独立 token 且在 pin 注册表登记独立条目 `remote-mcp-host-<label>`——**审计归因粒度=label**（round-1 M2修：单token单身份构造性归因塌陷，operator 不 label 才退化单条目）。token 支持文件形式 0600 权限（--token-file）或启动生成打印一次；两者互斥。无 token 配置=拒绝启动。token 永不进 git 进日志（打印输出除外）。
 3. **信任面裁定（round-1 H1修——机制级封顶不是文档声明）**：
    - 远程调用方无设备身份。所有经远程 MCP 端点的写入，commit proof 由宿主设备私钥代签，proof 内携带 delegation cert，cert 的 scope 增加通道标记 `channel_class: 'remote-mcp'` 与 `channel_label`。

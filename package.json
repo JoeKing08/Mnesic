@@ -10,7 +10,8 @@
     "memory-sync": "./dist/src/memory/memory-sync.js",
     "memory-mcp": "./dist/src/memory/mcp-server.js",
     "memory-delegate-init": "./dist/src/memory/delegate-init.js",
-    "memory-attest": "./dist/src/memory/memory-attest.js"
+    "memory-attest": "./dist/src/memory/memory-attest.js",
+    "memory-mcp-http": "./dist/src/memory/mcp-http-server.js"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
