@@ -29,6 +29,7 @@ import { loadOrCreateDeviceIdentity } from './crypto-keys.js';
 import { bootstrapInstance, signAsInstance } from '../../memory/instance-cert.js';
 import { PRESENCE_WINDOW_MS } from '../../memory/presence.js';
 import type { BootstrappedInstance } from '../../memory/instance-cert.js';
+import { loadSpaceLocations } from './space-locations.js';
 
 /** federation.json shape (signed §3/§3.5): per-(bank, peer) closed-set replication.
  *  A bank absent from every peer's banks list replicates NOWHERE — default closed */
@@ -81,11 +82,18 @@ function bankRoot(homeDir: string, bank: string): string {
  *  locally and what any peer declares (closed set on both sides) */
 function localBanks(homeDir: string): string[] {
   const spacesDir = path.join(homeDir, 'namespaces', 'memory', 'spaces');
-  try {
-    return fs.readdirSync(spacesDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
-  } catch {
-    return [];
-  }
+  const onDisk = (() => {
+    try {
+      return fs.readdirSync(spacesDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+    } catch {
+      return [];
+    }
+  })();
+  // bank-sovereignty §3: externally-placed banks do not appear in the home dir listing —
+  // the registry is the enumeration authority for them, or replication scope silently
+  // excludes the loudest operator decision (patch: replication follows registration).
+  const external = Object.keys(loadSpaceLocations(homeDir));
+  return [...new Set([...onDisk, ...external])];
 }
 
 interface WireBatch {

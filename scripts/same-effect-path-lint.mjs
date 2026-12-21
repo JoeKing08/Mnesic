@@ -43,7 +43,7 @@ const REGISTRY = [
     gate: 'loadCommitIntentProof',
     gateHome: 'src/memory/trust.ts',
     rawReadPatterns: [/\.finalized\.json/, /parseCertFilePayload/],
-    exempt: ['src/profile/local-offline/committed-cert.ts', 'src/profile/local-offline/txn-engine.ts', 'src/profile/local-offline/replication.ts', 'src/profile/local-offline/sync-package.ts', 'src/memory/activation.ts', 'src/profile/local-offline/trust-evidence.ts', 'src/profile/migration.ts', 'src/profile/online-consensus/profile.ts', 'src/profile/shared-log-cloud-object/profile.ts', 'src/profile/low-latency-directory/hot-path-session.ts'],
+    exempt: ['src/profile/local-offline/committed-cert.ts', 'src/profile/local-offline/txn-engine.ts', 'src/profile/local-offline/replication.ts', 'src/profile/local-offline/sync-package.ts', 'src/memory/activation.ts', 'src/profile/local-offline/trust-evidence.ts', 'src/profile/migration.ts', 'src/profile/online-consensus/profile.ts', 'src/profile/shared-log-cloud-object/profile.ts', 'src/profile/low-latency-directory/hot-path-session.ts', 'src/memory/bank.ts', 'src/memory/relocate.ts'],
     exemptReason: 'cert machinery homes + transport carriers (pipe hauls bytes, never consumes semantics — verified at ingest boundary)',
   },
   {
@@ -94,6 +94,8 @@ export const EXEMPTION_SCARS = [
   { file: 'src/memory/mcp-server.ts', reason: 'consumes delegation certs exclusively through loadDelegation typed loader', expires_if: null },
   { file: 'src/memory/mcp-http.ts', reason: 'wave-7 P-B — consumes exclusively through loadRemoteChannel typed loader', expires_if: null },
   { file: 'src/memory/memory-sync.ts', reason: 'remote-init is the cert birth ceremony — writes never consumes', expires_if: null },
+  { file: 'src/memory/bank.ts', reason: 'wave-B relocation export — byte-preserving transport carrier: artifact bytes hauled verbatim for cross-space custody transfer, never consumed at the read site; ALL trust semantics verification lands in MemoryBank.relocationProofOverride (bank.ts) cryptographic walk — exemption without pointer is indulgence without parish', expires_if: null },
+  { file: 'src/memory/relocate.ts', reason: 'wave-B relocation ceremony — same transport-carrier nature as bank.ts export path: bytes moved house, semantics never consumed at the read site; verification lands in MemoryBank.relocationProofOverride (bank.ts)', expires_if: null },
   { file: 'src/profile/local-offline/orchestration.ts', reason: 'downstream of gate by construction — verifyWitness IS verifyAckWitness', expires_if: null },
 ];
 

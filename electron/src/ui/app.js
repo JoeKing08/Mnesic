@@ -9,7 +9,7 @@ document.querySelectorAll('nav button').forEach((b) => {
     // lazy-hydrate interactive pages on first activation
     if (window.pageModules && !page.dataset.hydrated) {
       page.dataset.hydrated = '1';
-      const map = { init: 'initWizardPage', cluster: 'clusterPage', connect: 'connectPage', harvest: 'harvestPage', browse: 'browsePage' };
+      const map = { init: 'initWizardPage', cluster: 'clusterPage', connect: 'connectPage', harvest: 'harvestPage', browse: 'browsePage', adopt: 'adoptPage' };
       const fn = window.pageModules[map[b.dataset.page]];
       if (fn) {
         const mount = page.querySelector('.card') || page;

@@ -68,6 +68,7 @@ import {
   type LocalDeviceIdentity,
   type LocalMachineIdentity,
 } from './crypto-keys.js';
+import { resolveSpaceRoot, assertExternalRootPresent } from './space-locations.js';
 import { isOpaqueBinary, SlidingWindowRedactor } from './redaction.js';
 import { GlobalConfirmationNonceStore, STATE_SCHEMA_DDL, StateStore, SystemClock } from './state-store.js';
 import { assessTierDelivery, LOCAL_OFFLINE_TIER_CAPABILITIES } from './tier-capability.js';
@@ -1445,7 +1446,9 @@ export class SpaceDirLayout {
   ) {
     assertSafeIdentifier('namespace_id', namespaceId);
     assertSafeIdentifier('space_id', spaceId);
-    this.rootDir = path.join(homeDir, 'namespaces', namespaceId, 'spaces', spaceId);
+    // bank-sovereignty v1 §3: operator-placed external roots redirect here — the single
+    // point every path derives from, so replication/fsck/store all inherit redirection free.
+    this.rootDir = resolveSpaceRoot(homeDir, namespaceId, spaceId);
   }
 
   get namespaceDir(): string {
@@ -1729,6 +1732,10 @@ export class LocalOfflineEngine {
   }
 
   openStore(namespaceId: string, spaceId: string): StateStore {
+    // bank-sovereignty §3 patch: a registry-redirected external root that does not exist is
+    // a LOUD operator-visible failure — never a silent empty rebuild. Checked before layout
+    // derivation so the failure precedes any directory creation.
+    assertExternalRootPresent(this.homeDir, spaceId);
     const layout = this.getLayout(namespaceId, spaceId);
     const isGenesisSpace =
       !fs.existsSync(layout.dbPath) &&

@@ -194,7 +194,7 @@ function startChain() {
   // console exists to eliminate (GUI honesty contract: every failure reaches the surface)
   child.on('error', (err) => {
     chainState.child = null;
-    chainState.lastError = 'spawn failed: ' + err.message + ' — check THP-node runtime availability (MNS_NODE env or bundled runtime)';
+    chainState.lastError = 'spawn failed: ' + err.message + ' — check node runtime availability (MNS_NODE env or bundled runtime)';
     broadcastChain();
   });
   child.on('exit', (code) => {
@@ -253,6 +253,10 @@ function runSync(verb, extraArgs) {
   });
 }
 
+ipcMain.handle('dialog:pick-directory', async () => {
+  const r = await dialog.showOpenDialog({ properties: ['openDirectory'] });
+  return r.canceled ? null : r.filePaths[0];
+});
 ipcMain.handle('sync:run', (_e, verb, extraArgs) => runSync(verb, Array.isArray(extraArgs) ? extraArgs : []));
 ipcMain.handle('home:path', () => homeDir());
 ipcMain.handle('home:exists', () => fs.existsSync(homeDir()));

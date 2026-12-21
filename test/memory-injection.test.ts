@@ -581,19 +581,23 @@ test('campaign-2 round-18: postdated recorded_at buys no freshness — manipulat
     memory_id: id, revision: 1, content: '花生酱过敏会危及生命 uniqueprobe', category: 'health',
     importance: 800, tags: [] as string[], recorded_at, valid_from: null, valid_to: null,
   });
-  const nowIso = new Date().toISOString();
-  const honest = mk(nowIso, 'honest1');
-  const postdated = mk(new Date(Date.now() + 365 * 24 * 3600_000).toISOString(), 'evil1');
-  const honestRanked = rankForInput([honest as never], '花生酱过敏', { topK: 1 });
-  const evilRanked = rankForInput([postdated as never], '花生酱过敏', { topK: 1 });
+  // pin the clock through the testability seam — a drifting wall clock made this probe
+  // flaky (1e-11 float noise breaking strict equality); the doctrine under test is
+  // deterministic given a fixed now, and the seam exists exactly for this.
+  const pinnedNow = Date.now();
+  const opts = { topK: 1, nowMs: pinnedNow };
+  const honest = mk(new Date(pinnedNow).toISOString(), 'honest1');
+  const postdated = mk(new Date(pinnedNow + 365 * 24 * 3600_000).toISOString(), 'evil1');
+  const honestRanked = rankForInput([honest as never], '花生酱过敏', opts);
+  const evilRanked = rankForInput([postdated as never], '花生酱过敏', opts);
   assert.ok(honestRanked.length === 1 && evilRanked.length === 1);
   assert.ok(
     compareRank(evilRanked[0].score, honestRanked[0].score) >= 0,
     'postdating must be a bad trade — manipulation evidence never outranks honest freshness',
   );
   // inside the honest skew window drift is tolerated, not punished — gradient not zero-tolerance
-  const slightDrift = mk(new Date(Date.now() + 5 * 60 * 1000).toISOString(), 'drift1');
-  const driftRanked = rankForInput([slightDrift as never], '花生酱过敏', { topK: 1 });
+  const slightDrift = mk(new Date(pinnedNow + 5 * 60 * 1000).toISOString(), 'drift1');
+  const driftRanked = rankForInput([slightDrift as never], '花生酱过敏', opts);
   assert.equal(
     compareRank(driftRanked[0].score, honestRanked[0].score),
     0,

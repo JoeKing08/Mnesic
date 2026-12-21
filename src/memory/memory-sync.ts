@@ -24,12 +24,15 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
+import { DatabaseSync } from 'node:sqlite';
 import { exportSyncPackage, importSyncPackage } from '../profile/local-offline/sync-package.js';
 import { runActivationScan, genesisAssessment, recordGenesisCeremony, activationIgnition } from './activation.js';
 import { memoryRegistry } from './schema.js';
 import { erasurePetitionBinding, MemoryBank } from './bank.js';
 import { keyDistributionCycle } from './rewrap.js';
 import { StreamStore } from './stream-store.js';
+import { relocateMemory, resumeRelocations } from './relocate.js';
+import { loadSpaceLocations, saveSpaceLocations } from '../profile/local-offline/space-locations.js';
 
 // ─── wave-8 hole-A: export-side wrap destruction obligation registry ──────────
 // Shape: one JSON registry per home dir. Entries never auto-expire into destruction —
@@ -117,6 +120,13 @@ function arg(args: string[], name: string): string | undefined {
 
 function openBank(homeDir: string): { engine: LocalOfflineEngine; bank: MemoryBank } {
   const engine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
+  // bank-sovereignty §5-2: crash replay — open relocate intents resume forward at every
+  // startup. loud failure surface: a stuck intent must be operator-visible, never silent.
+  try {
+    const rr = resumeRelocations(engine);
+    if (rr.resumed > 0) console.error(`mns: resumed ${rr.resumed} interrupted relocation(s) to completion`);
+    for (const f of rr.failed) console.error(`mns: RELOCATION INTENT ${f.op_id} STUCK — ${f.error} (ledger: relocate-ledger.jsonl — inspect before retrying)`);
+  } catch { /* replay failure never blocks the CLI itself */ }
   return { engine, bank: new MemoryBank(engine) };
 }
 
@@ -133,11 +143,125 @@ async function main(): Promise<void> {
     console.log('usage: mns sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt'].includes(verb)) fail(`unknown verb: ${verb}`);
   // wave-8: stale wrap-destruction obligations print on every invocation — the warning
   // surface is mechanical, closure remains the operator's ritual (export-clean).
   warnStaleObligations(home);
 
+  if (verb === 'adopt') {
+    // bank-sovereignty §4 adoption ceremony: unilateral fencing takeover for a copied/moved home.
+    // The zombie-split-brain shape: the same device identity committing on two machines at once.
+    // Old machine dead-or-alive is IRRELEVANT by design (round-1 bite-6: the ceremony must not
+    // depend on the old machine cooperating — reinstalled OS means the old one is simply gone).
+    const idFile = path.join(home, 'device-identity');
+    const keysDir = path.join(home, 'memory-keys');
+    const spacesRoot = path.join(home, 'namespaces', 'memory', 'spaces');
+    const inventory: string[] = [];
+    if (!fs.existsSync(idFile) && !fs.existsSync(`${idFile}.json`)) inventory.push('device-identity MISSING — this is not an adoptable home');
+    if (!fs.existsSync(keysDir)) inventory.push('memory-keys MISSING — memories present would be undecryptable shells');
+    const spacesOnDisk = fs.existsSync(spacesRoot) ? fs.readdirSync(spacesRoot, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : [];
+    const external = Object.keys(loadSpaceLocations(home));
+    const allSpaces = [...new Set([...spacesOnDisk, ...external])];
+    if (allSpaces.length === 0) inventory.push('no memory banks found — nothing to adopt');
+    if (inventory.length > 0) {
+      console.error('adoption preflight FAILED:');
+      for (const line of inventory) console.error(`  - ${line}`);
+      process.exit(1);
+    }
+    console.log(`adoption preflight: device identity present, keys present, banks: ${allSpaces.join(', ')}`);
+    if (arg(args, 'dry-run')) {
+      // preflight-only mode for the GUI wizard: report what WOULD be adopted, touch nothing
+      console.log('dry-run: no fencing writes performed — rerun without --dry-run to execute the takeover');
+      return;
+    }
+    // fencing takeover: bump every bank's global fencing epoch by a wide margin — any zombie
+    // instance still holding the old epoch fails its next commit loudly (stale fencing_epoch),
+    // and the takeover is unilateral: no cooperation from the old machine needed.
+    const locations = loadSpaceLocations(home);
+    let bumped = 0;
+    for (const space of allSpaces) {
+      const root = locations[space] ?? path.join(spacesRoot, space);
+      const dbPath = path.join(root, 'state.sqlite');
+      if (!fs.existsSync(dbPath)) { console.error(`  - ${space}: state.sqlite absent at ${root} — skipped loudly`); continue; }
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.prepare("INSERT INTO meta(key, value) VALUES ('global_fencing_epoch', '0') ON CONFLICT(key) DO NOTHING").run();
+        const row = db.prepare("SELECT value FROM meta WHERE key = 'global_fencing_epoch'").get() as { value: string };
+        const next = Number(row.value) + 1000;
+        db.prepare("UPDATE meta SET value = ? WHERE key = 'global_fencing_epoch'").run(String(next));
+        bumped += 1;
+        console.log(`  - ${space}: fencing epoch ${row.value} -> ${next} (zombie invalidation margin)`);
+      } finally { db.close(); }
+    }
+    console.log(`adoption complete: ${bumped} bank(s) fencing-transferred unilaterally. this machine is now the sole legitimate writer.`);
+    console.log('note: if the old machine is still alive and running the daemon, STOP IT — fencing invalidates its future commits but a running zombie is still an operational hazard');
+    return;
+  }
+  if (verb === 'rehome') {
+    // bank-sovereignty §3 operator ceremony: re-point a bank at an external location.
+    // Conservative shape: copy byte-tree -> verify file count+bytes -> update registry ->
+    // retire the source by rename (never delete — operator deletes by hand after inspecting).
+    const space = arg(args, 'space');
+    const to = arg(args, 'to');
+    if (!space) fail('rehome requires --space <spaceId>');
+    if (!to || !path.isAbsolute(to)) fail('rehome requires --to <absolute path> — silent placement is silent loss');
+    const locations = loadSpaceLocations(home);
+    const currentRoot = locations[space] ?? path.join(home, 'namespaces', 'memory', 'spaces', space);
+    if (!fs.existsSync(currentRoot)) fail(`space '${space}' not found at ${currentRoot} — nothing to move`);
+    if (fs.existsSync(to) && fs.readdirSync(to).length > 0) fail(`target ${to} exists and is non-empty — refusing to merge into unknown content`);
+    fs.mkdirSync(to, { recursive: true });
+    const countBytes = (root: string): { files: number; bytes: number } => {
+      let files = 0, bytes = 0;
+      const walk = (dir: string): void => {
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          const p2 = path.join(dir, e.name);
+          if (e.isDirectory()) walk(p2);
+          else { files += 1; bytes += fs.statSync(p2).size; }
+        }
+      };
+      walk(root);
+      return { files, bytes };
+    };
+    const before = countBytes(currentRoot);
+    fs.cpSync(currentRoot, to, { recursive: true });
+    const after = countBytes(to);
+    if (before.files !== after.files || before.bytes !== after.bytes) {
+      fail(`copy verification FAILED — source ${before.files} files/${before.bytes}B vs target ${after.files} files/${after.bytes}B; registry untouched, investigate before retrying`);
+    }
+    locations[space] = to;
+    saveSpaceLocations(home, locations);
+    // retire source by rename — never delete operator data mechanically
+    const retired = `${currentRoot}.retired-${Date.now()}`;
+    // only rename when the source is inside home (external sources are the operator's own filesystem business)
+    if (!loadSpaceLocations(home)[space] || currentRoot.startsWith(path.join(home, 'namespaces'))) {
+      try { fs.renameSync(currentRoot, retired); } catch { /* rename failure is cosmetic — registry already points at the copy */ }
+    }
+    console.log(`rehomed '${space}': ${before.files} files/${before.bytes}B copied+verified to ${to}`);
+    console.log(`registry updated — daemon reads the bank there from now on. source retired at ${retired} (inspect, then delete by hand when confident)`);
+    console.log(`note: memory KEYS stay in home (memory-keys/${space}/) — the external volume carries data, not keys; the volume alone is encrypted dead weight, honestly by design (v1)`);
+    return;
+  }
+  if (verb === 'relocate') {
+    // bank-sovereignty v1 operator ceremony: move a memory's IDENTITY (full revision chain)
+    // between spaces. Never an MCP tool — AI can copy content, only the operator moves identity.
+    const id = arg(args, 'id');
+    const from = arg(args, 'from') ?? 'bank';
+    const to = arg(args, 'to');
+    const reason = arg(args, 'reason') ?? 'operator relocation';
+    if (!id) fail('relocate requires --id <memory_id>');
+    if (!to) fail('relocate requires --to <space> — silent placement is silent loss');
+    const { engine } = openBank(home);
+    try {
+      const res = relocateMemory(engine, id, from, to, reason);
+      console.log(`relocated ${res.memory_id}: ${res.revisions_moved} revision(s) moved ${from} -> ${to} (${res.status})`);
+      if (res.origin_trust_tier) {
+        console.log(`note: origin trust tier was '${res.origin_trust_tier}' — re-executed commits in target derive their own honest tier (round-3 trust-inheritance design open; the tombstone carries the origin tier as evidence)`);
+      }
+    } catch (err) {
+      fail(`relocate failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return;
+  }
   if (verb === 'dump') {
     // xiaoc-signed export design (post-round agenda item 2): export is a MECHANICAL DUMP,
     // never recall — precision questions do not exist on this face. Signed shape:

@@ -11,6 +11,8 @@ export const MEM_WRITE = 'mem:write';
 export const MEM_UPDATE = 'mem:update';
 export const MEM_FORGET = 'mem:forget';
 export const MEM_PENDING_ERASURE = 'mem:pending-erasure';
+export const MEM_RELOCATE = 'mem:relocate';
+export const MEM_RELOCATE_EVIDENCE = 'mem:relocate-evidence';
 export const MEM_PROJECTION = 'mem:projection';
 export const MEM_ENDORSE = 'mem:endorse';
 export const MEM_PRESENCE = 'mem:presence';
@@ -26,6 +28,8 @@ export const MEM_CONTROL_POLICIES = {
   [MEM_UPDATE]: monotonic,
   [MEM_FORGET]: monotonic,
   [MEM_PENDING_ERASURE]: monotonic,
+  [MEM_RELOCATE]: monotonic,
+  [MEM_RELOCATE_EVIDENCE]: monotonic,
   [MEM_PROJECTION]: monotonic,
   [MEM_ENDORSE]: monotonic,
   [MEM_PRESENCE]: monotonic,
@@ -123,6 +127,70 @@ export interface MemPendingErasurePayload {
   delegation_cert?: import('./trust.js').DelegationCertificate;
 }
 
+/**
+ * Relocation tombstone (bank-sovereignty v1 §2 — 同源异义 tombstone family): semantic
+ * "not forgotten — moved to target_space". MUST never be consumed as forget evidence:
+ * forget routes by memory_id to every holding bank and would chase the copy into its
+ * new home. The relocate tombstone lives in the SOURCE space history, replicating with
+ * exactly that space — directed-by-construction to the replicas holding the stale copy.
+ * Trust-gated owner-family at fold time, same acceptance set as forget (relocation is
+ * operator-family power). key_shredded_in_source: the source copy is crypto-shredded —
+ * history bytes stay lossless but undecryptable, the live content lives only in target.
+ */
+export interface MemRelocatePayload {
+  type: 'mem:relocate';
+  memory_id: string;
+  relocated_up_to_revision: number;
+  target_space: string;
+  reason: string;
+  key_shredded_in_source: true;
+  /** original trust tier recorded as EVIDENCE annotation only — display surface, never
+   *  a gating input (tiers derive, they are never asserted). round-3 trust-inheritance
+   *  design pending; until then relocated chains re-derive honestly in target. */
+  origin_trust_tier?: string;
+}
+/**
+ * Relocation evidence bundle (wave-B, bank-sovereignty round-1 signed shape): committed in
+ * the TARGET space at relocation time so it replicates with exactly the space whose memories
+ * it vouches for — federation peers copying only the target still hold the full evidence.
+ * Self-contained single-hop shape: every element verifies under the SOURCE scope directly,
+ * no recursion. Byte-identity is the only content linkage (commit-intent proofs bind txns,
+ * not content): scan-side compares bundle record bytes against committed payload bytes —
+ * mechanical equality or the evidence is void. Contains ciphertext bytes: same protection
+ * level as the target payload itself; after source shred these bytes are same-byte twins
+ * of the target payload — erasure is measured by KEY destruction, never byte copies.
+ */
+export interface MemRelocateEvidencePayload {
+  type: 'mem:relocate-evidence';
+  memory_id: string;
+  source_space: string;
+  /** per-revision original evidence: the payload bytes as committed in source plus the
+   *  original commit-intent proof object and the txn id it binds (source-scope triple). */
+  revisions: Array<{
+    revision: number;
+    original_txn_id: string;
+    original_recorded_at: string;
+    original_payload: Record<string, unknown>;
+    original_commit_proof: Record<string, unknown> | null;
+  }>;
+  /** multi-hop cumulative hop chain (round-2 bite: single-hop termination covers ONE move;
+   *  A->B->C accumulates hops — each hop is the relocate tombstone committed in that hop
+   *  source space, with its own commit proof, verifiable in ITS source scope directly.
+   *  chain continuity: hops[0].source_space == evidence source_space, hops[i].source ==
+   *  hops[i-1].target, final hop target == the space this evidence lives in. cumulative by
+   *  signed ruling: relocation is a rare operator ceremony, linear growth acceptable — the
+   *  alternative (collapsed references) decapitates the chain for partial-replication peers. */
+  hops: Array<{
+    source_space: string;
+    target_space: string;
+    payload: Record<string, unknown>;
+    txn_id: string;
+    commit_proof: Record<string, unknown> | null;
+  }>;
+  /** canonicalization algorithm version pin (round-2 small-bite: evidence validity never
+   *  mortgages itself to a library function never refactoring — version dispatch explicit). */
+  canonical_version: 1;
+}
 export interface MemProjectionPayload {
   type: 'mem:projection';
   projection_id: string;
@@ -162,7 +230,7 @@ export interface MemEndorsePayload {
   endorsed_at: string;
 }
 
-export type MemControlPayload = MemWritePayload | MemUpdatePayload | MemForgetPayload | MemProjectionPayload | MemEndorsePayload | MemPendingErasurePayload;
+export type MemControlPayload = MemWritePayload | MemUpdatePayload | MemForgetPayload | MemProjectionPayload | MemEndorsePayload | MemPendingErasurePayload | MemRelocatePayload | MemRelocateEvidencePayload;
 
 const hex64 = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 const isoOrNull = (v: unknown): boolean =>
@@ -308,7 +376,36 @@ export const MEMORY_RECORD_TYPES: readonly RecordTypeDefinition[] = [
           typeof (payload.delegation_cert as { signature_b64?: unknown }).signature_b64 === 'string'));
     if (!ok) throw new Error('mem:pending-erasure requires a structurally valid payload');
   }) as never),
-  memControl<MemProjectionPayload>(MEM_PROJECTION, ((payload: MemProjectionPayload): void => {
+  memControl<MemRelocatePayload>(MEM_RELOCATE, ((payload: MemRelocatePayload): void => {
+    const ok =
+      payload.type === MEM_RELOCATE &&
+      boundedString(payload.memory_id, 128) &&
+      /^[A-Za-z0-9_-]+$/.test(payload.memory_id) &&
+      Number.isSafeInteger(payload.relocated_up_to_revision) && payload.relocated_up_to_revision >= 1 &&
+      boundedString(payload.target_space, 128) &&
+      /^[A-Za-z0-9_-]+$/.test(payload.target_space) &&
+      boundedString(payload.reason, 512) &&
+      payload.key_shredded_in_source === true &&
+      (payload.origin_trust_tier === undefined || boundedString(payload.origin_trust_tier, 64));
+    if (!ok) throw new Error('mem:relocate requires a structurally valid relocate payload');
+  }) as never),  memControl<MemRelocateEvidencePayload>(MEM_RELOCATE_EVIDENCE, ((payload: MemRelocateEvidencePayload): void => {
+    const ok =
+      payload.type === MEM_RELOCATE_EVIDENCE &&
+      boundedString(payload.memory_id, 128) &&
+      /^[A-Za-z0-9_-]+$/.test(payload.memory_id) &&
+      boundedString(payload.source_space, 128) &&
+      Array.isArray(payload.revisions) && payload.revisions.length > 0 && payload.revisions.length <= 4096 &&
+      payload.revisions.every(
+        (r) => Number.isSafeInteger(r?.revision) && r.revision >= 1 &&
+          boundedString(r?.original_txn_id, 256) &&
+          typeof r?.original_recorded_at === 'string' &&
+          typeof r?.original_payload === 'object' && r.original_payload !== null,
+      ) &&
+      Array.isArray(payload.hops) && payload.hops.length > 0 && payload.hops.length <= 64 &&
+      payload.hops.every((h) => boundedString(h?.source_space, 128) && boundedString(h?.target_space, 128) && typeof h?.payload === 'object' && boundedString(h?.txn_id, 256)) &&
+      payload.canonical_version === 1;
+    if (!ok) throw new Error('mem:relocate-evidence requires a structurally valid evidence payload');
+  }) as never),  memControl<MemProjectionPayload>(MEM_PROJECTION, ((payload: MemProjectionPayload): void => {
     const ok =
       payload.type === MEM_PROJECTION &&
       boundedString(payload.projection_id, 128) &&

@@ -1,5 +1,8 @@
 # Mnesic 架构基线
 
+> **历史基线（envelope 时代）**：本文是 wave 赛制时期的架构基线，混合了已归档的信封时代设计与仍存活的机制。新人入口是 `docs/specs/kernel-overview.md`（内核总览），现状精确描述以总览+各 spec 的 probe 锁为准。本文保留作考古证据，其中与现状矛盾的段落以现状为准。
+
+
 > **档案性质声明**：本文档为设计史档案，非现行规范。第 1–10 章描述的信封时代交互契约（adopt/reconcile/粘贴信封）已废弃；第 11–12 章是记忆库立项与黑板协作转型的历史立项文件，其活教义已由 probe 锚定的实现总结文档继承（`docs/specs/stream-memory-v03.md`、`docs/specs/memory-autopilot-v1.md`）、现行架构现状见 `docs/ARCHITECTURE.md`。历史不改写——本文档内容冻结于立项之时，阅读时以现行实现总结为准。
 
 

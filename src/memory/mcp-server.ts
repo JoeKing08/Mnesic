@@ -622,6 +622,7 @@ export function warmEmbedCache(homeDir: string | undefined, texts: readonly stri
 import { TurnStaging } from './turn-staging.js';
 import { distillTranscript } from './distiller.js';
 import { StreamStore, sweepStreamTtl } from './stream-store.js';
+import { resumeRelocations } from './relocate.js';
 import { beaconForSession, isLegalBeacon, beaconLookup, settledBeacon, settleBeacon, listBeacons } from './beacons.js';
 
 // proto2: one staging machine per server process (scaling assumption: single-process
@@ -841,6 +842,17 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
     }
   };
   recoverStreamContinuations();
+  // bank-sovereignty §5-2: relocate intent crash replay at daemon ignition — same discipline
+  // as continuation recovery: delay-never-death, loud failure, the ledger never evaporates.
+  if (engine) {
+    try {
+      const rr = resumeRelocations(engine);
+      if (rr.resumed > 0) console.error(`mns mcp: resumed ${rr.resumed} interrupted relocation(s) to completion`);
+      for (const f of rr.failed) console.error(`mns mcp: RELOCATION INTENT ${f.op_id} STUCK — ${f.error}`);
+    } catch (err) {
+      console.error(`mns mcp: relocation replay error (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   setTimeout(() => fireDueDistillation(), 0); // recovered continuations ignite at birth (deferred past factory init — const helpers below are TDZ until then)
   const stagingWithTimer = staging as TurnStaging & { __idleTimer?: ReturnType<typeof setInterval>; __fireFns?: Set<() => void> };
   if (!stagingWithTimer.__fireFns) stagingWithTimer.__fireFns = new Set();
@@ -2513,6 +2525,9 @@ export function serveMemoryMcp(homeDir: string): void {
  */
 const BACKFILL_RITUAL = `You are performing a memory backfill ritual. Follow these steps EXACTLY in order. Each step is one action. Do not skip steps. Do not improvise.
 
+STEP 0 — acquire your write beacon (mandatory — the write interlock refuses beaconless writes).
+Call memory_turn once with turn_seq 1, user_msg_digest "backfill ritual start", user_msg "memory backfill ritual begins". The response contains a beacon field — hold onto it. Every memory_write you make in this ritual MUST include that beacon. If memory_turn fails, STOP and report the failure — do not attempt writes.
+
 STEP 1 — list your memory channels.
 Write down a numbered list of every memory source you can access right now. Examples: your vendor memory feature (saved memories about the user), project note files you can read, workspace instruction files, earlier conversation summaries visible to you. Output ONLY the numbered list.
 
@@ -2521,7 +2536,7 @@ Read its contents. If you cannot access it, mark it SKIPPED and move to the next
 
 STEP 3 — extract facts one at a time.
 For EACH discrete durable fact in the current channel (user preferences, personal facts, decisions, project directions):
-- call memory_write with the fact as content
+- call memory_write with the fact as content AND the beacon from STEP 0
 - set tags to ["backfill", "<channel-name>"]
 - set importance: cap at 800 (birth writes physically cannot exceed 800 — critical facts are upgraded in a second stage); health/safety facts the user stated get 800, explicit decisions 700-800, preferences 400-700, else 300. Keep a list of every health/safety fact you wrote
 One memory_write call per fact. Do not batch. Do not merge facts.

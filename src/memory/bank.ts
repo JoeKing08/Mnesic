@@ -6,7 +6,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { newId, sha256Hex } from '../core/canonical.js';
+import { canonicalJson, newId, sha256Hex } from '../core/canonical.js';
 import { SCHEMA_VERSION, type ControlRecord, type LineageAnchor } from '../core/types.js';
 import { CommitConflictError, FencingViolationError, type LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
 import {
@@ -17,6 +17,8 @@ import {
   MEM_PENDING_ERASURE,
   MEM_PROJECTION,
   MEM_ENDORSE,
+  MEM_RELOCATE,
+  MEM_RELOCATE_EVIDENCE,
   MEM_UPDATE,
   MEM_WRITE,
   type MemControlPayload,
@@ -24,6 +26,8 @@ import {
   type MemPendingErasurePayload,
   type MemProjectionPayload,
   type MemEndorsePayload,
+  type MemRelocatePayload,
+  type MemRelocateEvidencePayload,
   type MemWritePayload,
 } from './schema.js';
 import {
@@ -41,7 +45,8 @@ import {
   type MemoryTrustTier,
 } from './trust.js';
 import { arbitrateWildFork } from './arbitration.js';
-import { loadOrCreateDeviceIdentity, loadTrustedDeviceKeys, pinTrustedDeviceKey, verifyCanonicalObjectSignature } from '../profile/local-offline/crypto-keys.js';
+import { loadOrCreateDeviceIdentity, loadTrustedDeviceKeys, pinTrustedDeviceKey, verifyCanonicalObjectSignature, verifyCommitIntentProofCryptographicBinding } from '../profile/local-offline/crypto-keys.js';
+import { assertExternalRootPresent } from '../profile/local-offline/space-locations.js';
 
 export class MemoryConflictError extends Error {
   constructor(memoryId: string, revisions: number[]) {
@@ -55,6 +60,10 @@ export class MemoryConflictError extends Error {
 export interface MemoryEntry {
   /** Bank space this entry lives in — set on every scan/read result (multi-bank federation primitive). */
   space_id?: string;
+  /** Set when this memory has been relocated out of THIS space (bank-sovereignty v1): the
+   *  live copy now lives in the named target space. Evidence annotation on history/include
+   *  surfaces — relocated memories never serve as live entries in the source space. */
+  relocated_to?: string;
   /** True when the chain has divergent duplicate revisions — the entry is conflict evidence, not truth. */
   conflicted?: boolean;
   /** Derived-at-scan-time trust tier — evidence, never a stored claim (§11.5 inv.7 design). */
@@ -303,6 +312,9 @@ export class MemoryBank {
     this.namespaceId = options.namespaceId ?? MEMORY_NAMESPACE;
     this.spaceId = options.spaceId ?? MEMORY_DEFAULT_SPACE;
     this.keys = new MemoryKeyStore(this.engine.homeDir);
+    // bank-sovereignty §3 open-time loud discipline: an externally-registered bank whose
+    // root is absent fails the bank's birth, never silently rebuilds empty downstream.
+    assertExternalRootPresent(this.engine.homeDir, this.spaceId);
     // self-pin (proto1 trust-inversion root cause): possession of this home IS the root of
     // trust for the owner device — requiring a manual ceremony to pin one's own key in one's
     // own home inverted provenance (own writes scanning at unverified_import, below imported
@@ -490,6 +502,14 @@ export class MemoryBank {
     // even forget cannot remove the bytes. Memory entries are facts, not file storage.
     assertMemoryContentSize(spec.content);
     const memoryId = spec.memory_id ?? newId('mem', 12);
+    // bank-sovereignty v1: a relocated-out memory must never silently resurrect in the
+    // source space — the write belongs in the relocation target. Loud evidence beats quiet split-brain.
+    {
+      const rel = this.fold().relocated.get(memoryId);
+      if (rel) {
+        throw new Error(`memory ${memoryId} has been relocated to space '${rel.target_space}' — write there, or relocate it back; silent resurrection in the vacated space is split-brain`);
+      }
+    }
     if (spec.memory_id !== undefined) {
       // caller-generated id semantics: identical rewrite is an idempotent no-op;
       // divergent rewrite is refused as name-rot evidence
@@ -584,6 +604,12 @@ export class MemoryBank {
     spec: Partial<MemoryWriteSpec> & { content: string },
     internal?: { ceremonyCompletion?: boolean },
   ): { memory_id: string; revision: number; txn_id: string } {
+    {
+      const rel = this.fold().relocated.get(memoryId);
+      if (rel) {
+        throw new Error(`memory ${memoryId} has been relocated to space '${rel.target_space}' — update there; writing into the vacated space is split-brain`);
+      }
+    }
     const current = this.read(memoryId);
     if (!current) {
       throw new Error(`cannot update ${memoryId} — memory is missing or forgotten`);
@@ -670,6 +696,210 @@ export class MemoryBank {
     return { memory_id: memoryId, revision, txn_id: res.txn_id };
   }
 
+  /**
+   * wave-B forgery-resistant relocation-evidence validation (round-1 signed probe triad):
+   * ① the evidence record's own commit must derive owner-family (a foreign replica cannot
+   *   vouch relocation evidence — same gate class as the tombstone itself)
+   * ② every cryptographic proof inside verifies on its own mathematics, in SOURCE scope,
+   *   single-hop — no recursion (the tombstone proof binds the source triple directly)
+   * ③ byte-identity: the bundle's original payload must canonical-match the committed
+   *   payload in THIS space — equality is the only content linkage (proofs bind txns).
+   * Returns the original commit-intent proof state for derivation, or null (evidence void
+   * — the entry then derives on its local commit honestly, never silently upgraded).
+   */
+  private relocationProofOverride(
+    memoryId: string,
+    revision: number,
+    committedPayload: MemWritePayload,
+    folded: { relocateEvidence: Array<{ payload: MemRelocateEvidencePayload; commit_txn_id: string; recorded_at: string }> },
+    proofCache: Map<string, ReturnType<typeof loadCommitIntentProof>>,
+    trustedKeys: readonly import('../core/types.js').TrustedDeviceKey[],
+  ): { proofState: ReturnType<typeof loadCommitIntentProof>; originalRecordedAt: string; sourceSpace: string } | null {
+    const ev = folded.relocateEvidence.find(
+      (e) => e.payload.memory_id === memoryId && e.payload.revisions.some((r) => r.revision === revision),
+    );
+    if (!ev) return null;
+    // ① the vouching record itself must be owner-family — derive WITHOUT override (evidence
+    // records are never relocation-replays themselves, so no recursion is possible)
+    const evTier = this.deriveTrust(ev.commit_txn_id, undefined, null, proofCache, trustedKeys, {
+      memoryId,
+      operationKind: MEM_RELOCATE_EVIDENCE,
+      committedAt: ev.recorded_at,
+    });
+    if (!new Set(['human_authority', 'owner_self', 'owner_delegated']).has(evTier.tier)) return null;
+    const revEvidence = ev.payload.revisions.find((r) => r.revision === revision);
+    if (!revEvidence) return null;
+    // ③ byte-identity — canonical equality or the evidence vouches for OTHER bytes
+    if (canonicalJson(revEvidence.original_payload) !== canonicalJson(committedPayload as unknown as Record<string, unknown>)) return null;
+    // canonical version pin dispatch (round-2): unknown versions never silently validate
+    if ((ev.payload as { canonical_version?: number }).canonical_version !== 1) return null;
+    // ② multi-hop chain walk (round-2 cumulative ruling): every hop must be a relocate
+    // tombstone for THIS memory, cryptographically valid in ITS OWN source scope (single-hop
+    // direct verification — never recursive), and the chain must be continuous from the
+    // evidence's declared origin space to THIS space. Any broken link voids the whole chain.
+    const hops = ev.payload.hops ?? [];
+    if (hops.length === 0) return null;
+    if (hops[0].source_space !== ev.payload.source_space) return null;
+    if (hops[hops.length - 1].target_space !== this.spaceId) return null;
+    for (let i = 0; i < hops.length; i++) {
+      const hop = hops[i];
+      if (i > 0 && hop.source_space !== hops[i - 1].target_space) return null;
+      const hopPayload = hop.payload as unknown as MemRelocatePayload;
+      if (hopPayload.type !== MEM_RELOCATE) return null;
+      if (hopPayload.memory_id !== memoryId) return null;
+      if (hopPayload.target_space !== hop.target_space) return null;
+      if (!hop.commit_proof) return null;
+      const hopProof = hop.commit_proof as unknown as Parameters<typeof verifyCommitIntentProofCryptographicBinding>[0];
+      try {
+        if (!verifyCommitIntentProofCryptographicBinding(hopProof)) return null;
+      } catch { return null; }
+      const hopProofObj = hopProof as unknown as { txn_id?: string; space_id?: string; namespace_id?: string };
+      if (hopProofObj.txn_id !== hop.txn_id) return null;
+      if (hopProofObj.space_id !== hop.source_space) return null;
+      if (hopProofObj.namespace_id !== this.namespaceId) return null;
+    }
+    // ② the revision's own original proof: cryptographic validity + exact source-scope binding
+    if (!revEvidence.original_commit_proof) return null;
+    const origProof = revEvidence.original_commit_proof as unknown as Parameters<typeof verifyCommitIntentProofCryptographicBinding>[0];
+    try {
+      if (!verifyCommitIntentProofCryptographicBinding(origProof)) return null;
+    } catch { return null; }
+    const origProofObj = origProof as unknown as { txn_id?: string; space_id?: string; namespace_id?: string };
+    if (origProofObj.txn_id !== revEvidence.original_txn_id) return null;
+    if (origProofObj.space_id !== ev.payload.source_space) return null;
+    if (origProofObj.namespace_id !== this.namespaceId) return null;
+    return {
+      proofState: { kind: 'valid', proof: origProof as never },
+      originalRecordedAt: revEvidence.original_recorded_at,
+      sourceSpace: ev.payload.source_space,
+    };
+  }
+
+  /** wave-B export: raw chain records with original txn ids and verbatim commit proofs —
+   *  the relocation evidence bundle raw material. */
+  /** wave-B endorsement export: delegation validation in target needs the endorsement
+   *  records the chain's certs were vouched by — they are evidence too, byte-copied with
+   *  the chain or delegation verification collapses across the move. */
+  relocationEndorsementsExport(memoryId: string): Array<{ payload: import('./schema.js').MemEndorsePayload }> {
+    const folded = this.fold();
+    const chain = folded.revisions.get(memoryId) ?? [];
+    const certIds = new Set(
+      chain.map((n) => (n.payload as { delegation_cert?: { cert_id?: string } }).delegation_cert?.cert_id).filter((c): c is string => typeof c === 'string'),
+    );
+    if (certIds.size === 0) return [];
+    return folded.endorsements
+      .filter((e) => certIds.has(e.payload.cert_id))
+      .map((e) => ({ payload: e.payload }));
+  }
+
+  /** wave-B multi-hop: export the existing evidence payload for a memory previously relocated
+   *  INTO this space — the next hop accumulates onto this chain rather than starting fresh. */
+  relocationEvidenceExport(memoryId: string): MemRelocateEvidencePayload | null {
+    const folded = this.fold();
+    const ev = folded.relocateEvidence.find((e) => e.payload.memory_id === memoryId);
+    return ev ? ev.payload : null;
+  }
+
+  relocationExport(memoryId: string): {
+    revisions: Array<{
+      revision: number;
+      payload: MemWritePayload;
+      txn_id: string;
+      recorded_at: string;
+      commit_proof: Record<string, unknown> | null;
+    }>;
+  } | null {
+    const folded = this.fold();
+    const chain = folded.revisions.get(memoryId);
+    if (!chain || chain.length === 0) return null;
+    const layout = this.engine.getLayout(this.namespaceId, this.spaceId);
+    return {
+      revisions: chain.map((n) => {
+        let proof: Record<string, unknown> | null = null;
+        try {
+          const certPath = `${layout.rootDir}/transactions/committed/${n.commit_txn_id}.finalized.json`;
+          const raw = JSON.parse(fs.readFileSync(certPath, 'utf8')) as { certificate?: { commit_intent_proof?: Record<string, unknown> } };
+          proof = raw.certificate?.commit_intent_proof ?? null;
+        } catch { proof = null; }
+        return {
+          revision: n.payload.revision,
+          payload: n.payload,
+          txn_id: n.commit_txn_id,
+          recorded_at: n.recorded_at,
+          commit_proof: proof,
+        };
+      }),
+    };
+  }
+
+  /** wave-B import: commit the original payload bytes verbatim into THIS space (same
+   *  memory_id, same ciphertext, same every byte) — then the evidence record. Idempotent
+   *  per revision via the caller-side scan guard in relocate.ts. */
+  relocationImport(memoryId: string, originalPayloads: MemWritePayload[]): { txn_id: string } {
+    return this.commitMemRecords(originalPayloads as never);
+  }
+
+  /** wave-B evidence commit: the vouching record, operator-signed in target. */
+  relocationEvidenceCommit(evidence: MemRelocateEvidencePayload): { txn_id: string } {
+    return this.commitMemRecords([evidence as never]);
+  }
+
+  /** raw key file bytes for relocation copy (wave-B key mv — never rewrap: the at-rest
+   *  key is an unwrapped 32-byte file, moving it is byte copying, zero cryptographic operations). */
+  relocationKeyCopyTo(memoryId: string, targetSpaceId: string): void {
+    const key = this.keys.readKey(this.spaceId, memoryId);
+    const targetDir = path.join(this.engine.homeDir, 'memory-keys', targetSpaceId);
+    fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(targetDir, `${memoryId}.key`), key, { mode: 0o600 });
+  }
+  /**
+   * Relocation tombstone commit (bank-sovereignty v1 §2) — the operator-ceremony half of
+   * relocateMemory() in relocate.ts. Semantics 'not forgotten — moved to target_space':
+   * the record lives in THIS (source) space's history and replicates with exactly this
+   * space, which is directed-by-construction to the replicas holding the stale copy.
+   * NEVER route this through forget machinery — forget is global-by-id and would chase
+   * the copy into its new home (同源异义 tombstone). The shred here is best-effort at
+   * commit time; the self-executing shred at every scan is the invariant that completes
+   * it after crashes (same charter as forget).
+   */
+  relocateTombstone(
+    memoryId: string,
+    relocatedUpToRevision: number,
+    targetSpace: string,
+    reason: string,
+    originTrustTier?: string,
+  ): { txn_id: string; already_relocated: boolean } {
+    const { revisions, forgotten, relocated } = this.fold();
+    const existing = relocated.get(memoryId);
+    if (existing) {
+      if (existing.target_space === targetSpace) {
+        this.keys.shredKey(this.spaceId, memoryId); // crash-gap completion, same as forget idempotency
+        return { txn_id: 'idempotent-noop', already_relocated: true };
+      }
+      throw new Error(
+        `memory ${memoryId} is already relocated to '${existing.target_space}' — cannot re-tombstone toward '${targetSpace}'; relocate it back first or this is split-brain`,
+      );
+    }
+    if (forgotten.has(memoryId)) {
+      throw new Error(`cannot relocate ${memoryId} — memory is forgotten; the dead do not move house`);
+    }
+    const chain = revisions.get(memoryId);
+    if (!chain || chain.length === 0) {
+      throw new Error(`cannot relocate ${memoryId} — memory does not exist in space '${this.spaceId}'`);
+    }
+    const payload: MemRelocatePayload = {
+      type: MEM_RELOCATE,
+      memory_id: memoryId,
+      relocated_up_to_revision: relocatedUpToRevision,
+      target_space: targetSpace,
+      reason,
+      key_shredded_in_source: true,
+      ...(originTrustTier ? { origin_trust_tier: originTrustTier } : {}),
+    };
+    const res = this.commitMemRecords([payload]);
+    this.keys.shredKey(this.spaceId, memoryId);
+    return { txn_id: res.txn_id, already_relocated: false };
+  }
   /**
    * Forgetting is real deletion (contract §2) and it is transitive over projections
    * (xiaob adversarial F-projection-leak): a live projection covering the target may
@@ -1217,6 +1447,15 @@ export class MemoryBank {
       memoryId?: string;
       operationKind?: string;
       committedAt?: string;
+      /** wave-B relocation evidence: when a valid bundle vouches for this revision the
+       *  original proof is fed verbatim instead of the local commit's — tier derivation then
+       *  runs on the original evidence exactly as it did in the source space (bank-sovereignty
+       *  round-1 signed: inheritance is not a special rule, it is the only definition). */
+      proofOverride?: ReturnType<typeof loadCommitIntentProof>;
+      /** wave-B: the write payload under derivation + its revision — when present, relocation
+       *  evidence is consulted (byte-identity keyed: non-matching payloads never inherit). */
+      writePayload?: MemWritePayload;
+      foldedRelocateEvidence?: Array<{ payload: MemRelocateEvidencePayload; commit_txn_id: string; recorded_at: string }>;
       endorsements?: ReadonlyArray<{
         cert_id: string;
         delegate_device_id: string;
@@ -1228,8 +1467,8 @@ export class MemoryBank {
     },
   ): MemoryTrustEvidence {
     const layout = this.engine.getLayout(this.namespaceId, this.spaceId);
-    let proofState: ReturnType<typeof loadCommitIntentProof> = { kind: 'absent' };
-    if (commitTxnId && commitTxnId !== 'pending') {
+    let proofState: ReturnType<typeof loadCommitIntentProof> = extra?.proofOverride ?? { kind: 'absent' };
+    if (!extra?.proofOverride && commitTxnId && commitTxnId !== 'pending') {
       if (!cache.has(commitTxnId)) {
         cache.set(commitTxnId, loadCommitIntentProof(layout.rootDir, commitTxnId, {
           trustedKeys,
@@ -1238,6 +1477,21 @@ export class MemoryBank {
         }));
       }
       proofState = cache.get(commitTxnId) ?? { kind: 'absent' };
+    }
+    // wave-B relocation evidence consult (byte-identity keyed): a matching valid bundle
+    // substitutes the ORIGINAL proof — inheritance is the original evidence re-verified,
+    // never an assertion. Non-matching/invalid evidence falls through to the local commit.
+    let relocationOriginalRecordedAt: string | null = null;
+    if (!extra?.proofOverride && extra?.writePayload && extra?.foldedRelocateEvidence && extra.memoryId) {
+      const ov = this.relocationProofOverride(
+        extra.memoryId,
+        extra.writePayload.revision,
+        extra.writePayload,
+        { relocateEvidence: extra.foldedRelocateEvidence },
+        cache,
+        trustedKeys,
+      );
+      if (ov) { proofState = ov.proofState; relocationOriginalRecordedAt = ov.originalRecordedAt; }
     }
     return deriveMemoryTrustTier({
       proof: proofState,
@@ -1250,7 +1504,7 @@ export class MemoryBank {
       ownDeviceId: this.engine.identity.device_id,
       ...(extra?.delegationCert ? { delegationCert: extra.delegationCert } : {}),
       ...(extra?.operationKind ? { operationKind: extra.operationKind } : {}),
-      ...(extra?.committedAt ? { committedAt: extra.committedAt } : {}),
+      ...(relocationOriginalRecordedAt ? { committedAt: relocationOriginalRecordedAt } : extra?.committedAt ? { committedAt: extra.committedAt } : {}),
       // round-13: commits that violate the causal floor carry manipulation evidence —
       // their signer-claimed times cannot ride delegation cert windows (fail-closed)
       ...(commitTxnId && this.clockViolatedTxns.has(commitTxnId) ? { clock_evidence_void: true } : {}),
@@ -1287,6 +1541,8 @@ export class MemoryBank {
     revisions: Map<string, Array<{ payload: MemWritePayload; control_id: string; commit_txn_id: string; recorded_at: string }>>;
     recordedAt: Map<string, string>;
     forgotten: Map<string, MemForgetPayload>;
+    relocated: Map<string, MemRelocatePayload>;
+    relocateEvidence: Array<{ payload: MemRelocateEvidencePayload; commit_txn_id: string; recorded_at: string }>;
     rawPendingErasures: Array<{ payload: MemPendingErasurePayload; commit_txn_id: string; recorded_at: string }>;
     projections: Array<{ payload: MemProjectionPayload; recorded_at: string; commit_txn_id: string; coverageTrusted?: boolean }>;
     endorsements: Array<{ payload: MemEndorsePayload; commit_txn_id: string; recorded_at: string }>;
@@ -1299,6 +1555,9 @@ export class MemoryBank {
     const commitTxns = new Map<string, string>();
     const forgotten = new Map<string, MemForgetPayload>();
     const rawForgets: Array<{ payload: MemForgetPayload; commit_txn_id: string; recorded_at: string }> = [];
+    const rawRelocates: Array<{ payload: MemRelocatePayload; commit_txn_id: string; recorded_at: string }> = [];
+    const relocateEvidence: Array<{ payload: MemRelocateEvidencePayload; commit_txn_id: string; recorded_at: string }> = [];
+    const relocated = new Map<string, MemRelocatePayload>();
     const rawPendingErasures: Array<{ payload: MemPendingErasurePayload; commit_txn_id: string; recorded_at: string }> = [];
     const projections: Array<{ payload: MemProjectionPayload; recorded_at: string; commit_txn_id: string; coverageTrusted?: boolean }> = [];
     const endorsements: Array<{ payload: MemEndorsePayload; commit_txn_id: string; recorded_at: string }> = [];
@@ -1365,6 +1624,10 @@ export class MemoryBank {
         rawForgets.push({ payload: p, commit_txn_id: rec.commit_txn_id, recorded_at: rec.created_at });
       } else if (p.type === MEM_PENDING_ERASURE) {
         rawPendingErasures.push({ payload: p, commit_txn_id: rec.commit_txn_id, recorded_at: rec.created_at });
+      } else if (p.type === MEM_RELOCATE) {
+        rawRelocates.push({ payload: p as MemRelocatePayload, commit_txn_id: rec.commit_txn_id, recorded_at: rec.created_at });
+      } else if (p.type === MEM_RELOCATE_EVIDENCE) {
+        relocateEvidence.push({ payload: p as unknown as MemRelocateEvidencePayload, commit_txn_id: rec.commit_txn_id, recorded_at: rec.created_at });
       } else if (p.type === MEM_PROJECTION) {
         if (!/^[A-Za-z0-9_-]+$/.test(p.projection_id)) {
           quarantined.push({
@@ -1471,6 +1734,21 @@ export class MemoryBank {
         }
         // rejected forgets stay in history as evidence — they simply never take effect
       }
+      // relocate tombstones gate identically (bank-sovereignty v1 §2): relocation is
+      // operator-family power — a hostile fleet member must never be able to 'move' a victim
+      // memory out of a space (hiding effect same class as forget in the source space).
+      // Rejected relocates stay in history as evidence, never taking effect.
+      for (const r of rawRelocates) {
+        const ev = this.deriveTrust(r.commit_txn_id, undefined, null, proofCache, trustedKeys, {
+          operationKind: MEM_RELOCATE,
+          memoryId: r.payload.memory_id,
+          committedAt: r.recorded_at,
+          endorsements: endorseFacts,
+        });
+        if (ACCEPT.has(ev.tier)) {
+          relocated.set(r.payload.memory_id, r.payload);
+        }
+      }
       // round-15: projection COVERAGE is the same structural-effect class as forget —
       // a hostile foreign device could write projections covering arbitrary victim
       // memory_ids with inflated up_to_revision, hiding victim originals from the
@@ -1497,12 +1775,12 @@ export class MemoryBank {
         pr.coverageTrusted = COVERAGE_TRUST_TIERS.has(ev.tier);
       }
     }
-    return { revisions, recordedAt, commitTxns, forgotten, projections, endorsements, quarantined, conflicts, rawPendingErasures };
+    return { revisions, recordedAt, commitTxns, forgotten, relocated, relocateEvidence, projections, endorsements, quarantined, conflicts, rawPendingErasures };
   }
 
   read(memoryId: string): MemoryEntry | null {
     if (!/^[A-Za-z0-9_-]+$/.test(memoryId)) return null; // hostile-charset id — quarantined, never readable
-    const { revisions, recordedAt, forgotten, projections, conflicts, endorsements } = this.fold();
+    const { revisions, recordedAt, forgotten, relocated, relocateEvidence, projections, conflicts, endorsements } = this.fold();
     // pin enforcement (proto3 xiaoc CRITICAL-1): when an open fork competes at the head
     // revision and exactly one competing tip is human-arbitrated (resolves_conflict +
     // human_authority ceremony), the operator has ALREADY judged this fork — immunity must
@@ -1530,6 +1808,8 @@ export class MemoryBank {
             const ev = this.deriveTrust(n.commit_txn_id, n.payload.confirmation_proof, c, new Map(), pinKeys, {
               memoryId,
               operationKind: n.payload.type,
+              writePayload: n.payload as MemWritePayload,
+              foldedRelocateEvidence: relocateEvidence,
               committedAt: n.recorded_at,
               ...(n.payload.delegation_cert ? { delegationCert: n.payload.delegation_cert } : {}),
             });
@@ -1547,6 +1827,7 @@ export class MemoryBank {
       }
     }
     if (forgotten.has(memoryId)) return null;
+    if (relocated.has(memoryId)) return null; // relocated out of this space — the live copy serves from the target, never from here
     const stamp = (e: MemoryEntry | null): MemoryEntry | null => {
       if (e) e.space_id = this.spaceId;
       return e;
@@ -1591,6 +1872,8 @@ export class MemoryBank {
           ...(node.payload.delegation_cert ? { delegationCert: node.payload.delegation_cert } : {}),
           memoryId: node.payload.memory_id,
           operationKind: node.payload.type,
+          writePayload: node.payload as MemWritePayload,
+          foldedRelocateEvidence: relocateEvidence,
           committedAt: node.recorded_at,
           endorsements: endorseFacts,
         }).tier,
@@ -1613,6 +1896,8 @@ export class MemoryBank {
         ...(latest.payload.delegation_cert ? { delegationCert: latest.payload.delegation_cert } : {}),
         memoryId: latest.payload.memory_id,
         operationKind: latest.payload.type,
+        writePayload: latest.payload as MemWritePayload,
+        foldedRelocateEvidence: relocateEvidence,
         committedAt: latest.recorded_at,
         endorsements: endorseFacts,
       },
@@ -2004,6 +2289,7 @@ export class MemoryBank {
     immune: Array<{ memory_id: string; pinned_commit_txn_id: string }>;
   } {
     const folded = this.fold();
+    const relocateEvidence = folded.relocateEvidence;
     const trustedKeys = loadTrustedDeviceKeys(this.engine.homeDir).keys;
     const proofCache = new Map<string, ReturnType<typeof loadCommitIntentProof>>();
     const endorseFacts = this.endorsementFacts(folded.endorsements, proofCache);
@@ -2045,6 +2331,8 @@ export class MemoryBank {
           ...(node.payload.delegation_cert ? { delegationCert: node.payload.delegation_cert } : {}),
           memoryId,
           operationKind: node.payload.type,
+          writePayload: node.payload as MemWritePayload,
+          foldedRelocateEvidence: relocateEvidence,
           committedAt: node.recorded_at,
           endorsements: endorseFacts,
         });
@@ -2287,7 +2575,7 @@ export class MemoryBank {
   }
 
   scan(filter: MemoryScanFilter = {}): MemoryEntry[] {
-    const { revisions, recordedAt, forgotten, projections, conflicts, endorsements, quarantined } = this.fold();
+    const { revisions, recordedAt, forgotten, relocated, relocateEvidence, projections, conflicts, endorsements, quarantined } = this.fold();
     // EXPLICIT INVARIANT-4 EXEMPTION RULING (campaign-2 round-5 M1 — doctrine alignment,
     // not an ordinary implementation note): invariant-4 says the retrieval layer never
     // writes back into the storage layer. This shred-on-scan is the single chartered
@@ -2299,6 +2587,10 @@ export class MemoryBank {
     // DO NOT copy this shape: read-path writes are forbidden everywhere else, and any
     // future exemption requires the same explicit ruling, not silent imitation.
     for (const id of forgotten.keys()) this.keys.shredKey(this.spaceId, id);
+    // same chartered exemption, same doctrine: a relocated memory that stays decryptable
+    // in the vacated space is a relocation that did not happen — the tombstone's
+    // key_shredded_in_source declaration enforces itself at every consumption point.
+    for (const id of relocated.keys()) this.keys.shredKey(this.spaceId, id);
     const view = filter.view ?? 'full';
     const out: MemoryEntry[] = [];
 
@@ -2372,6 +2664,8 @@ export class MemoryBank {
               const ev = this.deriveTrust(n.commit_txn_id, n.payload.confirmation_proof, c, proofCache, trustedKeys, {
                 memoryId,
                 operationKind: n.payload.type,
+                writePayload: n.payload as MemWritePayload,
+                foldedRelocateEvidence: relocateEvidence,
                 committedAt: n.recorded_at,
                 ...(n.payload.delegation_cert ? { delegationCert: n.payload.delegation_cert } : {}),
                 endorsements: endorseFacts,
@@ -2418,6 +2712,8 @@ export class MemoryBank {
             ...(node.payload.delegation_cert ? { delegationCert: node.payload.delegation_cert } : {}),
             memoryId: node.payload.memory_id,
             operationKind: node.payload.type,
+            writePayload: node.payload as MemWritePayload,
+            foldedRelocateEvidence: relocateEvidence,
             committedAt: node.recorded_at,
             endorsements: endorseFacts,
           },
@@ -2459,6 +2755,29 @@ export class MemoryBank {
         // a same-revision sibling is conflict evidence, not history
         const isConflictBranch = conflicted && chain.some((q) => q !== node && q.payload.revision === p.revision);
         if (superseded && !filter.include_history && !isConflictBranch) continue;
+        const relInfo = relocated.get(memoryId);
+        if (relInfo) {
+          // relocated out of this space: never live here — the copy serves from the target.
+          // metadata evidence surface mirrors the forgotten-metadata channel but annotated
+          // with the relocation destination, so 'where did it go' is never a mystery.
+          if (!filter.include_forgotten_metadata) continue;
+          out.push({
+            memory_id: p.memory_id,
+            revision: p.revision,
+            importance: p.importance,
+            category: p.category,
+            tags: [...p.tags],
+            ...(p.entities ? { entities: [...p.entities] } : {}),
+            valid_from: p.valid_from,
+            valid_to: p.valid_to,
+            recorded_at: recordedAt.get(`${p.memory_id}@${p.revision}`) ?? '',
+            forgotten: false,
+            relocated_to: relInfo.target_space,
+            superseded,
+            kind: 'memory',
+          });
+          continue;
+        }
         if (isForgotten) {
           if (!filter.include_forgotten_metadata) continue;
           out.push({
@@ -2526,6 +2845,8 @@ export class MemoryBank {
             ...(p.delegation_cert ? { delegationCert: p.delegation_cert } : {}),
             memoryId: p.memory_id,
             operationKind: p.type,
+            writePayload: p as MemWritePayload,
+            foldedRelocateEvidence: relocateEvidence,
             committedAt: node.recorded_at,
             endorsements: endorseFacts,
           },

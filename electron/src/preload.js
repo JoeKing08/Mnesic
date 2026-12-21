@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('mns', {
   pinFile: (json) => ipcRenderer.invoke('pin:file', json),
   bankScan: (q) => ipcRenderer.invoke('bank:scan', q),
   remoteInitialized: () => ipcRenderer.invoke('remote:initialized'),
+  pickDirectory: () => ipcRenderer.invoke('dialog:pick-directory'),
   onChainStatus: (fn) => ipcRenderer.on('chain-status', (_e, s) => fn(s)),
   onChainLog: (fn) => ipcRenderer.on('chain-log', (_e, s) => fn(s)),
 });

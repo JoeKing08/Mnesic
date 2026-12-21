@@ -1,3 +1,5 @@
+> **ARCHIVED（2026-12-21）—— 时代文档**：supergateway+ngrok 链路已被 `mns chain`（remote-chain.ts 一等公民 + cloudflared 零配置隧道）取代。本文保留作考古证据，操作指引以 `mns chain --help` 输出与 GUI 接入教学页为准。
+
 # 远程 MCP 链路拉起手册（web 宿主接入）
 
 本链路把 stdio 的 `mns mcp` 桥成 web 宿主（ChatGPT/Gemini 等）可达的 HTTPS MCP endpoint。

@@ -224,4 +224,52 @@ function esc(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-window.pageModules = { initWizardPage, clusterPage, connectPage, harvestPage, browsePage };
+
+async function adoptPage(body) {
+  // bank-sovereignty §4 wizard: unilateral fencing takeover of a copied home.
+  // orchestration discipline: zero re-implemented logic — every step spawns the CLI;
+  // dangerous-goods friction is type-YES text, never a button (ritual semantics).
+  const home = await window.mns.homePath();
+  const exists = await window.mns.homeExists();
+  body.innerHTML = `
+    <p>换机/重装后的接管仪式：把旧机器的 <code>.mns-memory</code> 文件夹完整复制到本机标准位置，然后在此执行领养——
+    领养会把每个库的 fencing epoch 单方面跳变 +1000：<b>旧机器就算还活着，它之后的所有写入在数学上全部作废</b>，无需旧机器配合。</p>
+    <p class="status">标准位置：<code>${esc(home)}</code> ${exists ? '（已存在）' : '（当前不存在——先把旧 home 复制到这里）'}</p>
+    <div class="card" style="margin-top:8px">
+      <h1>第一步：预检（只读，什么都不动）</h1>
+      <button class="act" id="btn-adopt-dry">预检这个家</button>
+      <pre id="adopt-dry-out" style="display:none"></pre>
+    </div>
+    <div class="card" id="adopt-exec-card" style="margin-top:8px;display:none">
+      <h1>第二步：执行领养（危险品仪式）</h1>
+      <p class="status">确认旧机器上的服务已停止。输入 YES 执行单方面 fencing 接管：</p>
+      <input id="adopt-yes" placeholder="输入 YES" style="font-size:14px;padding:4px 8px">
+      <button class="act stop" id="btn-adopt-exec" disabled>执行领养</button>
+      <pre id="adopt-exec-out" style="display:none"></pre>
+    </div>`;
+  body.querySelector('#btn-adopt-dry').addEventListener('click', async () => {
+    const out = body.querySelector('#adopt-dry-out');
+    out.style.display = '';
+    out.textContent = '预检中…';
+    const r = await window.mns.syncRun('adopt', ['--dry-run']);
+    out.textContent = (r.stdout + '\n' + r.stderr).trim();
+    if (r.ok) {
+      body.querySelector('#adopt-exec-card').style.display = '';
+    }
+  });
+  body.querySelector('#adopt-yes').addEventListener('input', (e) => {
+    body.querySelector('#btn-adopt-exec').disabled = e.target.value.trim() !== 'YES';
+  });
+  body.querySelector('#btn-adopt-exec').addEventListener('click', async () => {
+    const btn = body.querySelector('#btn-adopt-exec');
+    btn.disabled = true;
+    const out = body.querySelector('#adopt-exec-out');
+    out.style.display = '';
+    out.textContent = '执行中…';
+    const r = await window.mns.syncRun('adopt', []);
+    out.textContent = (r.stdout + '\n' + r.stderr).trim();
+    if (!r.ok) btn.disabled = false;
+  });
+}
+
+window.pageModules = { initWizardPage, clusterPage, connectPage, harvestPage, browsePage, adoptPage };
