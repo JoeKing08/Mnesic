@@ -42,7 +42,14 @@ export type ArtifactKind =
   | 'trust_evidence'
   | 'presence_stream'
   | 'sync_reconcile'
-  | 'ctl_ack';
+  | 'ctl_ack'
+  // wave-8 signed v0.3: key distribution enters the pipe as perishable semantics —
+  // key_wrap carries encrypted-to-recipient memory keys (consumption = import then local
+  // destroy); rewrap_request is the availability recovery signal (idempotent rebroadcast
+  // until keys land — the cessation of the request IS the semantic receipt, same family
+  // as the request itself, xiaoc ordering ruling).
+  | 'key_wrap'
+  | 'rewrap_request';
 
 export interface RepAnnounce {
   op: 'REP_ANNOUNCE';
@@ -166,6 +173,11 @@ export function classifyArtifact(relPath: string): { kind: ArtifactKind; born_se
   // duplication harmless). They ride the SAME pipe as everything else (signed design:
   // the return channel reuses the pipe, ctl/ is a reserved prefix alongside presence/).
   if (/^ctl\/ack\/.+\.json$/.test(relPath)) return { kind: 'ctl_ack', born_sealed: true };
+  // wave-8: home-level key-distribution artifacts. keywrap/ holds immutable signed wrap
+  // artifacts (one per memory+target — same shape as the manual sibling transport, the
+  // pipe is just the carrier); rewrap/ holds immutable per-cycle request broadcasts.
+  if (/^keywrap\/.+\.wrap\.json$/.test(relPath)) return { kind: 'key_wrap', born_sealed: true };
+  if (/^rewrap\/.+\.seq\d+\.json$/.test(relPath)) return { kind: 'rewrap_request', born_sealed: true };
   return null;
 }
 
@@ -243,6 +255,8 @@ export function qosBucket(kind: ArtifactKind): QosBucket {
     case 'sync_reconcile':
       return 'record';
     case 'presence_stream':
+    case 'key_wrap':
+    case 'rewrap_request':
       return 'perishable';
   }
 }
@@ -672,6 +686,30 @@ export function scanArtifacts(spaceRootDir: string, homeDir?: string): Discovere
       }
     };
     walkPresence(presenceRoot);
+    // wave-8 signed v0.3: key-distribution artifacts walk exactly like presence —
+    // home-level residence, locally-originated ONLY (arrivals live in rep-inbox and
+    // never re-emit; the loop-proofing is the same construction).
+    for (const [dirName, suffix, kind] of [['rewrap', '.json', 'rewrap_request'], ['keywrap', '.wrap.json', 'key_wrap']] as const) {
+      const root = path.join(homeDir, dirName);
+      const walkKd = (dir: string): void => {
+        let entries: fs.Dirent[];
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const ent of entries) {
+          const p = path.join(dir, ent.name);
+          if (ent.isDirectory()) { walkKd(p); continue; }
+          if (!ent.name.endsWith(suffix)) continue;
+          const rel = `${dirName}/${path.relative(root, p).split(path.sep).join('/')}`;
+          try {
+            out.push({ artifact_path: rel, kind, size: fs.statSync(p).size, born_sealed: true });
+          } catch { /* vanished mid-scan — next pass */ }
+        }
+      };
+      walkKd(root);
+    }
   }
   return out.sort((a, b) => a.artifact_path.localeCompare(b.artifact_path));
 }
@@ -723,7 +761,7 @@ export class ReplicationSender {
       if (art.size <= water && (!art.born_sealed || sealedPaths.has(art.artifact_path))) continue;
       // presence artifacts resolve against homeDir, not the space root — the second
       // walk root scans where heartbeats actually live (wave-5 direction-b)
-      const abs = (art.kind === 'presence_stream' || art.kind === 'ctl_ack') && this.trustEvidenceHomeDir
+      const abs = (art.kind === 'presence_stream' || art.kind === 'ctl_ack' || art.kind === 'key_wrap' || art.kind === 'rewrap_request') && this.trustEvidenceHomeDir
         ? path.join(this.trustEvidenceHomeDir, ...art.artifact_path.split('/'))
         : path.join(this.spaceRootDir, ...art.artifact_path.split('/'));
       const announce: RepAnnounce = {
@@ -1254,12 +1292,43 @@ export class ReplicationReceiver {
           report.rejected_announces.push(frame.artifact_path);
           continue;
         }
+        // waterline seeding (wave-8 stall ruling, xiaoc-signed): the receiver is
+        // reconstructed every cycle — without seeding, ranges restart empty and the
+        // contiguous prefix can never extend past zero for arrivals above the ledger
+        // waterline, stalling incremental replication forever after the first write.
+        // Honesty is MECHANICALLY verified, not argued: crash-ordering (bytes fsynced
+        // before ledger append) means waterline bytes must physically sit in staging —
+        // but a hand-copied ledger without staging (disaster recovery) would make the
+        // seed a lie, so stat-verify first; mismatch tombstones the waterline and
+        // retransmission restarts from zero (total loss is the safe direction).
+        const seededRanges: ByteRange[] = [];
+        const ledgerWater = this.waterlines.get(frame.artifact_path) ?? 0;
+        if (ledgerWater > 0) {
+          let stagingHolds = false;
+          try {
+            stagingHolds = fs.statSync(this.stagingPath(frame.artifact_path)).size >= ledgerWater;
+          } catch { /* no staging — seed would be a lie */ }
+          if (stagingHolds) {
+            seededRanges.push({ start: 0, end: ledgerWater });
+          } else {
+            // migration-awareness: completed artifacts move staging -> inbox -> activated.
+            // A missing staging file with bytes safely migrated is NOT loss — seeding is
+            // simply unnecessary (the complete-artifact path dedups redelivery). Tombstone
+            // ONLY when the bytes are genuinely nowhere (hand-copied ledger without
+            // staging — the disaster-recovery lie the stat-check exists to catch).
+            const migrated = fs.existsSync(this.inboxPath(frame.artifact_path))
+              || fs.existsSync(path.join(this.homeDir, 'rep-activated', crypto.createHash('sha256').update(frame.artifact_path).digest('hex').slice(0, 32)));
+            if (!migrated) {
+              this.recordWaterline(frame.artifact_path, 0, sha256HexBytes(Buffer.alloc(0)), true);
+            }
+          }
+        }
         this.state.set(frame.artifact_path, {
           artifact_path: frame.artifact_path,
           kind: frame.kind,
           device_id: frame.device_id,
           declared_len: frame.declared_len,
-          ranges: [],
+          ranges: seededRanges,
           sealed: false,
           seal_sha256: frame.seal_sha256 ?? null,
           complete: false,

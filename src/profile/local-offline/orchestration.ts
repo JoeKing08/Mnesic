@@ -331,6 +331,35 @@ export class Orchestrator {
         }
       } catch { /* vanished mid-sweep */ }
     }
+    // wave-8 signed v0.3: key-distribution perishables sweep with the same quorum-or-TTL
+    // rule — byte copies of wrap artifacts and rewrap streams are FUNGIBLE because the
+    // conservation backstop is structural: the key itself never leaves the sender's key
+    // tree, and the rewrap-request rebroadcasts continuously until consumption (signed
+    // binding condition). Deletion here never threatens key-material survival; it only
+    // bounds how long encrypted-to-recipient ciphertext courier artifacts litter the pipe.
+    for (const [dir, pattern] of [['rewrap', '.seq'], ['keywrap', '.wrap.json']] as const) {
+      const root = path.join(this.homeDir, dir);
+      let entries: string[] = [];
+      try {
+        entries = fs.readdirSync(root).filter((f) => f.endsWith(pattern));
+      } catch {
+        continue;
+      }
+      for (const f of entries) {
+        const fp = path.join(root, f);
+        try {
+          const rel = `${dir}/${f}`;
+          const size = fs.statSync(fp).size;
+          const ageMs = Date.now() - fs.statSync(fp).mtimeMs;
+          const quorumOk = quorumAcked(this.homeDir, rel, size, registry);
+          const ttlDead = ageMs > TTL_MS;
+          if (quorumOk || ttlDead) {
+            fs.rmSync(fp, { force: true });
+            deleted++;
+          }
+        } catch { /* vanished mid-sweep */ }
+      }
+    }
     return deleted;
   }
 

@@ -28,9 +28,86 @@ import { exportSyncPackage, importSyncPackage } from '../profile/local-offline/s
 import { runActivationScan, genesisAssessment, recordGenesisCeremony, activationIgnition } from './activation.js';
 import { memoryRegistry } from './schema.js';
 import { erasurePetitionBinding, MemoryBank } from './bank.js';
+import { keyDistributionCycle } from './rewrap.js';
+
+// ─── wave-8 hole-A: export-side wrap destruction obligation registry ──────────
+// Shape: one JSON registry per home dir. Entries never auto-expire into destruction —
+// timeout WARNS only (signed v0.3: blind destruction trades leak risk for availability
+// annihilation, and availability loss is the less reversible direction).
+interface DestructionObligation {
+  wrap_dir: string;
+  wrap_count: number;
+  exported_at: string;
+  cleared_at: string | null;
+}
+
+function obligationRegistryPath(homeDir: string): string {
+  return path.join(homeDir, 'wrap-destruction-obligations.json');
+}
+
+function destructionObligations(homeDir: string): DestructionObligation[] {
+  try {
+    return JSON.parse(fs.readFileSync(obligationRegistryPath(homeDir), 'utf8')) as DestructionObligation[];
+  } catch {
+    return [];
+  }
+}
+
+function writeObligations(homeDir: string, entries: DestructionObligation[]): void {
+  fs.writeFileSync(obligationRegistryPath(homeDir), JSON.stringify(entries, null, 2), { mode: 0o600 });
+}
+
+function registerDestructionObligation(homeDir: string, wrapDir: string, wrapCount: number): void {
+  const entries = destructionObligations(homeDir);
+  entries.push({ wrap_dir: wrapDir, wrap_count: wrapCount, exported_at: new Date().toISOString(), cleared_at: null });
+  writeObligations(homeDir, entries);
+}
+
+function markObligationCleared(homeDir: string, wrapDir: string): void {
+  const entries = destructionObligations(homeDir);
+  for (const e of entries) {
+    if (e.wrap_dir === wrapDir && !e.cleared_at) e.cleared_at = new Date().toISOString();
+  }
+  writeObligations(homeDir, entries);
+}
+
+/** overwrite+unlink every wrap artifact in the directory — same discipline as shredKey:
+ * logical unrecoverability through every read path. Returns the destroyed count. */
+function destroyWrapArtifacts(wrapDir: string): number {
+  if (!fs.existsSync(wrapDir)) return 0;
+  let n = 0;
+  for (const f of fs.readdirSync(wrapDir)) {
+    if (!f.endsWith('.wrap.json')) continue;
+    const fp = path.join(wrapDir, f);
+    try {
+      const size = fs.statSync(fp).size;
+      fs.writeFileSync(fp, crypto.randomBytes(size));
+      fs.unlinkSync(fp);
+      n++;
+    } catch {
+      // best-effort-complete: one poisoned artifact never shields the rest
+    }
+  }
+  try {
+    if (fs.readdirSync(wrapDir).length === 0) fs.rmdirSync(wrapDir);
+  } catch { /* hygiene debris is not fatal */ }
+  return n;
+}
+
+/** stale-obligation warning sweep: any entry older than 24h prints loud. NEVER destroys. */
+function warnStaleObligations(homeDir: string): void {
+  const stale = destructionObligations(homeDir).filter(
+    (e) => !e.cleared_at && Date.now() - Date.parse(e.exported_at) > 24 * 3600_000,
+  );
+  for (const e of stale) {
+    console.error(`STALE WRAP OBLIGATION: ${e.wrap_dir} exported ${e.exported_at} — ${e.wrap_count} live key copies older than 24h make forget reversible. Confirm the recipient and run export-clean, or the erasure doctrine stays breached. (Warning only — blind destruction is a signed non-option.)`);
+  }
+}
+
 import { pinTrustedDeviceKey, canonicalObjectHash, verifyCanonicalObjectSignature } from '../profile/local-offline/crypto-keys.js';
 import { pinTrustedAdminRoot } from '../profile/local-offline/trust-evidence.js';
 import type { WrappedMemoryKey } from './keywrap.js';
+import { memoryAfterCycleFactory } from './after-cycle.js';
 
 function arg(args: string[], name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
@@ -52,10 +129,13 @@ async function main(): Promise<void> {
   const verb = args[0];
   const home = arg(args, 'home');
   if (!verb || !home) {
-    console.log('usage: memory-sync <init|device|export|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
+    console.log('usage: memory-sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui'].includes(verb)) fail(`unknown verb: ${verb}`);
+  // wave-8: stale wrap-destruction obligations print on every invocation — the warning
+  // surface is mechanical, closure remains the operator's ritual (export-clean).
+  warnStaleObligations(home);
 
   if (verb === 'gui') {
     // wave-7 P-C: read-only bank browser. loopback-only — there is deliberately no
@@ -106,12 +186,7 @@ async function main(): Promise<void> {
     // external audits surfaced. Dependency injection keeps layering pure (profile
     // never imports memory). Engine constructed once, memoized (signed impl duty ② —
     // per-cycle reconstruction is a SQLite handle leak surface).
-    let memoEngine: ReturnType<typeof openBank>['engine'] | null = null;
-    const igniteActivation = (): void => {
-      if (!memoEngine) memoEngine = openBank(home).engine;
-      activationIgnition(home, memoEngine)();
-    };
-    runOrchestratorLoop(home, { once: args.includes('--once'), afterCycle: igniteActivation });
+    runOrchestratorLoop(home, { once: args.includes('--once'), afterCycle: memoryAfterCycleFactory(home, openBank) });
     return;
   }
   const { engine, bank } = openBank(home);
@@ -216,10 +291,55 @@ async function main(): Promise<void> {
       }
     }
     if (wrapCount > 0) {
-      // round-7: the wrap files are live key copies — transport discipline is operator-visible
-      console.error('WARNING: wrap files in ' + out + '-wraps are KEY COPIES — after the recipient imports them they are destroyed there automatically, but THIS export copy remains your responsibility: delete the directory once transport completes. Leaving it in backups makes forget reversible.');
+      // wave-8 signed v0.3 (hole-A closure): the export-side copy is a DESTRUCTION OBLIGATION,
+      // not a memory exercise. The obligation registers mechanically here; `export-clean`
+      // is the closure ceremony (overwrite+unlink) and stale obligations print loud warnings
+      // on every memory-sync invocation. Warning-without-mechanism was the death sentence
+      // confessing itself — the registry is the mechanism.
+      registerDestructionObligation(home, out + '-wraps', wrapCount);
+      console.error('WRAP OBLIGATION REGISTERED: ' + out + '-wraps holds ' + wrapCount + ' live key copies. Once the recipient confirms import, close the ceremony: memory-sync export-clean --home <this-home>. Until then these copies make forget reversible — timeout only WARNS, never blind-destroys (availability loss outranks leak risk).');
     }
     console.log(JSON.stringify({ ...report, wrapped_keys: wrapCount }, null, 2));
+    return;
+  }
+
+  if (verb === 'export-clean') {
+    // wave-8 signed v0.3 — hole-A closure ceremony: operator confirms the recipient imported,
+    // the machine executes overwrite+unlink on every registered wrap artifact. This is the
+    // honest shape manual out-of-band transport can have: no return channel exists, so the
+    // closure is a RITUAL not an automatic — but a ritualized discipline with a closure point,
+    // not an open-ended 'remember to delete' obligation that never closes.
+    const entries = destructionObligations(home).filter((e) => !e.cleared_at);
+    if (entries.length === 0) {
+      console.log(JSON.stringify({ pending: 0, note: 'no outstanding wrap destruction obligations' }));
+      return;
+    }
+    const readline = await import('node:readline');
+    const rl = readline.createInterface({ input: process.stdin, terminal: false });
+    const lineQueue: string[] = [];
+    const waiters: Array<(line: string) => void> = [];
+    rl.on('line', (line) => {
+      if (waiters.length > 0) waiters.shift()!(line);
+      else lineQueue.push(line);
+    });
+    const ask = (q: string): Promise<string> =>
+      new Promise((resolve) => {
+        process.stdout.write(q);
+        waiters.push(resolve);
+      });
+    const results: Array<{ wrap_dir: string; outcome: string }> = [];
+    for (const entry of entries) {
+      console.log(`  obligation: ${entry.wrap_dir} (${entry.wrap_count} key copies, exported ${entry.exported_at})`);
+      const yes = await ask('recipient import CONFIRMED? type YES to destroy the export-side copies (irreversible): ');
+      if (yes.trim() !== 'YES') {
+        results.push({ wrap_dir: entry.wrap_dir, outcome: 'skipped — not confirmed' });
+        continue;
+      }
+      const destroyed = destroyWrapArtifacts(entry.wrap_dir);
+      markObligationCleared(home, entry.wrap_dir);
+      results.push({ wrap_dir: entry.wrap_dir, outcome: `destroyed ${destroyed} wrap artifacts — overwrite+unlink complete` });
+    }
+    console.log(JSON.stringify({ confirmed: results.filter((r) => r.outcome.startsWith('destroyed')).length, results }, null, 2));
     return;
   }
 
