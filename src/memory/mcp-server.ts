@@ -751,7 +751,57 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
 
   // mechanical trigger distillation — the ONLY three triggers the spec allows.
   // errors are delay-never-death: logged loud, bucket retried next trigger window.
-  const harvestSessions = new Map<string, { started_at: string; total: number; pages: number; issuedCursors: string[]; finalReached: boolean }>();
+  const harvestSessions = new Map<string, { started_at: string; total: number; pages: number; issuedCursors: string[]; finalReached: boolean; chain: Map<string, Set<string>> }>();
+  // harvest ledger persistence (xiaoc attack round-1 bite-A: a volatile ledger makes the
+  // protocol teeth false teeth — restart mid-harvest evaporates both the completeness
+  // verdict AND the violation trace; single-cycle logic correct, cross-cycle state relay
+  // broken — the stall-hole family). append-only jsonl, replayed at startup.
+  // birth certificate (born mid-attack without one — the meta-lesson that spawned
+  // birth-cert-lint): 复制分类 protocol-verdict evidence local to this home — page
+  // issuance is server-local bookkeeping, never replicates. 封口语义 append-only per
+  // harvest session — volume bounded by harvest frequency (operator-paced, tiny); no
+  // rotation needed, honest degradation at absurd scale is replay-scan cost at startup.
+  // 点火源 written synchronously inside harvest protocol verbs — no independent lifecycle.
+  // homeDir is optional in the handler signature; absent it the ledger degrades to
+  // volatile honesty exactly as before — a memory-bank server without a home has no
+  // durable surface to begin with.
+  const harvestLedgerPath = homeDir ? path.join(homeDir, 'harvest-ledger.jsonl') : null;
+  const harvestLedgerAppend = (rec: Record<string, unknown>) => {
+    if (!harvestLedgerPath) return;
+    try {
+      fs.mkdirSync(path.dirname(harvestLedgerPath), { recursive: true });
+      fs.appendFileSync(harvestLedgerPath, JSON.stringify(rec) + '\n');
+    } catch {
+      // ledger write failure degrades to the old volatile honesty — never crash the service face
+    }
+  };
+  try {
+    if (harvestLedgerPath && fs.existsSync(harvestLedgerPath)) {
+      for (const line of fs.readFileSync(harvestLedgerPath, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          const rec = JSON.parse(line) as { op: string; id: string; total?: number; started_at?: string; cursor?: string; next?: string | null };
+          if (rec.op === 'start' && rec.total !== undefined && rec.started_at) {
+            harvestSessions.set(rec.id, { started_at: rec.started_at, total: rec.total, pages: 0, issuedCursors: [], finalReached: false, chain: new Map() });
+          } else if (rec.op === 'page' && rec.cursor !== undefined) {
+            const sess = harvestSessions.get(rec.id);
+            if (sess) {
+              sess.issuedCursors.push(rec.cursor); sess.pages++;
+              if (rec.next !== undefined) {
+                if (!sess.chain.has(rec.cursor)) sess.chain.set(rec.cursor, new Set());
+                sess.chain.get(rec.cursor)!.add(rec.next ?? '(final)');
+              }
+              // legacy lines without next: adjacency incomplete — the chain walk honestly
+              // fails and the verdict degrades to incomplete (never a false complete)
+            }
+          } else if (rec.op === 'final') {
+            const sess = harvestSessions.get(rec.id);
+            if (sess) sess.finalReached = true;
+          }
+        } catch { /* malformed ledger line skipped — append-only artifacts never edit history */ }
+      }
+    }
+  } catch { /* unreadable ledger degrades to volatile honesty */ }
   const distillationInFlight = new Set<string>();
   // idle-trigger reality (self-audit round-4 preview): evaluating triggers only inside
   // tool calls makes the idle timeout FICTIONAL — after the last turn of a session no
@@ -1252,6 +1302,13 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
                   updated_ids: r.updated,
                   source_entry_ids: streamInputEntryIds,
                 });
+                // birth certificate — stream-provenance ledger: 复制分类 attribution
+                // evidence local to this home; forget propagation reads it — it must NOT
+                // replicate verbatim across devices (attribution is home-scoped by design).
+                // 封口语义 append-only one line per distillation batch, volume bounded by
+                // distill frequency; never compacted, honest degradation is audit-scan
+                // cost at extreme age never correctness. 点火源 written synchronously
+                // inside the distillation pipeline — no independent lifecycle.
                 fs.appendFileSync(path.join(homeDir, 'stream-provenance.jsonl'), provLine + '\n', { mode: 0o600 });
               } catch { /* provenance bookkeeping must never crash the daemon */ }
             }
@@ -2143,7 +2200,9 @@ ${block}`);
           }
           const all = bank.scan({});
           const id = `harvest-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-          harvestSessions.set(id, { started_at: new Date().toISOString(), total: all.length, pages: 0, issuedCursors: [], finalReached: false });
+          const startedAt = new Date().toISOString();
+          harvestSessions.set(id, { started_at: startedAt, total: all.length, pages: 0, issuedCursors: [], finalReached: false, chain: new Map() });
+          harvestLedgerAppend({ op: 'start', id, started_at: startedAt, total: all.length });
           return textResult(JSON.stringify({
             harvest_id: id,
             total_memories: all.length,
@@ -2153,17 +2212,40 @@ ${block}`);
         case 'memory_harvest_status': {
           const id = typeof args.harvest_id === 'string' ? args.harvest_id : '';
           const sess = harvestSessions.get(id);
-          if (!sess) return textResult('no such harvest session (or this process restarted — sessions are issuance ledgers, and cognition state is honestly volatile; start a fresh harvest)', true);
-          const complete = sess.finalReached;
+          if (!sess) return textResult('no such harvest session — the ledger is durable across restarts, so an unknown id means it was never started on this home; start a fresh harvest', true);
+          // bite-D: completeness is chain continuity, not final-page arrival. Concurrent
+          // actors (GUI operator + web host) interleaving under one id produce an adjacency
+          // that either still chains (coverage genuinely complete — union of pulls) or
+          // breaks (honest INCOMPLETE). A final-page-only pull never mints a false complete.
+          const chainReachesFinal = (): boolean => {
+            const memo = new Map<string, boolean>();
+            const walk = (cursor: string, seen: Set<string>): boolean => {
+              if (cursor === '(final)') return true;
+              if (seen.has(cursor)) return false;
+              if (memo.has(cursor)) return memo.get(cursor)!;
+              seen.add(cursor);
+              const nexts = sess.chain.get(cursor);
+              let ok = false;
+              if (nexts) for (const n of nexts) { if (walk(n, seen)) { ok = true; break; } }
+              memo.set(cursor, ok);
+              return ok;
+            };
+            return walk('(first)', new Set());
+          };
+          const chained = chainReachesFinal();
+          const complete = sess.finalReached && chained;
           return textResult(JSON.stringify({
             harvest_id: id,
             total: sess.total,
             pages_issued: sess.pages,
             final_page_reached: sess.finalReached,
+            chain_continuous: chained,
             complete,
             verdict: complete
-              ? 'complete — every page pulled in order and the final page reached (mechanically verified); cognitive digestion itself can never be mechanically verified — the protocol guards unpulled pages, never unread ones'
-              : 'INCOMPLETE — protocol violation if you stopped here: pages remain unpulled or the final page never arrived',
+              ? 'complete — an unbroken cursor chain from first page to final page is mechanically verified; cognitive digestion itself can never be mechanically verified — the protocol guards unpulled pages, never unread ones'
+              : sess.finalReached && !chained
+                ? 'INCOMPLETE — final page arrived but the cursor chain is BROKEN: pages were skipped or multiple actors interleaved under this id. Restart the harvest with a fresh id.'
+                : 'INCOMPLETE — protocol violation if you stopped here: pages remain unpulled or the final page never arrived',
           }));
         }
         case 'memory_export': {
@@ -2215,9 +2297,19 @@ ${block}`);
           if (harvestId) {
             const sess = harvestSessions.get(harvestId);
             if (sess) {
-              sess.issuedCursors.push(cursor || '(first)');
+              const issuedCursor = cursor || '(first)';
+              sess.issuedCursors.push(issuedCursor);
               sess.pages++;
-              if (!hasMore) sess.finalReached = true;
+              // bite-D chain evidence: the verdict validates continuity, not mere arrival —
+              // a second actor pulling only the last page must NOT mint a false complete
+              const nextCursor = hasMore ? lastId : '(final)';
+              if (!sess.chain.has(issuedCursor)) sess.chain.set(issuedCursor, new Set());
+              sess.chain.get(issuedCursor)!.add(nextCursor);
+              harvestLedgerAppend({ op: 'page', id: harvestId, cursor: issuedCursor, next: hasMore ? lastId : null });
+              if (!hasMore) {
+                sess.finalReached = true;
+                harvestLedgerAppend({ op: 'final', id: harvestId });
+              }
             }
           }
           const header = JSON.stringify({

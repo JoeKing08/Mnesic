@@ -12,8 +12,6 @@ fs.mkdirSync(out, { recursive: true });
 fs.cpSync(path.join(__dirname, '..', 'dist'), path.join(out, 'dist'), { recursive: true });
 
 // the chain orchestrator + its script-dir siblings it may reference
-fs.mkdirSync(path.join(out, 'scripts'), { recursive: true });
-fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'start-remote-chain.mjs'), path.join(out, 'scripts', 'start-remote-chain.mjs'));
 
 // node runtime — end users have no node install
 fs.mkdirSync(path.join(out, 'node-runtime'), { recursive: true });

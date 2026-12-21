@@ -107,10 +107,10 @@ function createTray() {
 // ── service management (xiaoc-corrected shape) ──────────────────────────────
 // the managed object is NOT a stdio mns mcp child — stdio is a per-client spawn
 // model and no host could ever reach a child whose pipes electron holds. The real
-// channel is the mns mcp-http + tunnel chain — exactly what start-remote-chain.mjs
-// already orchestrates. the console spawns THAT script (orchestration, never
-// reimplementation) and supervises it.
-const CHAIN_SCRIPT = path.join(REPO_ROOT, 'scripts', 'start-remote-chain.mjs');
+// channel is the mns mcp-http + tunnel chain. The console orchestrates the CLI —
+// `mns chain` — never a bare script (bite-9: GUI编排CLI而非脚本, the orchestration
+// discipline written in this file's own header).
+const MNS_CLI = path.join(REPO_ROOT, 'dist', 'src', 'memory', 'mns-cli.js');
 const chainState = {
   child: null,
   restarts: [],
@@ -153,11 +153,11 @@ function startChain() {
   if (chainState.restarts.length >= RESTART_CAP) {
     return { ok: false, error: 'crash-loop cap reached — service kept DOWN loudly; inspect the error before retrying (retry resets the counter)' };
   }
-  if (!fs.existsSync(CHAIN_SCRIPT)) return { ok: false, error: `missing ${CHAIN_SCRIPT}` };
+  if (!fs.existsSync(MNS_CLI)) return { ok: false, error: `missing ${MNS_CLI}` };
   chainState.intentionalStop = false;
   // detached:false + the child is killed with the parent — zombie-hosted daemons are a
   // double corruption surface (lock held, no supervisor). windows: tree-kill on stop.
-  const child = spawn(resolveNode(), [CHAIN_SCRIPT, '--home', homeDir(), '--label', 'default'], {
+  const child = spawn(resolveNode(), [MNS_CLI, 'chain', '--home', homeDir(), '--label', 'default'], {
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: false,
     env: { ...process.env },
@@ -169,6 +169,14 @@ function startChain() {
     if (line && mainWindow) mainWindow.webContents.send('chain-log', line.slice(0, 500));
   });
   child.stdout.on('data', () => { /* banner output — capability url rides the 0600 file instead */ broadcastChain(); });
+  // spawn-level failure (ENOENT when node is missing, EPERM, etc.) never fires 'exit' —
+  // without this handler the start button dies silently, which is the exact despair the
+  // console exists to eliminate (GUI honesty contract: every failure reaches the surface)
+  child.on('error', (err) => {
+    chainState.child = null;
+    chainState.lastError = 'spawn failed: ' + err.message + ' — check THP-node runtime availability (MNS_NODE env or bundled runtime)';
+    broadcastChain();
+  });
   child.on('exit', (code) => {
     chainState.child = null;
     chainState.lastError = `chain exited code ${code}`;

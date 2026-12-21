@@ -36,29 +36,31 @@ Mnesic 是三层三明治：**Pure Core**（`src/core/`）是业务无关的分�
 
 ## 契约兑现表（存在意义=证明没有差集；全绿=无聊=正确）
 
+状态分两档（xiaoc attack-r1 咬5裁断）：**wired-in-production**=生产代码路径真实兑现；**implemented-in-fixture**=机制在测试夹具中验证但生产shell已删除/未接线——夹具验证证明机制可行，不证明产品已接线。
+
 | 上游条款 | 状态 | probe |
 | --- | --- | --- |
-| §2 通用词汇与标识符校验 | 已实现 | `test/registry-and-format.test.ts` |
-| §3.1 OperationPolicy+未声明拒写 | 已实现 | `test/registry-and-format.test.ts` |
-| §3.2 统一生命周期状态词汇 | 已实现 | `test/core-state-machine.test.ts` |
-| §3.4 certified 生命周期 | 已实现 | `test/certified-and-batch-atomicity.test.ts`、`test/memory-arbitration.test.ts` |
-| §3.5 provisional 生命周期 | 已实现 | `test/core-state-machine.test.ts` |
-| §3.6 escrow 守恒 | 已实现 | `test/orchestration.test.ts` |
-| §3.7 async_bounded 时限 | 已实现 | `test/core-state-machine.test.ts` |
-| §3.8 expires_at 离线因果 | 已实现 | `test/wrap-revocation.test.ts` |
-| §4.2 HumanArbiter | 已实现 | `test/memory-attest.test.ts` |
-| §4.3 OwnerLease+单 owner 退化 | 已实现 | `test/certified-and-batch-atomicity.test.ts` |
-| §4.4 QuorumArbiter | 已实现 | `test/tier-federation.test.ts`、`test/batch-attestation-core.test.ts` |
-| §4.5 DeterministicRuleArbiter | 已实现 | `test/witness-verification.test.ts` |
-| §5 跨路径接缝五契约 | 已实现 | `test/fault-injection-and-fsck.test.ts` |
-| §5.2 Coordinator 禅让 | 已实现 | `test/orchestration.test.ts` |
-| §6.1 注册表+未知类型保真 | 已实现 | `test/registry-and-format.test.ts` |
-| §6.2/6.3 投影+同 epoch 冲突隔离 | 已实现 | `test/core-state-machine.test.ts` |
-| §7 证明摊销 | 已实现 | `test/batch-attestation-core.test.ts` |
-| §8.1 Core DST | 已实现 | `test/core-state-machine.test.ts` |
-| §8.2 Profile Conformance（三 Profile） | 已实现 | `test/shared-log-cloud-object-profile.test.ts`、`test/online-consensus-profile.test.ts`、`test/low-latency-directory-profile.test.ts` |
-| §8.3 Fault Integration | 已实现 | `test/fault-injection-and-fsck.test.ts` |
-| WaveVM/PASM 通用性验收 | 已实现 | `test/wavevm-pasm-acceptance.test.ts`、`test/heterogeneous-conformance.test.ts` |
+| §2 通用词汇与标识符校验 | wired-in-production | `test/registry-and-format.test.ts` |
+| §3.1 OperationPolicy+未声明拒写 | wired-in-production | `test/registry-and-format.test.ts` |
+| §3.2 统一生命周期状态词汇 | wired-in-production | `test/core-state-machine.test.ts` |
+| §3.4 certified 生命周期 | wired-in-production | `test/certified-and-batch-atomicity.test.ts`、`test/memory-arbitration.test.ts` |
+| §3.5 provisional 生命周期 | wired-in-production | `test/core-state-machine.test.ts` |
+| §3.6 escrow 守恒 | wired-in-production | `test/orchestration.test.ts` |
+| §3.7 async_bounded 时限 | wired-in-production | `test/core-state-machine.test.ts` |
+| §3.8 expires_at 离线因果 | wired-in-production | `test/wrap-revocation.test.ts` |
+| §4.2 HumanArbiter | wired-in-production | `test/memory-attest.test.ts` |
+| §4.3 OwnerLease+单 owner 退化 | wired-in-production | `test/certified-and-batch-atomicity.test.ts` |
+| §4.4 QuorumArbiter | wired-in-production | `test/tier-federation.test.ts`、`test/batch-attestation-core.test.ts` |
+| §4.5 DeterministicRuleArbiter | wired-in-production | `test/witness-verification.test.ts` |
+| §5 跨路径接缝五契约 | wired-in-production | `test/fault-injection-and-fsck.test.ts` |
+| §5.2 Coordinator 禅让 | implemented-in-fixture（生产 shell 已删除，机制在 harness 夹具验证） | `test/orchestration.test.ts` |
+| §6.1 注册表+未知类型保真 | wired-in-production | `test/registry-and-format.test.ts` |
+| §6.2/6.3 投影+同 epoch 冲突隔离 | wired-in-production | `test/core-state-machine.test.ts` |
+| §7 证明摊销 | wired-in-production | `test/batch-attestation-core.test.ts` |
+| §8.1 Core DST | wired-in-production | `test/core-state-machine.test.ts` |
+| §8.2 Profile Conformance（三 Profile） | implemented-in-fixture（生产只用 local-offline，三可选 Profile 是 conformance 验证实现非生产接线） | `test/shared-log-cloud-object-profile.test.ts`、`test/online-consensus-profile.test.ts`、`test/low-latency-directory-profile.test.ts` |
+| §8.3 Fault Integration | wired-in-production | `test/fault-injection-and-fsck.test.ts` |
+| WaveVM/PASM 通用性验收 | implemented-in-fixture（靶标应用本身是验收夹具——它们的存在意义就是证明通用性，不是产品） | `test/wavevm-pasm-acceptance.test.ts`、`test/heterogeneous-conformance.test.ts` |
 
 ## 变更纪律
 

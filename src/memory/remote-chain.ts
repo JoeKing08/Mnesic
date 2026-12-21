@@ -1,6 +1,5 @@
-#!/usr/bin/env node
 /**
- * start-remote-chain — one-click remote MCP chain for web hosts (wave-4 onboarding ③).
+ * remote-chain — one-click remote MCP chain for web hosts, first-class src citizen (attack round-6: bites 6+9 — chain logic migrates from scripts/ into src/memory and electron orchestrates the CLI, never a bare script).
  *
  * What it does, in order:
  *   1. verifies the memory home is initialized — refuses loudly with the exact repair
@@ -14,7 +13,7 @@
  *      capability URL for your own tunnel/reverse-proxy
  *
  * Usage:
- *   node scripts/start-remote-chain.mjs --home ~/.mns-memory --label gpt [--port 8710]
+ *   mns chain --home ~/.mns-memory --label gpt [--port 8710]
  *
  * Security shape: the capability URL embeds the high-entropy token in its PATH
  * (/mcp/<label>/<token>) — it IS the credential. Printed once here, never logged,
@@ -27,7 +26,7 @@ import path from 'node:path';
 import http from 'node:http';
 
 const args = process.argv.slice(2);
-function argVal(name) {
+function argVal(name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? args[i + 1] : undefined;
 }
@@ -35,8 +34,8 @@ const home = argVal('home') ?? path.join(process.env.HOME ?? process.env.USERPRO
 const label = argVal('label') ?? 'default';
 const port = Number(argVal('port') ?? 8710);
 
-function fail(msg) {
-  console.error(`start-remote-chain: ${msg}`);
+function fail(msg: string): never {
+  console.error(`remote-chain: ${msg}`);
   process.exit(1);
 }
 
@@ -52,38 +51,40 @@ if (!fs.existsSync(certPath)) {
 
 // 3. token file — generate for this label when missing, never rotate existing silently
 const tokenFile = path.join(home, 'tokens.json');
-let tokens = {};
+let tokens: Record<string, string> = {};
 if (fs.existsSync(tokenFile)) {
   try {
     tokens = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));
   } catch (err) {
-    fail(`tokens.json exists but is unreadable JSON — operator intervention required: ${err.message}`);
+    fail(`tokens.json exists but is unreadable JSON — operator intervention required: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 if (!tokens[label]) {
   tokens[label] = crypto.randomBytes(24).toString('base64url');
   fs.writeFileSync(tokenFile, JSON.stringify(tokens, null, 2), { mode: 0o600 });
-  console.error(`start-remote-chain: generated bearer token for label '${label}' (stored 0600 in tokens.json — stable across restarts)`);
+  console.error(`remote-chain: generated bearer token for label '${label}' (stored 0600 in tokens.json — stable across restarts)`);
 }
 const token = tokens[label];
 
-const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
-const serverPath = path.join(repoRoot, 'dist', 'src', 'memory', 'mcp-http-server.js');
+// dist-layout sibling resolution: this file compiles to dist/src/memory/remote-chain.js
+// and the http server is its neighbor — no repo-root computation survives packaging anyway
+const hereDir = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const serverPath = path.join(hereDir, 'mcp-http-server.js');
 if (!fs.existsSync(serverPath)) {
   fail(`build missing — run first: node node_modules/typescript/bin/tsc  (expected ${serverPath})`);
 }
 
-console.error(`start-remote-chain: home=${home} label=${label} port=${port}`);
+console.error(`remote-chain: home=${home} label=${label} port=${port}`);
 const server = spawn(process.execPath, [serverPath, '--home', home, '--port', String(port), '--host', '127.0.0.1', '--token-file', tokenFile], {
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 server.stderr.on('data', (d) => process.stderr.write(`[mcp-http] ${d}`));
 server.on('exit', (code) => {
-  console.error(`start-remote-chain: mns mcp-http exited (${code}) — chain down`);
+  console.error(`remote-chain: mns mcp-http exited (${code}) — chain down`);
   process.exit(code ?? 1);
 });
 
-async function waitReady(timeoutMs = 8000) {
+async function waitReady(timeoutMs = 8000): Promise<void> {
   const start = Date.now();
   for (;;) {
     const ok = await new Promise((resolve) => {
@@ -97,10 +98,10 @@ async function waitReady(timeoutMs = 8000) {
   }
 }
 await waitReady();
-console.error(`start-remote-chain: mns mcp-http up on 127.0.0.1:${port}`);
+console.error(`remote-chain: mns mcp-http up on 127.0.0.1:${port}`);
 
 const capabilityPath = `/mcp/${label}/${token}`;
-const printInstructions = (baseUrl) => {
+const printInstructions = (baseUrl: string): void => {
   // machine interface for orchestrating shells (electron console): the full capability
   // URL persisted 0600 — same sensitivity as tokens.json, same protection level
   try {
@@ -125,19 +126,19 @@ const printInstructions = (baseUrl) => {
 };
 
 // 5. ngrok if present
-let ngrokBin = null;
+let ngrokBin: string | null = null;
 try {
   execFileSync(process.platform === 'win32' ? 'where' : 'which', ['ngrok'], { stdio: 'pipe' });
   ngrokBin = 'ngrok';
 } catch { /* not on PATH */ }
 
 if (ngrokBin) {
-  console.error('start-remote-chain: ngrok found — opening tunnel…');
+  console.error('remote-chain: ngrok found — opening tunnel…');
   const tunnel = spawn(ngrokBin, ['http', String(port), '--log', 'stdout', '--log-format', 'json'], { stdio: ['ignore', 'pipe', 'pipe'] });
   let urlPrinted = false;
   const tryApi = async () => {
     try {
-      const api = await new Promise((resolve, reject) => {
+      const api = await new Promise<string>((resolve, reject) => {
         http.get('http://127.0.0.1:4040/api/tunnels', (res) => {
           let body = '';
           res.on('data', (c) => { body += c; });
@@ -145,7 +146,7 @@ if (ngrokBin) {
         }).on('error', reject);
       });
       const tunnels = JSON.parse(api).tunnels ?? [];
-      const pub = tunnels.find((t) => t.proto === 'https')?.public_url ?? tunnels[0]?.public_url;
+      const pub = tunnels.find((t: { proto?: string }) => t.proto === 'https')?.public_url ?? tunnels[0]?.public_url;
       if (pub && !urlPrinted) {
         urlPrinted = true;
         printInstructions(pub);
@@ -154,16 +155,16 @@ if (ngrokBin) {
   };
   tunnel.stdout.on('data', () => { if (!urlPrinted) void tryApi(); });
   tunnel.on('exit', (code) => {
-    console.error(`start-remote-chain: ngrok exited (${code}) — public URL dead, loopback service still up`);
+    console.error(`remote-chain: ngrok exited (${code}) — public URL dead, loopback service still up`);
   });
   for (const delay of [2000, 4000, 8000]) {
     setTimeout(() => { if (!urlPrinted) void tryApi(); }, delay);
   }
   setTimeout(() => {
-    if (!urlPrinted) console.error('start-remote-chain: ngrok tunnel URL not yet visible — check http://127.0.0.1:4040 for the public URL, then append ' + capabilityPath);
+    if (!urlPrinted) console.error('remote-chain: ngrok tunnel URL not yet visible — check http://127.0.0.1:4040 for the public URL, then append ' + capabilityPath);
   }, 10000);
 } else {
-  console.error('start-remote-chain: ngrok not on PATH — loopback-only mode. Install ngrok or point your own tunnel/reverse-proxy at the loopback service.');
+  console.error('remote-chain: ngrok not on PATH — loopback-only mode. Install ngrok or point your own tunnel/reverse-proxy at the loopback service.');
   printInstructions(`http://127.0.0.1:${port}`);
   console.error('NOTE: the loopback URL is for YOUR tunnel termination — never expose the token path in logs.');
 }

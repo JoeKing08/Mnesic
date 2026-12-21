@@ -1483,6 +1483,98 @@ test('HARVEST-L1 (harvest protocol green): char-budget whole-entry pages + serve
   }
 });
 
+test('HARVEST-L2 (xiaoc attack-r1 bite-A green): ledger survives restart — mid-harvest process death never evaporates the completeness verdict', async () => {
+  const home = tempHome('harvest2');
+  try {
+    const unwrap = (r: unknown): string => {
+      const env = r as { content?: Array<{ text?: string }> };
+      return env.content?.[0]?.text ?? (typeof r === 'string' ? r : JSON.stringify(r));
+    };
+    // phase 1: first process generation — start harvest, pull one page, then 'die'
+    let harvestId = '';
+    {
+      const { handler } = setup(home);
+      const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+      await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'seed', user_msg: 'seed turn' });
+      const beacon = bfs(home, 'stdio-local', 1).beacon;
+      for (let i = 0; i < 5; i++) {
+        await handler('memory_write', { content: `restart-proof memory ${i} ${'y'.repeat(i * 150)}`, importance: 300, beacon });
+      }
+      const start = JSON.parse(unwrap(await handler('memory_harvest_start', {}))) as { harvest_id: string };
+      harvestId = start.harvest_id;
+      // pull exactly one page then simulate process death (handler dropped, new one born)
+      unwrap(await handler('memory_export', { harvest_id: harvestId, cursor: '', char_budget: 400 }));
+    }
+    // phase 2: reborn process — ledger must be replayed from disk
+    {
+      const { handler } = setup(home);
+      const mid = JSON.parse(unwrap(await handler('memory_harvest_status', { harvest_id: harvestId }))) as { complete: boolean; pages_issued?: number; verdict: string };
+      assert.strictEqual(mid.complete, false, 'mid-harvest restart still honestly incomplete — verdict never washed');
+      // resume pulling to the end
+      let cursor = '';
+      // re-pull from scratch is legal (pages are idempotent reads); what matters is the
+      // server-side ledger tracks to completion across the restart boundary
+      for (;;) {
+        const text = unwrap(await handler('memory_export', { harvest_id: harvestId, cursor, char_budget: 400 }));
+        const lines = text.split('\n').filter((l) => l.trim());
+        const header = JSON.parse(lines[0]!) as { has_more: boolean; next_cursor: string | null };
+        if (!header.has_more) break;
+        cursor = header.next_cursor!;
+      }
+      const fin = JSON.parse(unwrap(await handler('memory_harvest_status', { harvest_id: harvestId }))) as { complete: boolean };
+      assert.strictEqual(fin.complete, true, 'completeness verdict reachable across process death — ledger is durable teeth');
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('HARVEST-L3 (xiaoc attack-r5 bite-D green): final-page-only pull never mints a false complete — chain continuity is the verdict', async () => {
+  const home = tempHome('harvest3');
+  try {
+    const unwrap = (r: unknown): string => {
+      const env = r as { content?: Array<{ text?: string }> };
+      return env.content?.[0]?.text ?? (typeof r === 'string' ? r : JSON.stringify(r));
+    };
+    const { handler } = setup(home);
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'seed', user_msg: 'seed turn' });
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    for (let i = 0; i < 5; i++) {
+      await handler('memory_write', { content: `chain-probe memory ${i} ${'z'.repeat(i * 150)}`, importance: 300, beacon });
+    }
+    const start = JSON.parse(unwrap(await handler('memory_harvest_start', {}))) as { harvest_id: string };
+    // a lazy/hostile second actor: skip every page, jump straight to the tail by
+    // pulling with a big budget — one pull reaches final without chaining middle pages.
+    // NOTE: with a big enough budget a single pull IS the whole chain (first->final),
+    // which is legitimately complete — so instead emulate the interleaving attack:
+    // pull page 1 with small budget, then pull ONLY the final region with a cursor far
+    // ahead, skipping the middle.
+    const p1 = unwrap(await handler('memory_export', { harvest_id: start.harvest_id, cursor: '', char_budget: 400 }));
+    const h1 = JSON.parse(p1.split('\n')[0]!) as { has_more: boolean; next_cursor: string | null };
+    assert.strictEqual(h1.has_more, true, 'probe setup: multiple pages exist');
+    // skip ahead: use the LAST memory id as cursor — the next page is the final one,
+    // middle pages never pulled
+    const jump = unwrap(await handler('memory_export', { cursor: '', char_budget: 100000 })); // reconnaissance rides WITHOUT harvest_id — unarmed pulls leave no ledger evidence
+    const hj = JSON.parse(jump.split('\n')[0]!) as { next_cursor: string | null };
+    // hj pulls everything in one go — use its internal last entry cursor instead.
+    // simpler honest attack: pull page1, then fabricate a skip by calling export with a
+    // cursor equal to the second-to-last id. we derive ids from the full pull lines.
+    const lines = jump.split('\n').filter((l) => l.trim()).slice(1);
+    const ids = lines.map((l) => (JSON.parse(l) as { memory_id: string }).memory_id);
+    const secondLast = ids[ids.length - 2]!;
+    const fin = unwrap(await handler('memory_export', { harvest_id: start.harvest_id, cursor: secondLast, char_budget: 400 }));
+    const hf = JSON.parse(fin.split('\n')[0]!) as { has_more: boolean };
+    assert.strictEqual(hf.has_more, false, 'final page reached via skip');
+    const st = JSON.parse(unwrap(await handler('memory_harvest_status', { harvest_id: start.harvest_id }))) as { complete: boolean; chain_continuous?: boolean; final_page_reached: boolean; verdict: string };
+    assert.strictEqual(st.final_page_reached, true, 'final page DID arrive — the old verdict would have minted complete');
+    assert.strictEqual(st.complete, false, 'chain broken — false complete impossible (bite-D green)');
+    assert.ok(st.verdict.includes('BROKEN'), 'verdict teaches the interleaving/skip honestly');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('MB-L1 (multi-bank v2 green): explicit targets + shared identity + forget propagation + cross-classification ceremony + deterministic distill ids', async () => {
   const home = tempHome('mb1');
   try {

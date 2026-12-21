@@ -511,6 +511,10 @@ export function ingestAcks(
       .digest('hex');
     state.tail = entry.chain_hash;
     fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+    // birth certificate — replication adoption ledger: 复制分类 replication-metadata
+    // evidence, hash-chained — it IS the replication stream bookkeeping of this home.
+    // 封口语义 append-only chained entries; segments seal under the time-window rotation
+    // ruling (clock-rollback armor), never edited. 点火源 written per adoption event.
     fs.appendFileSync(ledgerPath, JSON.stringify(entry) + '\n');
     adopted++;
   }
@@ -1073,6 +1077,9 @@ export class ReplicationReceiver {
       .update(`${entry.artifact_path}:${entry.offset}:${entry.bytes_sha256}:${entry.prev_hash}:${tombstone ? 'T' : 'W'}`)
       .digest('hex');
     // crash-consistency order is enforced by the caller: bytes fsynced BEFORE this append
+    // birth certificate — same chained replication ledger family as the adoption-site
+    // append (复制分类/封口语义 cert there); 点火源 this is the streaming-write path of
+    // the same artifact, crash-consistency ordered after bytes fsync.
     fs.appendFileSync(this.ledgerPath, `${JSON.stringify(entry)}\n`);
     const fd = fs.openSync(this.ledgerPath, 'r+');
     try {

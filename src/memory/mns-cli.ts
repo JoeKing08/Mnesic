@@ -10,7 +10,7 @@
  *   mns mcp-http [args]         -> mns mcp-http
  *   mns attest [args]           -> mns attest
  *   mns delegate-init [args]    -> mns delegate-init
- *   mns chain [args]            -> scripts/start-remote-chain.mjs
+ *   mns chain [args]            -> src/memory/remote-chain.ts (compiled sibling)
  */
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -24,7 +24,7 @@ const ROUTES: Record<string, { target: string; desc: string }> = {
   'mcp-http': { target: path.join(here, 'mcp-http-server.js'), desc: 'MCP streamableHTTP server（远程链路本体）' },
   attest: { target: path.join(here, 'memory-attest.js'), desc: '人证仪式 CLI' },
   'delegate-init': { target: path.join(here, 'delegate-init.js'), desc: '委派证书铸造' },
-  chain: { target: path.join(here, '..', '..', '..', 'scripts', 'start-remote-chain.mjs'), desc: '远程链路一键拉起（mcp-http+隧道+接线指引）' },
+  chain: { target: path.join(here, 'remote-chain.js'), desc: '远程链路一键拉起（mcp-http+隧道+接线指引）' },
 };
 
 const verb = process.argv[2];

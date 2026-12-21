@@ -130,6 +130,11 @@ export function beaconForSession(homeDir: string, sessionBase: string, generatio
     issued_at: new Date().toISOString(),
   };
   fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+  // birth certificate — beacon ledger: 复制分类: local-issuance evidence, rides the
+  // sync artifact stream as trust evidence (wave-4 mirror). 封口语义: append-only, one
+  // line per session-generation — volume bounded by session count not time; no rotation
+  // needed at realistic scale, honest degradation at extreme scale is scan cost never
+  // correctness. 点火源: written at CHECK-IN issuance only — no time-shaped lifecycle.
   fs.appendFileSync(ledgerPath(homeDir), JSON.stringify(rec) + '\n', { mode: 0o600 });
   invalidateBeaconCache(homeDir);
   return rec;
@@ -151,6 +156,9 @@ export function settleBeacon(homeDir: string, beacon: string, reason: Settlement
   const cache = ledgerCache(homeDir);
   if (cache.settled.has(beacon)) return; // idempotent — settlement is state, not event
   const rec: SettlementRecord = { kind: 'settlement', beacon, settled_at: new Date().toISOString(), reason };
+  // birth certificate — same ledger artifact as issuance (cert there); the delta:
+  // 封口语义 settlement lines share the session-count bound; 点火源 written at
+  // stream-close/volatile-settlement events; 复制分类 identical to issuance.
   fs.appendFileSync(ledgerPath(homeDir), JSON.stringify(rec) + '\n', { mode: 0o600 });
   invalidateBeaconCache(homeDir);
 }

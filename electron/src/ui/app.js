@@ -28,7 +28,11 @@ async function refresh() {
   setPill(st.running);
   const urlLine = document.getElementById('cap-url-line');
   if (st.capabilityUrl) {
-    urlLine.textContent = 'capability URL（即凭证本身）：' + st.capabilityUrl;
+    const loopback = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/.test(st.capabilityUrl);
+    urlLine.textContent = loopback
+      ? '⚠ loopback 模式（无隧道）——仅本机 harness 可用，网页端宿主不可达：' + st.capabilityUrl
+      : 'capability URL（即凭证本身）：' + st.capabilityUrl;
+    urlLine.style.color = loopback ? '#e65100' : '';
     urlLine.style.display = '';
   } else {
     urlLine.style.display = 'none';

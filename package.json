@@ -16,8 +16,10 @@
     "check:signoff": "node scripts/spec-signoff-check.mjs docs/specs/signoff/pipe-orchestration-wave6.signoff.json && node scripts/spec-signoff-check.mjs docs/specs/signoff/pipe-waterline-qos-wave5.signoff.json",
     "check:same-effect-path": "node scripts/same-effect-path-lint.mjs",
     "test": "node --test dist/test/*.test.js",
-    "prepublishOnly": "npm run build && node --test dist/test/*.test.js && npm run check:architecture && npm run check:same-effect-path && npm run check:gui-xss",
-    "check:gui-xss": "node scripts/gui-xss-lint.mjs"
+    "prepublishOnly": "npm run build && node --test dist/test/*.test.js && npm run check:architecture && npm run check:same-effect-path && npm run check:gui-xss && npm run check:birth-cert && npm run check:vendor-sync",
+    "check:gui-xss": "node scripts/gui-xss-lint.mjs",
+    "check:birth-cert": "node scripts/birth-cert-lint.mjs",
+    "check:vendor-sync": "node scripts/vendor-sync-lint.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -26,6 +28,7 @@
   },
   "files": [
     "dist/src",
-    "skills"
+    "skills",
+    "scripts"
   ]
 }
