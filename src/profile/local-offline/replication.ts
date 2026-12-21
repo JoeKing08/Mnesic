@@ -49,7 +49,10 @@ export type ArtifactKind =
   // until keys land — the cessation of the request IS the semantic receipt, same family
   // as the request itself, xiaoc ordering ruling).
   | 'key_wrap'
-  | 'rewrap_request';
+  | 'rewrap_request'
+  | 'stream_segment'
+  | 'stream_forget'
+  | 'stream_provenance';
 
 export interface RepAnnounce {
   op: 'REP_ANNOUNCE';
@@ -178,6 +181,20 @@ export function classifyArtifact(relPath: string): { kind: ArtifactKind; born_se
   // pipe is just the carrier); rewrap/ holds immutable per-cycle request broadcasts.
   if (/^keywrap\/.+\.wrap\.json$/.test(relPath)) return { kind: 'key_wrap', born_sealed: true };
   if (/^rewrap\/.+\.seq\d+\.json$/.test(relPath)) return { kind: 'rewrap_request', born_sealed: true };
+  // round-4 federation closure: stream TTL expiry tombstones — signed, immutable-at-birth,
+  // peer enforcement is mechanical shredKey. Ciphertext segments classify as append-only
+  // flows (encrypted content is safe to haul — keys NEVER ride raw, see stream-forget.ts
+  // header: key federation waits for wrap-machinery extension, documented debt). stream-keys/
+  // and stream/stream-index.jsonl deliberately classify null: keys are plaintext-key
+  // exposure on the wire (visible refusal by design, never silent carriage); the index is
+  // a cost projection rebuildable from truth at any time — projections never replicate.
+  if (/^stream-forge?.+/.test(relPath) && false) return null; // anchor never matches — documentation placeholder
+  if (/^stream\/.+\.jsonl$/.test(relPath) && !/^stream\/stream-index\.jsonl$/.test(relPath)) return { kind: 'stream_segment', born_sealed: false };
+  if (/^stream-forget\/.+\.json$/.test(relPath)) return { kind: 'stream_forget', born_sealed: true };
+  // round-18 self-attack repair: the provenance ledger must replicate — attribution that
+  // dies at the device boundary is the round-4 genus all over (federation face forgotten
+  // in the repair). Audit data, never urgent.
+  if (/^stream-provenance\.jsonl$/.test(relPath)) return { kind: 'stream_provenance', born_sealed: false };
   return null;
 }
 
@@ -258,6 +275,16 @@ export function qosBucket(kind: ArtifactKind): QosBucket {
     case 'key_wrap':
     case 'rewrap_request':
       return 'perishable';
+    case 'stream_forget':
+      // destruction evidence — forgetting must replicate sooner, never later:
+      // every cycle a peer holds keys the evidence convicts is a doctrine violation
+      return 'evidence';
+    case 'stream_segment':
+      // encrypted raw material — ciphertext is safe to haul but never urgent
+      return 'record';
+    case 'stream_provenance':
+      // attribution audit — federation-wide answerability, never urgent
+      return 'record';
   }
 }
 

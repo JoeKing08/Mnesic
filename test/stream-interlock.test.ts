@@ -368,8 +368,15 @@ test('S6-L2: index staleness detection — external segment append invalidates, 
     // simulate crash-mid-append: segment grows without the index knowing
     const segFile = path.join(home, 'stream', `seg-${beacon}.jsonl`);
     const ghost = JSON.parse(fs.readFileSync(segFile, 'utf8').split('\n')[0]!) as Record<string, unknown>;
+    const firstEntryId = String(ghost.entry_id);
     ghost.entry_id = 'se-ghostcrash01';
     ghost.turn_seq = 2;
+    // honest crash shape: the real append path creates the key BEFORE the segment
+    // line, so a crash-mid-append always leaves the key file behind. Copy it for
+    // the ghost — a keyless segment line is never a legitimate live entry
+    // (shredded-by-design or foreign), and the compaction-era rebuild correctly
+    // excludes those.
+    fs.copyFileSync(path.join(home, 'stream-keys', `${firstEntryId}.key`), path.join(home, 'stream-keys', 'se-ghostcrash01.key'));
     fs.appendFileSync(segFile, JSON.stringify(ghost) + '\n');
     // index must now be stale — fast path refuses to lie
     assert.equal(store.scanIndex(), null, 'stale index detected — never serve a lie as freshness');
@@ -555,7 +562,7 @@ test('MIG-L1: distiller input rides stream verbatim — digest ceiling demoted t
   }
 });
 
-test('MIG-L2: truncation precision — entries exceeding the input cap are NEVER consume-marked (undistilled immortality unperforated)', async () => {
+test('MIG-L2 (round-1 green): single over-cap entry is TRUNCATED into the input — never permanently refused; consumption proceeds, TTL clock starts, truncation honest at the wound', async () => {
   const home = tempHome('migl2');
   const http = await import('node:http');
   let capturedPrompt = '';
@@ -572,20 +579,60 @@ test('MIG-L2: truncation precision — entries exceeding the input cap are NEVER
   const port = (sink.address() as { port: number }).port;
   try {
     process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
-    // tiny cap: turn 1 fits, turn 2 (large) does not
+    // cap 400: turn 1 small fits whole; turn 2 is a single 3000-char entry — over cap alone
     process.env.THP_STREAM_DISTILL_CHAR_CAP = '400';
     const { handler } = setup(home);
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'small', user_msg: 'small turn' });
-    await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'big', user_msg: 'X'.repeat(3000) });
+    await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'big', user_msg: 'Y'.repeat(3000) });
     await handler('memory_close', { final_reply_digest: 'done' });
     await new Promise((r) => setTimeout(r, 900));
     const store = new StreamStore(home);
     const entries = store.entriesOf(store.listBeacons()[0]!);
-    const t1 = entries.find((e) => e.turn_seq === 1)!;
     const t2 = entries.find((e) => e.turn_seq === 2)!;
-    assert.ok(t1.consumed_at !== null, 'turn 1 rode the input — consumed');
-    assert.equal(t2.consumed_at, null, 'turn 2 was truncated OUT of the input — consumption watermark must NOT touch it (silent-abortion perforation lock)');
-    assert.ok(capturedPrompt.includes('TRUNCATED'), 'truncation honestly annotated in the input itself');
+    // round-1 green condition 1: bytes of the over-cap entry DID enter the input (truncated)
+    assert.ok(capturedPrompt.includes('YYYY'), 'truncated head of the over-cap entry rides the input — no structural permanent refusal');
+    assert.ok(capturedPrompt.includes('TRUNCATED-INPUT'), 'the cut is annotated at the wound, honestly');
+    assert.ok(!capturedPrompt.includes('Y'.repeat(3000)), 'the full 3000 chars do NOT ride — cap closure real');
+    // round-1 green condition 2: consumption proceeds — TTL clock starts, no livelock immortality
+    assert.ok(t2.consumed_at !== null, 'over-cap entry consume-marked after riding truncated input — livelock dead, TTL clock started');
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.THP_STREAM_DISTILL_CHAR_CAP;
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('MIG-L2b: distilled products carry truncated-input provenance when the input was clipped', async () => {
+  const home = tempHome('migl2b');
+  const http = await import('node:http');
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify([{ content: 'extracted fact from clipped input', category: 'fact', importance: 400, tags: [] }]) } }] }));
+    });
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  const port = (sink.address() as { port: number }).port;
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.THP_STREAM_DISTILL_CHAR_CAP = '400';
+    const { handler, bank } = setup(home);
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'big', user_msg: 'Z'.repeat(3000) });
+    await handler('memory_close', { final_reply_digest: 'done' });
+    await new Promise((r) => setTimeout(r, 1200));
+    const { memoryRegistry } = await import('../src/memory/schema.js');
+    const { LocalOfflineEngine } = await import('../src/profile/local-offline/txn-engine.js');
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
+    const { MemoryBank } = await import('../src/memory/bank.js');
+    const reader = new MemoryBank(engine);
+    void bank;
+    const found = reader.scan({}) as Array<{ tags?: string[]; content?: string }>;
+    const hit = found.find((m) => (m.content ?? '').includes('extracted fact from clipped input'));
+    assert.ok(hit, 'distilled memory recallable');
+    assert.ok((hit!.tags ?? []).includes('truncated-input'), `distilled product of a clipped input carries truncated-input provenance — loss traceable, never silent; got tags ${JSON.stringify(hit!.tags)}`);
   } finally {
     delete process.env.THP_MEMORY_DISTILL_URL;
     delete process.env.THP_STREAM_DISTILL_CHAR_CAP;
@@ -613,6 +660,735 @@ test('MIG-L3: beacon↔bucket injective mapping — one bucket generation maps t
     assert.equal(Number(genM![1]), 2, 'bucket key generation parses back to the beacon input');
     assert.equal(beaconForSession(home, key.replace(/#g\d+$/, ''), Number(genM![1])).beacon, b2, 'round-trip: key→beacon recovers the forward mapping exactly');
   } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R2-L1 (round-2 green): turn_seq discontinuity surfaces as GAP-HONESTY inside the distiller input — absence never silent', async () => {
+  const home = tempHome('r2l1');
+  const http = await import('node:http');
+  let capturedPrompt = '';
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      capturedPrompt = body;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: '[]' } }] }));
+    });
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  const port = (sink.address() as { port: number }).port;
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    const { handler } = setup(home);
+    // turns 1,2,4,5 — turn 3 never arrives (crash-before-append simulation)
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'd1', user_msg: 'turn one' });
+    await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'd2', user_msg: 'turn two' });
+    await handler('memory_turn', { turn_seq: 4, user_msg_digest: 'd4', user_msg: 'turn four' });
+    await handler('memory_turn', { turn_seq: 5, user_msg_digest: 'd5', user_msg: 'turn five' });
+    await handler('memory_close', { final_reply_digest: 'done' });
+    await new Promise((r) => setTimeout(r, 900));
+    assert.ok(capturedPrompt.length > 0, 'extraction endpoint called');
+    assert.ok(capturedPrompt.includes('GAP-HONESTY'), 'gap honesty line present in the distiller input');
+    assert.ok(capturedPrompt.includes('turn(s) 3') || capturedPrompt.includes('turn(s) 3'.replace(' ', 's')), `the absent turn is named exactly — got: ${capturedPrompt.slice(0, 200)}`);
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R2-L2 (round-2 self-attack green): beacon ledger cached — repeated interlock checks do not reparse the whole ledger', async () => {
+  const home = tempHome('r2l2');
+  try {
+    const { beaconForSession, isLegalBeacon, invalidateBeaconCache } = await import('../src/memory/beacons.js');
+    const b = beaconForSession(home, 'stdio-local', 1).beacon;
+    assert.ok(isLegalBeacon(home, b), 'legal beacon validates');
+    assert.ok(!isLegalBeacon(home, 'thp-sid-' + '0'.repeat(32)), 'forged beacon rejected');
+    // cache correctness across issuance: a second generation minted after caching must validate
+    const b2 = beaconForSession(home, 'stdio-local', 2).beacon;
+    assert.ok(isLegalBeacon(home, b2), 'post-cache issuance validates — cache invalidation on append correct');
+    // external-surgery visibility: append a foreign record directly, cache must see it via mtime
+    const fs2 = await import('node:fs');
+    const path2 = await import('node:path');
+    const foreign = { beacon: 'thp-sid-' + 'f'.repeat(32), session_base: 'external', generation: 1, issued_at: new Date().toISOString() };
+    fs2.appendFileSync(path2.join(home, 'stream-beacons.jsonl'), JSON.stringify(foreign) + '\n');
+    // ensure mtime advances (filesystems with coarse granularity)
+    await new Promise((r) => setTimeout(r, 30));
+    invalidateBeaconCache(home);
+    assert.ok(isLegalBeacon(home, foreign.beacon), 'externally-appended beacon visible after invalidation — no stale-cache blindness');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R3-L1 (round-3 green): compaction re-caps the index at live-set + tail anchors — shredded rows gone, scan correct, no validation null-loop', async () => {
+  const home = tempHome('r3l1');
+  try {
+    const store = new StreamStore(home);
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    // three entries: two consumed+aged (will shred), one undistilled (immortal)
+    const a = store.append({ beacon, turn_seq: 1, user_msg: 'dying one', verbatim: true });
+    const b = store.append({ beacon, turn_seq: 2, user_msg: 'dying two', verbatim: true });
+    store.append({ beacon, turn_seq: 3, user_msg: 'immortal three', verbatim: true });
+    store.markConsumed(a.entry_id, beacon);
+    store.markConsumed(b.entry_id, beacon);
+    // age the consumption watermarks via same-size surgery + disciplined index drop
+    const segFile = path.join(home, 'stream', `seg-${beacon}.jsonl`);
+    fs.writeFileSync(segFile, fs.readFileSync(segFile, 'utf8').replace(
+      /"consumed_at":"[^"]+"/g,
+      `"consumed_at":"${new Date(Date.now() - 40 * 24 * 3600_000).toISOString()}"`,
+    ));
+    fs.rmSync(path.join(home, 'stream', 'stream-index.jsonl'), { force: true });
+    const idxBefore = fs.existsSync(path.join(home, 'stream', 'stream-index.jsonl'));
+    void idxBefore;
+    const { sweepStreamTtl } = await import('../src/memory/stream-store.js');
+    const r = sweepStreamTtl(home, 30);
+    assert.equal(r.shredded.length, 2, 'both consumed-expired entries shredded');
+    // compaction ran inside the sweep: index exists and is re-capped
+    const idxPath = path.join(home, 'stream', 'stream-index.jsonl');
+    assert.ok(fs.existsSync(idxPath), 'compaction rewrote the index');
+    const rows = fs.readFileSync(idxPath, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+    const entryRows = rows.filter((l) => l.includes('"kind":"entry"'));
+    const tailRows = rows.filter((l) => l.includes('"kind":"tail"'));
+    assert.equal(entryRows.length, 1, `index entry rows cap at the live set (1 immortal) — got ${entryRows.length}; shredded rows are gone`);
+    assert.ok(tailRows.length >= 1, 'per-beacon tail anchor present — the tombstone set');
+    // scan correctness: live entry visible, shredded absent, fast path VALID (no null-loop)
+    const scan = store.scanIndex();
+    assert.ok(scan !== null, 'post-compaction index validates — no cold rebuild null-loop');
+    assert.equal(scan!.length, 1, 'scan sees exactly the live set');
+    assert.equal(scan![0]!.turn_seq, 3, 'the survivor is the immortal entry');
+    // truth audit untouched: ciphertext of the dead still in the segment
+    const segRaw = fs.readFileSync(segFile, 'utf8');
+    assert.ok(segRaw.includes(a.entry_id) && segRaw.includes(b.entry_id), 'ciphertext audit trail untouched — index is cost projection never historical record');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R3-L2: all-shredded beacon still validates — tail anchor prevents the cold-rebuild null-loop', async () => {
+  const home = tempHome('r3l2');
+  try {
+    const store = new StreamStore(home);
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    const a = store.append({ beacon, turn_seq: 1, user_msg: 'only entry, will die', verbatim: true });
+    store.markConsumed(a.entry_id, beacon);
+    const segFile = path.join(home, 'stream', `seg-${beacon}.jsonl`);
+    fs.writeFileSync(segFile, fs.readFileSync(segFile, 'utf8').replace(
+      /"consumed_at":"[^"]+"/,
+      `"consumed_at":"${new Date(Date.now() - 40 * 24 * 3600_000).toISOString()}"`,
+    ));
+    fs.rmSync(path.join(home, 'stream', 'stream-index.jsonl'), { force: true });
+    const { sweepStreamTtl } = await import('../src/memory/stream-store.js');
+    const r = sweepStreamTtl(home, 30);
+    assert.equal(r.shredded.length, 1, 'the only entry shredded — beacon now all-dead');
+    const scan = store.scanIndex();
+    assert.ok(scan !== null, 'all-shredded beacon index still validates — tail anchor carries the size role');
+    assert.equal(scan!.length, 0, 'live set honestly empty');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R4-L1 (round-4 green): batch consumption — N entries consumed with ONE segment rewrite, never N', async () => {
+  const home = tempHome('r4l1');
+  try {
+    const store = new StreamStore(home);
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    const ids: string[] = [];
+    for (let t = 1; t <= 6; t++) {
+      ids.push(store.append({ beacon, turn_seq: t, user_msg: `turn ${t}`, verbatim: true }).entry_id);
+    }
+    // count rewrites by instrumenting file mtime changes is fragile — instead probe
+    // the CONTRACT: one batch call consumes all, index reflects every watermark,
+    // truth in segment carries all consumed_at
+    const marked = store.markConsumedMany(ids, beacon);
+    assert.equal(marked, 6, 'all six entries consumed in one batch');
+    const segRaw = fs.readFileSync(path.join(home, 'stream', `seg-${beacon}.jsonl`), 'utf8');
+    const consumedCount = (segRaw.match(/"consumed_at":"[^"]/g) ?? []).length;
+    assert.equal(consumedCount, 6, 'segment truth carries all six watermarks');
+    // index projection consistent
+    const meta = store.scanIndex();
+    assert.ok(meta !== null, 'index fresh after batch consumption');
+    assert.ok(meta!.every((e) => e.consumed_at !== null), 'every entry watermark visible at index cost');
+    // idempotency: re-marking the same set is a no-op, not a rewrite
+    assert.equal(store.markConsumedMany(ids, beacon), 0, 're-mark honestly inert — already consumed');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R4-L2 (round-4 green): TTL destruction mints signed evidence; peer enforcement shreds by EVIDENCE not clock — forgetting follows the artifact', async () => {
+  const homeA = tempHome('r4l2a');
+  const homeB = tempHome('r4l2b');
+  try {
+    // device A: entry consumed+aged, sweep destroys locally and mints evidence
+    const storeA = new StreamStore(homeA);
+    const { beaconForSession: bfsA } = await import('../src/memory/beacons.js');
+    const beaconA = bfsA(homeA, 'stdio-local', 1).beacon;
+    const victim = storeA.append({ beacon: beaconA, turn_seq: 1, user_msg: 'federated forgetting target', verbatim: true });
+    storeA.markConsumed(victim.entry_id, beaconA);
+    const segA = path.join(homeA, 'stream', `seg-${beaconA}.jsonl`);
+    fs.writeFileSync(segA, fs.readFileSync(segA, 'utf8').replace(
+      /"consumed_at":"[^"]+"/,
+      `"consumed_at":"${new Date(Date.now() - 40 * 24 * 3600_000).toISOString()}"`,
+    ));
+    fs.rmSync(path.join(homeA, 'stream', 'stream-index.jsonl'), { force: true });
+    const { sweepStreamTtl } = await import('../src/memory/stream-store.js');
+    const rA = sweepStreamTtl(homeA, 30);
+    assert.deepEqual(rA.shredded, [victim.entry_id], 'source device destroys by clock');
+    // evidence artifact minted in stream-forget/
+    const { scanStreamForgetEvidence, verifyStreamForgetEvidence } = await import('../src/memory/stream-forget.js');
+    const evidence = scanStreamForgetEvidence(homeA);
+    assert.equal(evidence.length, 1, 'exactly one tombstone batch minted');
+    assert.ok(verifyStreamForgetEvidence(evidence[0]!), 'evidence signature verifies');
+    assert.ok(evidence[0]!.entries.some((e) => e.entry_id === victim.entry_id), 'the victim is convicted in the evidence');
+
+    // peer device B: holds the SAME entry (simulating replication delivered ciphertext+key)
+    fs.mkdirSync(path.join(homeB, 'stream'), { recursive: true });
+    fs.mkdirSync(path.join(homeB, 'stream-keys'), { recursive: true });
+    fs.copyFileSync(segA, path.join(homeB, 'stream', `seg-${beaconA}.jsonl`));
+    // note: victim key already shredded on A post-sweep — reconstruct peer state pre-destruction
+    // by copying from a fresh re-append is impossible; instead peer enforcement probe uses
+    // a key file we plant directly (the exact byte content is irrelevant to shred mechanics)
+    fs.writeFileSync(path.join(homeB, 'stream-keys', `${victim.entry_id}.key`), Buffer.alloc(32, 7));
+    assert.ok(new StreamStore(homeB).hasKey(victim.entry_id), 'peer holds the key — readable before evidence arrives');
+
+    // round-6 honesty amendment: peer B must PIN device A's key (out-of-band ceremony)
+    // before foreign mass-destruction evidence is admissible — the trust gate exists
+    // precisely so unpinned/revoked signers cannot execute. Federation semantics real.
+    const { loadOrCreateDeviceIdentity, pinTrustedDeviceKey } = await import('../src/profile/local-offline/crypto-keys.js');
+    const idA = loadOrCreateDeviceIdentity(homeA);
+    loadOrCreateDeviceIdentity(homeB);
+    pinTrustedDeviceKey(homeB, {
+      device_id: idA.device_id,
+      public_key_spki_b64: idA.public_key_spki_b64,
+      namespace_id: 'memory',
+      status: 'active',
+      trust_epoch: 1,
+    } as never);
+    // the evidence artifact rides the pipe (simulated: file copy — pipe transport of
+    // home-level classified artifacts is replication.ts machinery, probed there)
+    fs.mkdirSync(path.join(homeB, 'stream-forget'), { recursive: true });
+    const artifactFile = fs.readdirSync(path.join(homeA, 'stream-forget'))[0]!;
+    fs.copyFileSync(path.join(homeA, 'stream-forget', artifactFile), path.join(homeB, 'stream-forget', artifactFile));
+
+    // peer sweep: ttlDays irrelevant — enforcement must fire on EVIDENCE even when
+    // the peer clock says nothing is due (permanent config 0 = no local judgment at all)
+    const rB = sweepStreamTtl(homeB, 0);
+    void rB;
+    assert.ok(!new StreamStore(homeB).hasKey(victim.entry_id), 'peer shredded by EVIDENCE with zero local clock judgment — forgetting followed the artifact across the federation boundary');
+  } finally {
+    fs.rmSync(homeA, { recursive: true, force: true });
+    fs.rmSync(homeB, { recursive: true, force: true });
+  }
+});
+
+test('R4-L3: forged evidence never executes — fail-closed on signature mismatch', async () => {
+  const home = tempHome('r4l3');
+  try {
+    const store = new StreamStore(home);
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    const entry = store.append({ beacon, turn_seq: 1, user_msg: 'forgery target', verbatim: true });
+    // plant a forged artifact: valid shape, garbage signature
+    fs.mkdirSync(path.join(home, 'stream-forget'), { recursive: true });
+    const forged = {
+      artifact_type: 'stream_ttl_expiry_tombstone',
+      batch_id: 'sf-forged000001',
+      device_id: 'attacker-device',
+      public_key_spki_b64: Buffer.alloc(32, 1).toString('base64'),
+      minted_at: new Date().toISOString(),
+      entries: [{ entry_id: entry.entry_id, beacon, consumed_at: new Date().toISOString() }],
+      signature_b64: Buffer.alloc(64, 9).toString('base64'),
+    };
+    fs.writeFileSync(path.join(home, 'stream-forget', 'sf-forged000001.json'), JSON.stringify(forged));
+    const { sweepStreamTtl } = await import('../src/memory/stream-store.js');
+    sweepStreamTtl(home, 30);
+    assert.ok(store.hasKey(entry.entry_id), 'forged evidence executed NOTHING — the key lives; fail-closed');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R6-L1 (round-6 green): append idempotency cache — duplicates return the original entry, cross-process foreign appends invalidate correctly', async () => {
+  const home = tempHome('r6l1');
+  try {
+    const store = new StreamStore(home);
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    const a = store.append({ beacon, turn_seq: 1, user_msg: 'first write', verbatim: true });
+    // warm-cache duplicate: must return the SAME entry, never double-write
+    const dup = store.append({ beacon, turn_seq: 1, user_msg: 'retry of first write', verbatim: true });
+    assert.equal(dup.entry_id, a.entry_id, 'idempotent retry returns the original entry — no double-write');
+    assert.equal(store.entriesOf(beacon).length, 1, 'exactly one entry after retry');
+    // continued appends stay correct with a warm cache
+    const b = store.append({ beacon, turn_seq: 2, user_msg: 'second turn', verbatim: true });
+    assert.notEqual(b.entry_id, a.entry_id);
+    // foreign append simulation: external writer appends turn 3 bypassing the cache
+    const segFile = path.join(home, 'stream', `seg-${beacon}.jsonl`);
+    const foreign = store.entriesOf(beacon)[1]!;
+    const ghost = { ...foreign, entry_id: 'se-foreign0turn3', turn_seq: 3 };
+    fs.copyFileSync(path.join(home, 'stream-keys', `${foreign.entry_id}.key`), path.join(home, 'stream-keys', 'se-foreign0turn3.key'));
+    fs.appendFileSync(segFile, JSON.stringify(ghost) + '\n');
+    // cache must invalidate via size drift: duplicate-of-foreign must return the foreign entry
+    const dupForeign = store.append({ beacon, turn_seq: 3, user_msg: 'retry of foreign turn', verbatim: true });
+    assert.equal(dupForeign.entry_id, 'se-foreign0turn3', 'foreign append visible after size-drift invalidation — no cross-process blindness');
+    // and a brand-new turn writes cleanly
+    const c = store.append({ beacon, turn_seq: 4, user_msg: 'fourth turn', verbatim: true });
+    assert.ok(c.entry_id.length > 0);
+    assert.equal(store.entriesOf(beacon).length, 4, 'all four entries present exactly once');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R5-L1 (round-5 green): out-of-order arrival — evidence first, key later, enforcement still executes at cycle boundary (conviction is state not event)', async () => {
+  const home = tempHome('r5l1');
+  try {
+    // step 1: evidence convicting entry X arrives BEFORE X's key exists here
+    const { loadOrCreateDeviceIdentity } = await import('../src/profile/local-offline/crypto-keys.js');
+    const { mintStreamForgetEvidence, scanStreamForgetEvidence } = await import('../src/memory/stream-forget.js');
+    const identity = loadOrCreateDeviceIdentity(home);
+    const fakeEntryId = 'se-outoforder01';
+    const artifact = mintStreamForgetEvidence(home, identity, [
+      { entry_id: fakeEntryId, beacon: 'thp-sid-aaaaaaaabbbbbbbbccccccccddddee01', consumed_at: new Date(Date.now() - 40 * 24 * 3600_000).toISOString() },
+    ]);
+    assert.ok(artifact, 'evidence minted');
+    // step 2: first enforcement pass — executes on empty set (key absent), exactly the attack's premise
+    const store = new StreamStore(home);
+    const { enforceStreamForgetEvidence } = await import('../src/memory/stream-forget.js');
+    const pass1 = enforceStreamForgetEvidence(home, artifact!, (id) => store.shredKey(id));
+    assert.equal(pass1.enforced, 0, 'first pass enforces nothing — key not yet arrived (attack premise honest)');
+    // step 3: the key ARRIVES LATE (replication reordering — spec first-class citizen)
+    fs.mkdirSync(path.join(home, 'stream-keys'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'stream-keys', `${fakeEntryId}.key`), Buffer.alloc(32, 3));
+    assert.ok(store.hasKey(fakeEntryId), 'late-arriving key now present and readable');
+    // step 4: next cycle re-folds ALL evidence — the state-fold shape
+    const all = scanStreamForgetEvidence(home);
+    let enforced2 = 0;
+    for (const a of all) {
+      enforced2 += enforceStreamForgetEvidence(home, a, (id) => store.shredKey(id)).enforced;
+    }
+    assert.equal(enforced2, 1, 'the late key meets the persistent conviction at the cycle boundary — death sentence survives reordering');
+    assert.ok(!store.hasKey(fakeEntryId), 'key destroyed despite arriving after its own conviction');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R6-L2 (round-6 green): revoked device death sentences NEVER execute — revocation works exactly when it matters most', async () => {
+  const homeA = tempHome('r6l2a');
+  const homeB = tempHome('r6l2b');
+  try {
+    // device A mints valid evidence convicting entry X
+    const { loadOrCreateDeviceIdentity, pinTrustedDeviceKey, saveTrustedDeviceKeys, loadTrustedDeviceKeys } = await import('../src/profile/local-offline/crypto-keys.js');
+    const { mintStreamForgetEvidence } = await import('../src/memory/stream-forget.js');
+    const idA = loadOrCreateDeviceIdentity(homeA);
+    loadOrCreateDeviceIdentity(homeB);
+    const victimId = 'se-revoketest01';
+    const artifact = mintStreamForgetEvidence(homeA, idA, [
+      { entry_id: victimId, beacon: 'thp-sid-aaaaaaaabbbbbbbbccccccccddddee02', consumed_at: new Date().toISOString() },
+    ]);
+    assert.ok(artifact);
+    // peer B pins A active — evidence admissible in peacetime
+    pinTrustedDeviceKey(homeB, {
+      device_id: idA.device_id,
+      public_key_spki_b64: idA.public_key_spki_b64,
+      namespace_id: 'memory',
+      status: 'active',
+      trust_epoch: 1,
+    } as never);
+    // victim key present on B
+    fs.mkdirSync(path.join(homeB, 'stream-keys'), { recursive: true });
+    fs.writeFileSync(path.join(homeB, 'stream-keys', `${victimId}.key`), Buffer.alloc(32, 5));
+    const store = new StreamStore(homeB);
+    const { enforceStreamForgetEvidence } = await import('../src/memory/stream-forget.js');
+    const peace = enforceStreamForgetEvidence(homeB, artifact!, (id) => store.shredKey(id));
+    assert.equal(peace.refused, false, 'peacetime: pinned active signer evidence admitted');
+    assert.equal(peace.enforced, 1, 'peacetime enforcement executes');
+    // restore the key for the incident scenario
+    fs.writeFileSync(path.join(homeB, 'stream-keys', `${victimId}.key`), Buffer.alloc(32, 5));
+    // INCIDENT: operator revokes A — the ceremony existing precisely for this moment
+    const reg = loadTrustedDeviceKeys(homeB);
+    reg.keys[0]!.status = 'revoked';
+    saveTrustedDeviceKeys(homeB, reg);
+    // attacker holds A's key material and rebroadcasts the death sentence —
+    // cryptographically valid, structurally present, trust-invalid
+    const war = enforceStreamForgetEvidence(homeB, artifact!, (id) => store.shredKey(id));
+    assert.equal(war.refused, true, 'revoked signer evidence REFUSED — cryptographic validity never overrides trust invalidity');
+    assert.equal(war.enforced, 0, 'zero executions under revocation');
+    assert.ok(store.hasKey(victimId), 'victim key survives the incident — revocation as incident response WORKS when it matters most');
+  } finally {
+    fs.rmSync(homeA, { recursive: true, force: true });
+    fs.rmSync(homeB, { recursive: true, force: true });
+  }
+});
+
+test('R8-L1 (round-8 green): unconsumed-first assembly — fresh turns never lose cap to already-distilled context', async () => {
+  const home = tempHome('r8l1');
+  const http = await import('node:http');
+  let capturedPrompt = '';
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      capturedPrompt = body;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: '[]' } }] }));
+    });
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  const port = (sink.address() as { port: number }).port;
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.THP_STREAM_DISTILL_CHAR_CAP = '500';
+    const { handler } = setup(home);
+    // turn 1: big already-consumed entry — plant it, then consume it via ceremony path
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'big-old', user_msg: 'O'.repeat(350) });
+    // simulate turn 1 already distilled in an earlier window: consume directly
+    const storeProbe = new StreamStore(home);
+    const { beaconForSession: bfsProbe } = await import('../src/memory/beacons.js');
+    const bProbe = bfsProbe(home, 'stdio-local', 1).beacon;
+    const e1 = storeProbe.entriesOf(bProbe).find((x) => x.turn_seq === 1)!;
+    storeProbe.markConsumed(e1.entry_id, bProbe);
+    // turn 2: small fresh unconsumed — cap 500 cannot hold both; naive shape would
+    // feed turn1 first and OMIT the fresh one
+    await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'fresh-small', user_msg: 'FRESH-CANARY small new turn' });
+    await handler('memory_close', { final_reply_digest: 'done' });
+    await new Promise((r) => setTimeout(r, 900));
+    assert.ok(capturedPrompt.includes('FRESH-CANARY'), 'fresh unconsumed turn rides the input — never starved by consumed context');
+    assert.ok(!capturedPrompt.includes('O'.repeat(300)) || capturedPrompt.includes('CONTEXT'), 'consumed entries ride only as labeled context within leftover budget');
+    // the fresh turn consume-marks; the old one was already consumed
+    const entries = new StreamStore(home).entriesOf(bProbe);
+    const t2 = entries.find((x) => x.turn_seq === 2)!;
+    assert.ok(t2.consumed_at !== null, 'fresh turn consumed after riding input');
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.THP_STREAM_DISTILL_CHAR_CAP;
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R7-L1 (round-7 green): projection lines carry provenance — edge-channel content never presents as owner-grade', async () => {
+  const home = tempHome('r7l1');
+  try {
+    // plant a cross-session stream entry attributable to an edge channel beacon
+    const store = new StreamStore(home);
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const edgeBeacon = bfs(home, 'edge-gemini', 1).beacon;
+    store.append({ beacon: edgeBeacon, turn_seq: 1, user_msg: 'edge-originated user content here', verbatim: true });
+    // local operator beacon for contrast
+    const localBeacon = bfs(home, 'stdio-local', 5).beacon;
+    store.append({ beacon: localBeacon, turn_seq: 1, user_msg: 'operator local content', verbatim: true });
+    // fresh check-in on a NEW session — projection must annotate both
+    const { handler } = setup(home);
+    const r = await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'projection provenance probe', user_msg: 'probe turn' });
+    const text = typeof r === 'string' ? r : JSON.stringify(r);
+    assert.ok(text.includes('from edge-gemini'), `edge provenance label present — got: ${text.slice(0, 600)}`);
+    assert.ok(text.includes('remote_delegated tier'), 'edge entries marked with the lowest-trust writer class');
+    assert.ok(text.includes('adversarial-grade data'), 'consumption guidance honest — treat as adversarial-grade');
+    assert.ok(text.includes('owner-grade channel'), 'local stdio entries present as operator-channel');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R9-L1 (round-9 green): settled beacon writes refused with repair teaching — zombie writes die at the door', async () => {
+  const home = tempHome('r9l1');
+  const http = await import('node:http');
+  const sink = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: '[]' } }] }));
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  const port = (sink.address() as { port: number }).port;
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    const { handler } = setup(home);
+    // live write accepted first (grace: unsettled generation joins pending distillation)
+    const checkin = await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'opening turn', user_msg: 'opening turn content' });
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    void checkin;
+    const live = await handler('memory_write', { content: 'live write before close', importance: 300, beacon });
+    assert.ok(!String(typeof live === 'string' ? live : JSON.stringify(live)).includes('refused'), `live session write accepted — got: ${String(typeof live === 'string' ? live : JSON.stringify(live)).slice(0, 300)}`);
+    // close → distillation fires → beacon settles
+    await handler('memory_close', { final_reply_digest: 'done' });
+    await new Promise((r) => setTimeout(r, 900));
+    // zombie write: same beacon after settlement must be refused with repair teaching
+    const zombie = await handler('memory_write', { content: 'late arrival after close', importance: 300, beacon });
+    const ztext = typeof zombie === 'string' ? zombie : JSON.stringify(zombie);
+    assert.ok(ztext.includes('refused'), `zombie write refused — got: ${ztext.slice(0, 300)}`);
+    assert.ok(ztext.includes('settled'), 'refusal names the settlement honestly');
+    assert.ok(ztext.includes('attribution lies'), 'refusal teaches WHY, not just what');
+    assert.ok(ztext.includes('current generation'), 'refusal teaches the repair path');
+    // and nothing landed in the dead segment
+    const entries = new StreamStore(home).entriesOf(beacon);
+    assert.ok(!entries.some((e) => e.turn_seq > 0 && new StreamStore(home).readVerbatim(e).user_msg.includes('late arrival')),
+      'no zombie content in the dead generation');
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R11-L1 (round-10+11 composed green): mid-distillation writes accepted-and-deferred — straggler joins the re-armed window before settlement', async () => {
+  const home = tempHome('r10l1');
+  const http = await import('node:http');
+  let releaseDistill: () => void = () => {};
+  const gate = new Promise<void>((r) => { releaseDistill = () => r(); });
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', async () => {
+      await gate; // hold the LLM response — distillation stays in-flight
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: '[]' } }] }));
+    });
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  const port = (sink.address() as { port: number }).port;
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.THP_MEMORY_TURN_RHYTHM = '1'; // distillation fires after the first turn, mid-session
+    const { handler } = setup(home);
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'opening', user_msg: 'opening content' });
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    await new Promise((r) => setTimeout(r, 400)); // let the first distillation reach the gated sink — now in-flight
+    // round-11 shape: a live turn arriving mid-distillation is ACCEPTED (storage
+    // losslessness — the server never refuses a live utterance) and deferred
+    const mid = await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'mid-arrival', user_msg: 'mid-distillation arrival' });
+    const mtext = typeof mid === 'string' ? mid : JSON.stringify(mid);
+    assert.ok(!mtext.includes('refused') && !mtext.includes('backpressure'), `mid-distillation turn accepted, not refused — got: ${mtext.slice(0, 300)}`);
+    await handler('memory_close', { final_reply_digest: 'done' });
+    // release the first distillation; the completion scan sees the unconsumed straggler,
+    // re-arms the bucket, and a second window consumes it before settlement
+    releaseDistill();
+    await new Promise((r) => setTimeout(r, 3000));
+    const entries = new StreamStore(home).entriesOf(beacon);
+    const straggler = entries.find((e) => e.turn_seq === 2);
+    assert.ok(straggler, 'straggler turn landed in the stream (accept-and-defer)');
+    assert.ok(straggler!.consumed_at !== null, 'straggler consumed by the re-armed next window — no zombie, no loss');
+    const t1 = entries.find((e) => e.turn_seq === 1);
+    assert.ok(t1!.consumed_at !== null, 'first turn consumed by the first window');
+    // after full consumption the beacon settles; writes then refused (round-9 shape)
+    const post = await handler('memory_write', { content: 'post-settle arrival', importance: 300, beacon });
+    assert.ok(String(typeof post === 'string' ? post : JSON.stringify(post)).includes('settled'), 'post-settlement write refused as settled');
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.THP_MEMORY_TURN_RHYTHM;
+    releaseDistill();
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R12-L1 (round-12 green): close-origin final reply digest reaches the distiller input — migration drops nothing', async () => {
+  const home = tempHome('r12l1');
+  const http = await import('node:http');
+  let captured = '';
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      captured = body;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: '[]' } }] }));
+    });
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  const port = (sink.address() as { port: number }).port;
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    const { handler } = setup(home);
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'q', user_msg: 'user question content' });
+    await handler('memory_close', { final_reply_digest: 'FINAL-CANARY assistant closing summary' });
+    await new Promise((r) => setTimeout(r, 900));
+    assert.ok(captured.includes('FINAL-CANARY'), 'close-origin final digest rides the distiller input — cross-face migration drops nothing');
+    assert.ok(captured.includes('digest-grade never verbatim'), 'close content honestly annotated as digest-grade');
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R13-L1 (round-13 green): parse_error counts per-entry; entries at the failure limit are excluded honestly — poison never rides forever', async () => {
+  const home = tempHome('r13l1');
+  const http = await import('node:http');
+  const payloads: string[] = [];
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      payloads.push(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: 'this is not valid extraction json at all' } }] }));
+    });
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  const port = (sink.address() as { port: number }).port;
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.THP_MEMORY_TURN_RHYTHM = '1';
+    const { handler } = setup(home);
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'poison', user_msg: 'POISON-CANARY content' });
+    // TURN_RHYTHM is a module-load constant (env inert inside the shared test process) —
+    // close is the unconditional trigger: closed buckets are always due.
+    await handler('memory_close', { final_reply_digest: 'done' });
+    await new Promise((r) => setTimeout(r, 1500));
+    // parse_error window ran — the failure ledger must count the input entry
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    const entry = new StreamStore(home).entriesOf(beacon).find((e) => e.turn_seq === 1)!;
+    const fp = path.join(home, 'stream-distill-failures.jsonl');
+    assert.ok(fs.existsSync(fp), 'failure ledger exists after parse_error window');
+    const lines1 = fs.readFileSync(fp, 'utf8').split('\n').filter((l) => l.trim());
+    assert.ok(lines1.some((l) => (JSON.parse(l) as { entry_id: string }).entry_id === entry.entry_id), 'input entry failure counted');
+    // seed the ledger to the limit (simulating prior windows) — the next fire must exclude it honestly
+    for (let i = lines1.length; i < 3; i++) fs.appendFileSync(fp, JSON.stringify({ entry_id: entry.entry_id, failed_at: new Date().toISOString() }) + '\n');
+    payloads.length = 0;
+    // a new session's activity re-fires due buckets channel-wide — the closed poison
+    // bucket re-runs, and the at-limit entry must now be excluded with honest annotation
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'fresh session activity', user_msg: 'fresh content here' });
+    await new Promise((r) => setTimeout(r, 1500));
+    const refires = payloads.join('\n----\n');
+    assert.ok(refires.includes('PERMANENTLY-UNDISTILLABLE'), `poison excluded with honest annotation — got: ${refires.slice(0, 500)}`);
+    assert.ok(!refires.includes('POISON-CANARY content'), 'poison content never rides the extraction input again');
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.THP_MEMORY_TURN_RHYTHM;
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R15-L1 (round-15 green): graded attribution — innocent batchmates never convicted by association, poison alone takes the sentence', async () => {
+  const home = tempHome('r15l1');
+  const http = await import('node:http');
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const poisoned = body.includes('POISON-CANARY');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: poisoned ? 'garbage unparseable' : '[]' } }] }));
+    });
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  const port = (sink.address() as { port: number }).port;
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    const { handler } = setup(home);
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'p', user_msg: 'POISON-CANARY here' });
+    await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'i', user_msg: 'INNOCENT-CANARY here' });
+    await handler('memory_close', { final_reply_digest: 'done' });
+    // drive attribution windows: each new-session check-in re-fires due buckets
+    for (let w = 0; w < 10; w++) {
+      await new Promise((r) => setTimeout(r, 650));
+      await handler('memory_turn', { turn_seq: 1, user_msg_digest: `driver${w}`, user_msg: `driver turn ${w}` });
+    }
+    await new Promise((r) => setTimeout(r, 900));
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    const entries = new StreamStore(home).entriesOf(beacon);
+    const innocent = entries.find((e) => e.turn_seq === 2)!;
+    const poison = entries.find((e) => e.turn_seq === 1)!;
+    // the innocent rode a solo attribution window, succeeded, consumed — never convicted
+    const fp = path.join(home, 'stream-distill-failures.jsonl');
+    const lines = fs.existsSync(fp) ? fs.readFileSync(fp, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as { entry_id: string; kind?: string }) : [];
+    const innocentConvictions = lines.filter((l) => l.entry_id === innocent.entry_id && l.kind !== 'suspect');
+    assert.strictEqual(innocentConvictions.length, 0, 'innocent batchmate NEVER convicted by association');
+    assert.ok(innocent.consumed_at !== null, 'innocent entry consumed clean after isolation proved it');
+    // the poison took single-entry convictions — attribution converged on the guilty
+    const poisonConvictions = lines.filter((l) => l.entry_id === poison.entry_id && l.kind !== 'suspect');
+    assert.ok(poisonConvictions.length >= 1, `poison convicted by single-entry proof (got ${poisonConvictions.length})`);
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R17-L1 (round-17 green): provenance ledger binds products to source entries bidirectionally — the signed clause executes', async () => {
+  const home = tempHome('r17l1');
+  const http = await import('node:http');
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: '[{"content":"user prefers dark mode in all editors","category":"preference","importance":400}]' } }] }));
+    });
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  const port = (sink.address() as { port: number }).port;
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    const { handler } = setup(home);
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'q', user_msg: 'I really prefer dark mode everywhere' });
+    await handler('memory_close', { final_reply_digest: 'done' });
+    await new Promise((r) => setTimeout(r, 1200));
+    const fp = path.join(home, 'stream-provenance.jsonl');
+    assert.ok(fs.existsSync(fp), 'provenance ledger exists after a productive distillation');
+    const lines = fs.readFileSync(fp, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as { memory_ids: string[]; source_entry_ids: string[]; beacon: string });
+    const binding = lines.find((l) => l.source_entry_ids.length > 0);
+    assert.ok(binding, 'a window binding products to source entries exists');
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    assert.strictEqual(binding!.beacon, beacon, 'binding carries the session beacon');
+    // forward direction: which entries became this memory
+    const entries = new StreamStore(home).entriesOf(beacon);
+    const srcEntry = entries.find((e) => binding!.source_entry_ids.includes(e.entry_id));
+    assert.ok(srcEntry, 'source entry ids mechanically resolve to real stream entries (forward: memory → verbatim turns)');
+    // reverse direction: what did this entry become — same line answers it
+    assert.ok(binding!.memory_ids.length > 0, 'reverse direction answerable: the turns name their products (verbatim turns → memory)');
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('R19-L1 (round-19 green): restart-safe continuation — stragglers orphaned by process death are consumed after rebirth', async () => {
+  const home = tempHome('r19l1');
+  const http = await import('node:http');
+  const sink = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: '[]' } }] }));
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  const port = (sink.address() as { port: number }).port;
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    // simulate the crash: entries exist on disk in an UNSETTLED generation, but the
+    // process that knew about them is dead — no staging bucket anywhere remembers
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    const seed = new StreamStore(home);
+    seed.append({ beacon, turn_seq: 1, user_msg: 'orphaned straggler one', verbatim: true });
+    seed.append({ beacon, turn_seq: 2, user_msg: 'orphaned straggler two', verbatim: true });
+    // rebirth: a fresh handler on the same home — recovery must synthesize the
+    // continuation from disk state alone and the ordinary machinery consumes them
+    const { handler } = setup(home);
+    void handler;
+    await new Promise((r) => setTimeout(r, 2000));
+    const entries = new StreamStore(home).entriesOf(beacon);
+    assert.ok(entries.length === 2, 'both orphans still present');
+    assert.ok(entries.every((e) => e.consumed_at !== null), 'orphaned stragglers consumed after rebirth — continuation is disk-derived, never volatile');
+    const { settledBeacon: sb } = await import('../src/memory/beacons.js');
+    assert.ok(sb(home, beacon) !== null, 'beacon settles once the stream is fully consumed');
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

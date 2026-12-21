@@ -1,4 +1,6 @@
 import { activationIgnition } from './activation.js';
+import { StreamStore } from './stream-store.js';
+import { scanStreamForgetEvidence, enforceStreamForgetEvidence } from './stream-forget.js';
 import { MemoryBank } from './bank.js';
 import { keyDistributionCycle } from './rewrap.js';
 import type { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
@@ -27,6 +29,22 @@ export function memoryAfterCycleFactory(home: string, openBank: OpenBankFn): () 
       memoBank.enforceForgetErasure();
     } catch (err) {
       console.error(`eager forget-erasure incomplete (retry next cycle): ${(err as Error).message}`);
+    }
+    // round-5 closure (xiaoc attack accepted): conviction is STATE not EVENT.
+    // Every cycle re-folds ALL stream-forget evidence present in this home and
+    // re-executes enforcement — a key or segment arriving AFTER its conviction
+    // (replication reordering is a spec first-class citizen) meets the convicted
+    // set at the next cycle boundary regardless of arrival order. The enforcement
+    // seam here is isomorphic to memory's enforceForgetErasure two lines up:
+    // evidence is a persistent fact, never a one-shot trigger.
+    try {
+      const store = new StreamStore(home);
+      for (const artifact of scanStreamForgetEvidence(home)) {
+        const r = enforceStreamForgetEvidence(home, artifact, (id) => store.shredKey(id));
+        if (r.refused) console.error(`stream-forget artifact ${artifact.batch_id} failed verification in after-cycle — refused fail-closed`);
+      }
+    } catch (err) {
+      console.error(`stream-forget cycle enforcement incomplete (retry next cycle): ${(err as Error).message}`);
     }
     try {
       const identity = (memoEngine as unknown as { identity: import('../profile/local-offline/crypto-keys.js').LocalDeviceIdentity }).identity;

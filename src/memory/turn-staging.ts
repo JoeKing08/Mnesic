@@ -129,6 +129,37 @@ export class TurnStaging {
     const b = this.buckets.get(key);
     if (b) b.distilled = true;
   }
+
+  /** xiaoc round-19 restart-safe continuation: staging is volatile process memory, so a
+   * restart evaporates every pending bucket — and with it the distillation continuation
+   * of every straggler accept-and-defer fought to keep. The disk is the truth: unsettled
+   * beacons with unconsumed entries synthesize a recovery bucket (closed, pseudo-turns
+   * from entry metadata) — the existing fire/assembly/completion machinery then runs
+   * unchanged. State on disk, never in volatile timers. */
+  ensureRecoveryBucket(key: string, turns: Array<{ turn_seq: number; user_msg_digest: string; received_at: string }>): void {
+    if (this.buckets.has(key)) return;
+    const now = new Date().toISOString();
+    this.buckets.set(key, {
+      key,
+      turns: turns.map((t) => ({ ...t })),
+      gaps: [],
+      seen_seqs: new Set(turns.map((t) => t.turn_seq)),
+      seen_hashes: new Set<string>(),
+      first_seen: now,
+      last_seen: turns.length > 0 ? turns[turns.length - 1]!.received_at : now,
+      closed: true,
+      distilled: false,
+      attempts: 0,
+    } as never);
+  }
+
+  /** xiaoc round-11 accept-and-defer: entries written mid-distillation land unconsumed;
+   * the completion scan re-arms the bucket so the NEXT window picks them up — accept
+   * never rejects a live user utterance; deferral is the cycle mechanism's breathing. */
+  rearmDistillation(key: string): void {
+    const b = this.buckets.get(key);
+    if (b) { b.distilled = false; b.attempts = 0; }
+  }
   /** reverse-audit S-1 (xiaoc cross-check catch): buckets are volatile process memory — they
    * can never BE the audit copy (daemon restart kills them), so retaining distilled+closed
    * buckets is pure linear growth with zero audit value. The durable audit face is the

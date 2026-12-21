@@ -133,10 +133,54 @@ async function main(): Promise<void> {
     console.log('usage: memory-sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan'].includes(verb)) fail(`unknown verb: ${verb}`);
   // wave-8: stale wrap-destruction obligations print on every invocation — the warning
   // surface is mechanical, closure remains the operator's ritual (export-clean).
   warnStaleObligations(home);
+
+  if (verb === 'stream-scan') {
+    // round-2 residual obligation (xiaoc binding): operator discoverability for
+    // cap-omitted / never-distilled stream content. One scan face answering
+    // 'is anything stuck?' — unconsumed entries past the staleness horizon are
+    // the intervention signal (raise cap / stream-consume ceremony / investigate
+    // distiller health). Consumed entries report their TTL countdown state.
+    const staleHours = Number(arg(args, 'stale-hours') ?? 24);
+    const store = new StreamStore(home);
+    const meta = store.scanMetadata();
+    const byBeacon = new Map<string, { total: number; consumed: number; unconsumed: number; oldestUnconsumedHours: number | null }>();
+    const nowMs = Date.now();
+    for (const e of meta) {
+      const b = byBeacon.get(e.beacon) ?? { total: 0, consumed: 0, unconsumed: 0, oldestUnconsumedHours: null };
+      b.total++;
+      if (e.consumed_at !== null) {
+        b.consumed++;
+      } else {
+        b.unconsumed++;
+        const ageH = (nowMs - Date.parse(e.received_at)) / 3600_000;
+        b.oldestUnconsumedHours = Math.max(b.oldestUnconsumedHours ?? 0, ageH);
+      }
+      byBeacon.set(e.beacon, b);
+    }
+    const report = {
+      beacons: [...byBeacon.entries()].map(([beacon, b]) => ({
+        beacon,
+        ...b,
+        oldestUnconsumedHours: b.oldestUnconsumedHours === null ? null : Math.round(b.oldestUnconsumedHours * 10) / 10,
+        stuck: b.oldestUnconsumedHours !== null && b.oldestUnconsumedHours > staleHours,
+      })),
+      totals: {
+        entries: meta.length,
+        consumed: meta.filter((e) => e.consumed_at !== null).length,
+        unconsumed: meta.filter((e) => e.consumed_at === null).length,
+      },
+      staleHorizonHours: staleHours,
+      interventionPaths: 'stuck entries mean distillation never consumed them — paths: raise THP_STREAM_DISTILL_CHAR_CAP / memory-sync stream-consume ceremony / check THP_MEMORY_DISTILL_URL health',
+    };
+    console.log(JSON.stringify(report, null, 2));
+    const stuckCount = report.beacons.filter((b) => b.stuck).length;
+    if (stuckCount > 0) console.error(`stream-scan WARNING: ${stuckCount} beacon(s) carry unconsumed entries older than ${staleHours}h — intervention paths in report`);
+    process.exit(0);
+  }
 
   if (verb === 'stream-consume') {
     // stream-memory xiaoc binding constraint: manual-consume is DANGEROUS GOODS.
@@ -161,16 +205,13 @@ async function main(): Promise<void> {
     const store = new StreamStore(home);
     const entries = store.entriesOf(beacon);
     if (entries.length === 0) fail(`no stream entries for beacon ${beacon} — check the beacon id`);
-    let marked = 0;
-    let already = 0;
-    for (const e of entries) {
-      if (e.turn_seq > throughTurn) continue;
-      if (e.consumed_at !== null) {
-        already++;
-        continue;
-      }
-      if (store.markConsumed(e.entry_id, e.beacon)) marked++;
-    }
+    const eligible = entries.filter((e) => e.turn_seq <= throughTurn);
+    const already = eligible.filter((e) => e.consumed_at !== null).length;
+    // round-4: batch — one rewrite per ceremony, never per entry
+    const marked = store.markConsumedMany(
+      eligible.filter((e) => e.consumed_at === null).map((e) => e.entry_id),
+      beacon,
+    );
     console.error(`stream-consume OPERATOR-OVERRIDE: ${marked} entries of ${beacon.slice(0, 18)}… marked consumed by operator ceremony — TTL clocks started (${already} already consumed, skipped)`);
     process.exit(0);
   }

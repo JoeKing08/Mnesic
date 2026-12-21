@@ -28,6 +28,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { encryptMemoryContent, decryptMemoryContent } from './keys.js';
+import { mintStreamForgetEvidence, scanStreamForgetEvidence, enforceStreamForgetEvidence } from './stream-forget.js';
+import { loadOrCreateDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
 
 const KEY_LEN = 32;
 const STREAM_DIR = 'stream';
@@ -101,6 +103,20 @@ export interface StreamIndexEntry {
   consumed_at: string | null;
 }
 
+interface ScanIndexParse {
+  mtimeMs: number;
+  entries: Map<string, StreamIndexEntry>;
+  lastSize: Map<string, number>;
+}
+const scanIndexParseCache = new Map<string, ScanIndexParse>();
+
+/** round-6 write-hot-path cache: segment turn_seq sets keyed by file+size —
+ *  a same-size segment is byte-identical in content-set terms for idempotency
+ *  purposes (appends are the only mutation and they always change size), so
+ *  one stat replaces the O(N) read+parse per append. Own appends update the
+ *  cache inline keeping it warm; foreign appends invalidate via size drift. */
+const segmentTurnCache = new Map<string, { size: number; turnSeqs: Set<number> }>();
+
 export class StreamStore {
   constructor(private readonly homeDir: string) {}
 
@@ -110,6 +126,7 @@ export class StreamStore {
 
   private appendIndexLine(line: Record<string, unknown>): void {
     atomicAppendLine(this.indexPath(), JSON.stringify(line));
+    scanIndexParseCache.delete(this.indexPath());
   }
 
   /**
@@ -121,33 +138,53 @@ export class StreamStore {
   scanIndex(): StreamIndexEntry[] | null {
     const ip = this.indexPath();
     if (!fs.existsSync(ip)) return null;
-    let lines: string[];
+    // round-4-pre self-attack repair: the naive shape re-read+re-parsed the whole
+    // index on EVERY scan — and scanMetadata rides the check-in hot path, so cost
+    // per check-in grew with total stream history (the eternal-growth family in
+    // the IO dimension). The parse is a pure function of the index file: cache it
+    // keyed by mtime. Freshness validation against segment sizes is NOT cached —
+    // it is O(beacon-count) stats, which is the correct floor for correctness:
+    // segments change without the index changing (append before index line lands).
+    let mtimeMs = 0;
     try {
-      lines = fs.readFileSync(ip, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+      mtimeMs = fs.statSync(ip).mtimeMs;
     } catch { return null; }
-    const entries = new Map<string, StreamIndexEntry>();
-    const lastSize = new Map<string, number>();
-    try {
-      for (const l of lines) {
-        const rec = JSON.parse(l) as Record<string, unknown>;
-        if (rec.kind === 'entry') {
-          entries.set(String(rec.entry_id), {
-            entry_id: String(rec.entry_id),
-            beacon: String(rec.beacon),
-            turn_seq: Number(rec.turn_seq),
-            received_at: String(rec.received_at),
-            verbatim: Boolean(rec.verbatim),
-            ...(typeof rec.event_hint === 'string' ? { event_hint: rec.event_hint } : {}),
-            consumed_at: null,
-          });
-          lastSize.set(String(rec.beacon), Number(rec.seg_bytes));
-        } else if (rec.kind === 'consumed') {
-          const e = entries.get(String(rec.entry_id));
-          if (e) e.consumed_at = String(rec.consumed_at);
-          lastSize.set(String(rec.beacon), Number(rec.seg_bytes));
+    let parsed = scanIndexParseCache.get(ip);
+    if (!parsed || parsed.mtimeMs !== mtimeMs) {
+      let lines: string[];
+      try {
+        lines = fs.readFileSync(ip, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+      } catch { return null; }
+      const entries = new Map<string, StreamIndexEntry>();
+      const lastSize = new Map<string, number>();
+      try {
+        for (const l of lines) {
+          const rec = JSON.parse(l) as Record<string, unknown>;
+          if (rec.kind === 'entry') {
+            entries.set(String(rec.entry_id), {
+              entry_id: String(rec.entry_id),
+              beacon: String(rec.beacon),
+              turn_seq: Number(rec.turn_seq),
+              received_at: String(rec.received_at),
+              verbatim: Boolean(rec.verbatim),
+              ...(typeof rec.event_hint === 'string' ? { event_hint: rec.event_hint } : {}),
+              consumed_at: null,
+            });
+            lastSize.set(String(rec.beacon), Number(rec.seg_bytes));
+          } else if (rec.kind === 'consumed') {
+            const e = entries.get(String(rec.entry_id));
+            if (e) e.consumed_at = String(rec.consumed_at);
+            lastSize.set(String(rec.beacon), Number(rec.seg_bytes));
+          } else if (rec.kind === 'tail') {
+            // compaction-era per-beacon anchor — carries only the size validation role
+            lastSize.set(String(rec.beacon), Number(rec.seg_bytes));
+          }
         }
-      }
-    } catch { return null; }
+      } catch { return null; }
+      parsed = { mtimeMs, entries, lastSize };
+      scanIndexParseCache.set(ip, parsed);
+    }
+    const { entries, lastSize } = parsed;
     // freshness: segment sizes must match the index's view exactly
     for (const beacon of this.listBeacons()) {
       const segFile = this.segmentPath(beacon);
@@ -162,14 +199,22 @@ export class StreamStore {
     return [...entries.values()];
   }
 
-  /** cold path: rebuild the index projection from segment truth. Idempotent, atomic. */
+  /** cold path: rebuild the index projection from segment truth. Idempotent, atomic.
+   *  round-3 compaction closure (xiaoc attack accepted): shredded entries — keys
+   *  destroyed, content permanently dead — are EXCLUDED from the rebuilt index.
+   *  The index's row count thereby caps at the live set plus per-beacon tail
+   *  anchors instead of growing monotonically with total history: the cost
+   *  closure closes instead of merely moving. The ciphertext audit trail is
+   *  untouched in the segments — the index is a cost projection, never the
+   *  historical record. */
   rebuildIndex(): void {
     const out: string[] = [];
     for (const beacon of this.listBeacons()) {
       const segFile = this.segmentPath(beacon);
       const raw = fs.readFileSync(segFile, 'utf8');
       const segBytes = Buffer.byteLength(raw, 'utf8');
-      const entries = raw.split('\n').filter((l) => l.trim().length > 0).map((l) => JSON.parse(l) as StreamEntry);
+      const all = raw.split('\n').filter((l) => l.trim().length > 0).map((l) => JSON.parse(l) as StreamEntry);
+      const entries = all.filter((e) => this.hasKey(e.entry_id));
       entries.forEach((e, i) => {
         out.push(JSON.stringify({
           kind: 'entry', entry_id: e.entry_id, beacon, turn_seq: e.turn_seq,
@@ -178,17 +223,30 @@ export class StreamStore {
           // only the final entry carries the authoritative size; intermediate sizes are
           // unknown post-hoc — validation uses the LAST record per beacon, so intermediate
           // lines carry 0 harmlessly
-          seg_bytes: i === entries.length - 1 && e.consumed_at === null ? segBytes : 0,
+          seg_bytes: 0,
         }));
         if (e.consumed_at !== null) {
-          out.push(JSON.stringify({ kind: 'consumed', entry_id: e.entry_id, beacon, consumed_at: e.consumed_at, seg_bytes: i === entries.length - 1 ? segBytes : 0 }));
+          out.push(JSON.stringify({ kind: 'consumed', entry_id: e.entry_id, beacon, consumed_at: e.consumed_at, seg_bytes: 0 }));
         }
+        void i;
       });
+      // per-beacon tail anchor: validation reads the LAST size record per beacon.
+      // Without it, a beacon whose every entry was shredded would vanish from the
+      // index while its segment still exists — lastSize would miss it and the
+      // freshness check would null-loop forever (cold rebuild → same result →
+      // null again). The tail is the tombstone set xiaoc's prescription required.
+      out.push(JSON.stringify({ kind: 'tail', beacon, seg_bytes: segBytes }));
     }
     fs.mkdirSync(path.dirname(this.indexPath()), { recursive: true, mode: 0o700 });
     const tmp = `${this.indexPath()}.tmp-${process.pid}`;
     fs.writeFileSync(tmp, out.join('\n') + (out.length > 0 ? '\n' : ''), { mode: 0o600 });
     fs.renameSync(tmp, this.indexPath());
+    scanIndexParseCache.delete(this.indexPath());
+  }
+
+  /** round-3: compaction IS a scheduled rebuild — same mechanism, planned timing. */
+  compactIndex(): void {
+    this.rebuildIndex();
   }
 
   /**
@@ -241,8 +299,32 @@ export class StreamStore {
    * own segment, bounded by the rotation discipline.
    */
   append(input: StreamEntryInput): StreamEntry {
-    for (const existing of this.entriesOf(input.beacon)) {
-      if (existing.turn_seq === input.turn_seq) return existing;
+    // round-6 self-attack repair: the naive shape read+parsed the whole segment
+    // per append — O(N) per turn write, O(N^2) per session, the eternal-growth
+    // family in the write hot path. Size-validated cache: one stat when warm.
+    const segFile0 = this.segmentPath(input.beacon);
+    let segSize0 = 0;
+    try { segSize0 = fs.statSync(segFile0).size; } catch { /* absent — empty */ }
+    const cacheKey = `${segFile0}`;
+    const warm = segmentTurnCache.get(cacheKey);
+    let knownTurns: Set<number>;
+    if (warm && warm.size === segSize0) {
+      knownTurns = warm.turnSeqs;
+    } else {
+      const existingEntries = this.entriesOf(input.beacon);
+      knownTurns = new Set(existingEntries.map((e) => e.turn_seq));
+      segmentTurnCache.set(cacheKey, { size: segSize0, turnSeqs: knownTurns });
+      for (const existing of existingEntries) {
+        if (existing.turn_seq === input.turn_seq) return existing;
+      }
+      if (knownTurns.has(input.turn_seq)) {
+        // unreachable in practice (covered above) — honest guard, never silent
+        throw new Error('stream append idempotency cache incoherent');
+      }
+    }
+    if (warm && warm.size === segSize0 && knownTurns.has(input.turn_seq)) {
+      const dup = this.entriesOf(input.beacon).find((e) => e.turn_seq === input.turn_seq);
+      if (dup) return dup;
     }
     const entryId = `se-${crypto.randomBytes(12).toString('hex')}`;
     const key = this.createKey(entryId);
@@ -265,6 +347,15 @@ export class StreamStore {
     atomicAppendLine(segFile, JSON.stringify(entry));
     try {
       const segBytes = fs.statSync(segFile).size;
+      // keep the idempotency cache warm across our own append — exact by construction
+      const ck = `${segFile}`;
+      const cur = segmentTurnCache.get(ck);
+      if (cur) {
+        cur.turnSeqs.add(input.turn_seq);
+        cur.size = segBytes;
+      } else {
+        segmentTurnCache.set(ck, { size: segBytes, turnSeqs: new Set([input.turn_seq]) });
+      }
       this.appendIndexLine({
         kind: 'entry', entry_id: entryId, beacon: input.beacon, turn_seq: input.turn_seq,
         received_at: entry.received_at, verbatim: input.verbatim,
@@ -359,6 +450,43 @@ export class StreamStore {
     }
     return hit;
   }
+
+  /**
+   * round-4 self-attack repair: per-entry markConsumed rewrote the WHOLE segment
+   * per entry — distillation consuming N turns cost N full-segment rewrites,
+   * write amplification quadratic in session length (the eternal-growth family
+   * in the write-amplification dimension). Batch shape: one read, one rewrite,
+   * one cheap index append per entry. Returns the count actually marked.
+   */
+  markConsumedMany(entryIds: readonly string[], beacon: string): number {
+    if (entryIds.length === 0) return 0;
+    const file = this.segmentPath(beacon);
+    if (!fs.existsSync(file)) return 0;
+    const wanted = new Set(entryIds);
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    const now = new Date().toISOString();
+    let hit = 0;
+    const rewritten = lines.map((l) => {
+      if (!l.trim()) return l;
+      const e = JSON.parse(l) as StreamEntry;
+      if (wanted.has(e.entry_id) && e.consumed_at === null) {
+        hit++;
+        return JSON.stringify({ ...e, consumed_at: now });
+      }
+      return l;
+    });
+    if (hit === 0) return 0;
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, rewritten.join('\n'), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    const segBytes = fs.statSync(file).size;
+    for (const id of entryIds) {
+      try {
+        this.appendIndexLine({ kind: 'consumed', entry_id: id, beacon, consumed_at: now, seg_bytes: segBytes });
+      } catch { /* projection failure — cold rebuild covers it */ }
+    }
+    return hit;
+  }
 }
 
 /**
@@ -381,6 +509,24 @@ export function sweepStreamTtl(
 ): { shredded: string[]; scanned: number; immortalSkipped: number } {
   const store = new StreamStore(homeDir);
   const shredded: string[] = [];
+  // round-4 peer enforcement: any stream-forget evidence present in this home
+  // (self-minted or pipe-delivered) is mechanically executed — shredKey per
+  // convicted entry. Idempotent and monotone: absent keys are already-forgotten,
+  // re-absorption no-ops. Enforcement precedes local TTL judgment so evidence
+  // never waits a cycle behind the clock.
+  try {
+    for (const artifact of scanStreamForgetEvidence(homeDir)) {
+      const r = enforceStreamForgetEvidence(homeDir, artifact, (id) => store.shredKey(id));
+      if (r.refused) {
+        console.error(`memory-mcp: stream-forget artifact ${artifact.batch_id} FAILED signature verification — refused, never enforced (fail-closed)`);
+      } else if (r.enforced > 0) {
+        console.error(`memory-mcp: stream-forget evidence ${artifact.batch_id} enforced — ${r.enforced} entries shredded on this device by evidence, not clock`);
+      }
+    }
+  } catch (err) {
+    console.error(`memory-mcp: stream-forget enforcement scan error (delay-never-death): ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const convicted: Array<{ entry_id: string; beacon: string; consumed_at: string }> = [];
   let scanned = 0;
   let immortalSkipped = 0;
   if (!(ttlDays > 0)) return { shredded, scanned, immortalSkipped };
@@ -407,7 +553,38 @@ export function sweepStreamTtl(
     const truth = truthCache.get(c.beacon)!.find((x) => x.entry_id === c.entry_id);
     if (!truth || truth.consumed_at === null) continue; // truth says unconsumed — projection lied, entry lives
     if (now.getTime() - Date.parse(truth.consumed_at) > ttlMs) {
-      if (store.shredKey(c.entry_id)) shredded.push(c.entry_id);
+      if (store.shredKey(c.entry_id)) {
+        shredded.push(c.entry_id);
+        convicted.push({ entry_id: c.entry_id, beacon: c.beacon, consumed_at: truth.consumed_at });
+      }
+    }
+  }
+  // round-3 closure: compaction as scheduled rebuild. Trigger when shredding
+  // actually happened (dead rows now exist in the index). Rewrite is a rare
+  // event by design; the hot path stays O(live-set).
+  if (shredded.length > 0) {
+    try {
+      store.compactIndex();
+    } catch (err) {
+      console.error(`memory-mcp: stream index compaction failed (delay-never-death — cold rebuild remains correct): ${err instanceof Error ? err.message : String(err)}`);
+    }
+    // round-4 federation closure (xiaoc attack accepted): time-triggered
+    // destruction has no natural evidence shape — evidence must be MANUFACTURED.
+    // The signed tombstone batch rides the replication pipe; peers mechanically
+    // shredKey the same entries. Forgetting becomes a property of the EVIDENCE,
+    // never of the device where the clock happened to fire (wave-8 doctrine
+    // applied to TTL). Mint failure never blocks local destruction — the key
+    // is already dead here; evidence failure is loud and retried next sweep
+    // is NOT possible (keys gone), so failure leaves a documented federal gap:
+    // better loud-gap than silent-no-evidence.
+    try {
+      const identity = loadOrCreateDeviceIdentity(homeDir);
+      const artifact = mintStreamForgetEvidence(homeDir, identity, convicted);
+      if (artifact) {
+        console.error(`memory-mcp: stream TTL expiry tombstone minted — ${convicted.length} entries convicted in batch ${artifact.batch_id}; evidence rides the pipe, forgetting follows it`);
+      }
+    } catch (err) {
+      console.error(`memory-mcp: STREAM FORGET EVIDENCE MINT FAILURE — ${shredded.length} entries destroyed locally but peers will NOT know (federal forgetting gap, documented): ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return { shredded, scanned, immortalSkipped };

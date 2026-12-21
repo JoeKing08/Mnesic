@@ -30,6 +30,20 @@ export interface BeaconRecord {
   issued_at: string;
 }
 
+// xiaoc round-9 repair: beacons are born but never died — a settled session's beacon
+// stayed interlock-legal forever, and late writes (host clock skew, resurrected edge
+// processes with cached beacons) landed in dead generations where no distillation
+// window would ever come: immortal verbatim + content never reaching the bank + zero
+// error surface. Sessions have life-cycles; attribution credentials must not outlive
+// what they attribute. Settlement is a ledger event (append-only stays true):
+// settlement lines fold into the cache exactly like issuance lines.
+export interface SettlementRecord {
+  kind: 'settlement';
+  beacon: string;
+  settled_at: string;
+  reason: 'distilled' | 'permanent_failure';
+}
+
 function ledgerPath(homeDir: string): string {
   return path.join(homeDir, LEDGER);
 }
@@ -41,6 +55,68 @@ function readLedger(homeDir: string): BeaconRecord[] {
     .split('\n')
     .filter((l) => l.trim().length > 0)
     .map((l) => JSON.parse(l) as BeaconRecord);
+}
+
+// round-2 self-attack repair: the naive shape re-read+re-parsed the WHOLE ledger
+// on every interlock check — cost per write grows with library age (the eternal-
+// growth family in the CPU dimension, same genus as scanAll). The ledger is
+// append-only; cache with mtime invalidation — one stat per access, full parse
+// only when the file actually changed.
+interface LedgerCache {
+  mtimeMs: number;
+  exists: boolean;
+  records: BeaconRecord[];
+  byBeacon: Map<string, BeaconRecord>;
+  bySessionGen: Map<string, BeaconRecord>;
+  settled: Map<string, SettlementRecord>;
+}
+const ledgerCaches = new Map<string, LedgerCache>();
+
+function ledgerCache(homeDir: string): LedgerCache {
+  const p = ledgerPath(homeDir);
+  let mtimeMs = 0;
+  let exists = true;
+  try {
+    mtimeMs = fs.statSync(p).mtimeMs;
+  } catch {
+    exists = false;
+  }
+  const hit = ledgerCaches.get(homeDir);
+  if (hit && hit.mtimeMs === mtimeMs && hit.exists === exists) return hit;
+  const cache: LedgerCache = {
+    mtimeMs,
+    exists,
+    records: readLedgerUncached(homeDir),
+    byBeacon: new Map(),
+    bySessionGen: new Map(),
+    settled: new Map(),
+  };
+  cache.settled = new Map();
+  for (const r of cache.records) {
+    const asSettlement = r as unknown as SettlementRecord;
+    if (asSettlement.kind === 'settlement') {
+      cache.settled.set(asSettlement.beacon, asSettlement);
+      continue;
+    }
+    cache.byBeacon.set(r.beacon, r);
+    cache.bySessionGen.set(`${r.session_base}#${r.generation}`, r);
+  }
+  ledgerCaches.set(homeDir, cache);
+  return cache;
+}
+
+function readLedgerUncached(homeDir: string): BeaconRecord[] {
+  const p = ledgerPath(homeDir);
+  if (!fs.existsSync(p)) return [];
+  return fs.readFileSync(p, 'utf8')
+    .split('\n')
+    .filter((l) => l.trim().length > 0)
+    .map((l) => JSON.parse(l) as BeaconRecord);
+}
+
+/** test-only: drop the cached ledger view (external surgery simulation) */
+export function invalidateBeaconCache(homeDir: string): void {
+  ledgerCaches.delete(homeDir);
 }
 
 /** mint or return the existing beacon for one session generation. Idempotent. */
@@ -55,6 +131,7 @@ export function beaconForSession(homeDir: string, sessionBase: string, generatio
   };
   fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   fs.appendFileSync(ledgerPath(homeDir), JSON.stringify(rec) + '\n', { mode: 0o600 });
+  invalidateBeaconCache(homeDir);
   return rec;
 }
 
@@ -67,4 +144,23 @@ export function isLegalBeacon(homeDir: string, beacon: string): boolean {
 /** lookup for projection: which session generation a beacon belongs to. */
 export function beaconLookup(homeDir: string, beacon: string): BeaconRecord | null {
   return readLedger(homeDir).find((r) => r.beacon === beacon) ?? null;
+}
+
+/** record terminal settlement for a beacon — after this, writes are refused. */
+export function settleBeacon(homeDir: string, beacon: string, reason: SettlementRecord['reason']): void {
+  const cache = ledgerCache(homeDir);
+  if (cache.settled.has(beacon)) return; // idempotent — settlement is state, not event
+  const rec: SettlementRecord = { kind: 'settlement', beacon, settled_at: new Date().toISOString(), reason };
+  fs.appendFileSync(ledgerPath(homeDir), JSON.stringify(rec) + '\n', { mode: 0o600 });
+  invalidateBeaconCache(homeDir);
+}
+
+/** is this beacon past its session's terminal distillation state? */
+export function settledBeacon(homeDir: string, beacon: string): SettlementRecord | null {
+  return ledgerCache(homeDir).settled.get(beacon) ?? null;
+}
+
+/** enumeration for restart-safe continuation recovery (round-19). */
+export function listBeacons(homeDir: string): BeaconRecord[] {
+  return [...ledgerCache(homeDir).byBeacon.values()];
 }
