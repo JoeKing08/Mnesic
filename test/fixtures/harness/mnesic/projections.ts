@@ -4,9 +4,9 @@ import { CommitConflictError } from '../../../../src/core/errors.js';
 import type { ArbitrationCertificate } from '../../../../src/core/types.js';
 import type { HostTranscriptLocator, HostWindowMigrationRecord } from './types.js';
 
-export const HOST_BINDING_PROJECTION = 'threadpass.host_binding';
-export const HOST_WINDOW_PROJECTION = 'threadpass.host_window';
-export const TRANSCRIPT_LOCATOR_PROJECTION = 'threadpass.transcript_locator';
+export const HOST_BINDING_PROJECTION = 'mnesic.host_binding';
+export const HOST_WINDOW_PROJECTION = 'mnesic.host_window';
+export const TRANSCRIPT_LOCATOR_PROJECTION = 'mnesic.transcript_locator';
 
 export interface HostBindingRow {
   host_session_id: string;
@@ -57,7 +57,7 @@ export function projectHostBinding(
     epoch: row.binding_epoch,
     certificate_sha256: certificate
       ? canonicalSha256(certificate)
-      : canonicalSha256({ bootstrap: 'threadpass.host_binding', row }),
+      : canonicalSha256({ bootstrap: 'mnesic.host_binding', row }),
     outcome: certificate?.outcome ?? 'bootstrap_host_binding',
   });
 }

@@ -39,7 +39,7 @@
 
 ```ts
 export interface SyncPackageManifest {
-  schema_version: 'threadpass.syncpkg.1';
+  schema_version: 'mnesic.syncpkg.1';
   package_id: string;
   namespace_id: string;
   space_id: string;
@@ -69,11 +69,11 @@ export interface SyncPackageManifest {
 
 ## 4. 导出工作流
 
-`thp sync export <space> --out <dir|archive>` 的逻辑顺序：
+`mns sync export <space> --out <dir|archive>` 的逻辑顺序：
 
 1. **收集候选**：调用 `collectSyncableWhitelist(spaceId)`，只收集结构验证与 closure 通过的 finalized txn。
 2. **闭包固定**：记录 included txn 集合；任一依赖缺失时不得静默导出半截活跃头，必须 fail-closed 或将受影响谱系标为 excluded。
-3. **暂存打包**：先写入 `<out>/.threadpass-sync-staging-<package_id>/` 或临时 archive stream；所有 artifact 按 canonical relative path 放置并计算哈希。
+3. **暂存打包**：先写入 `<out>/.mnesic-sync-staging-<package_id>/` 或临时 archive stream；所有 artifact 按 canonical relative path 放置并计算哈希。
 4. **生成 Manifest**：最后写 `sync-package.manifest.json`，计算 `closure_sha256`。
 5. **原子完成**：目录导出先写 `.complete` commit marker，再将 staging 目录原子 rename 为最终包目录；archive 导出先写临时文件再原子 rename。没有 commit marker/最终 rename 的包是 `export_incomplete`。
 6. **导出报告**：输出 included/excluded txn、blob 数、closure hash、缺项与建议导入命令。
@@ -91,7 +91,7 @@ export interface SyncPackageManifest {
 
 ## 6. 设备信任传播模型
 
-`trust_domain_id` 是对授权适用范围的密码学绑定，不是随意显示名，其规范形式为精确 space 级域：`td_<sha256(canonicalJSON({schema_version:'threadpass.trust-domain.1', namespace_id, space_id}))>`。接收端必须拒绝任何不符合该形式的 trust domain、跨 domain 的授权引用，以及试图凭名称相似性推导的包含关系。
+`trust_domain_id` 是对授权适用范围的密码学绑定，不是随意显示名，其规范形式为精确 space 级域：`td_<sha256(canonicalJSON({schema_version:'mnesic.trust-domain.1', namespace_id, space_id}))>`。接收端必须拒绝任何不符合该形式的 trust domain、跨 domain 的授权引用，以及试图凭名称相似性推导的包含关系。
 
 ### 6.1 信任证据记录
 
@@ -106,7 +106,7 @@ trust-evidence/<trust_domain_id>/admin-authorizations/<authorization_id>.json
 
 ```ts
 export interface DeviceTrustTransition {
-  schema_version: 'threadpass.device-trust.1';
+  schema_version: 'mnesic.device-trust.1';
   transition_id: string;
   trust_domain_id: string;
   subject_device_id: string;
@@ -130,7 +130,7 @@ issuer 签署 transition 时引用的 trust-admin 授权事实必须是显式、
 
 ```ts
 export interface DeviceTrustAdminAuthorization {
-  schema_version: 'threadpass.trust-admin-auth.1';
+  schema_version: 'mnesic.trust-admin-auth.1';
   authorization_id: string;
   trust_domain_id: string;
   grantee_device_id: string;
@@ -189,14 +189,14 @@ export interface DeviceTrustAdminAuthorization {
 
 ## 7. 接收端导入工作流
 
-`thp sync import <package> [--trust-evidence <ref>]` 的逻辑顺序：
+`mns sync import <package> [--trust-evidence <ref>]` 的逻辑顺序：
 
 1. **隔离暂存**：把包复制/解包到 `<homeDir>/sync-import-staging/<package_id>/`，不直接写 canonical archive。
 2. **清单校验**：解析 `SyncPackageManifest`；schema、路径、长度、哈希、closure digest 或 commit marker 任一失败即 `import_invalid`。
 3. **缺片检测**：manifest 有而文件缺、文件多而 manifest 无、hash/length 不匹配分别标 `missing_piece`、`unexpected_piece`、`corrupt_piece`；不得只凭目录存在视为成功。
 4. **canonical 发布**：按 `PublishImmutable`/no-replace 语义把非 trust-evidence artifact 放入对应 `transactions/committed/`、`history/committed/`、`coordination/journal/committed/`、`blobs/objects/`；同内容幂等，异内容 fail-closed。`trust-evidence/` 条目只进入信任准入暂存，不写入空间 canonical artifact tree。
 5. **信任证据准入**：先验证 trust transition 签名链、前向生命周期、trust domain、因果/trust epoch 与 pinned txn 证据，再更新本地 trust store。更新失败不得阻断 artifact 的保真 quarantine，但不得激活依赖这些 key 的 txn。
-6. **独立 fsck**：执行 `thp fsck --rebuild`；接收端重建 `state.sqlite`、投影、nonce 回填与 health 标注。fsck 未通过的对象保持 quarantine。
+6. **独立 fsck**：执行 `mns fsck --rebuild`；接收端重建 `state.sqlite`、投影、nonce 回填与 health 标注。fsck 未通过的对象保持 quarantine。
 7. **导入报告**：输出 `imported_verified`、`imported_quarantined`、`partial_blobs_local_only`、`trust_stale_unknown`、`trust_concurrent_unknown`、unknown remote type 数量与下一步人工操作。
 
 ## 8. 外来未知类型保真边界
@@ -206,7 +206,7 @@ export interface DeviceTrustAdminAuthorization {
 - 不得把 Event/Journal 未知类型改写为 `control.payload.type='core:unknown'`；那会丢失原始 domain 并造成类型擦除。
 - 未知远端类型永不投影、永不授信、永不作为指令或协调事实激活；但它们的 bytes、hash、签名绑定与因果位置仍是恢复证据的一部分。
 - 若下游 artifact 因果依赖未知类型，接收端可以验证对象存在与 hash 闭包，但必须把语义投影标为 `uninterpreted_remote_records`，不得假装理解其协调效果。
-- `core:unknown` 只用于本地应用/适配器把非结构化或宿主私有未知块显式包装成 ThreadPass 控制记录；它是导入时的显式归档选择，不是对远端已提交记录的自动转换。
+- `core:unknown` 只用于本地应用/适配器把非结构化或宿主私有未知块显式包装成 Mnesic 控制记录；它是导入时的显式归档选择，不是对远端已提交记录的自动转换。
 - 本地新写入未注册类型仍在提交前拒绝；上述规则只适用于接收端验证已经存在于外部不可变历史中的记录。
 
 ## 9. 失败与诚实状态

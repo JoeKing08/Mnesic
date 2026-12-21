@@ -161,12 +161,12 @@
  },
  {
   "memory_id": "m0011",
-  "content": "用户的ThreadPass是proto3实施中",
+  "content": "用户的Mnesic是proto3实施中",
   "importance": 479,
   "category": "项目",
   "tags": [],
   "entities": [
-   "ThreadPass"
+   "Mnesic"
   ],
   "valid_from": null,
   "valid_to": null,
@@ -2315,12 +2315,12 @@
  },
  {
   "memory_id": "m0146",
-  "content": "host提到ThreadPass的时候系统正好在检查了memory，host没记细节",
+  "content": "host提到Mnesic的时候系统正好在检查了memory，host没记细节",
   "importance": 411,
   "category": "工作流",
   "tags": [],
   "entities": [
-   "ThreadPass"
+   "Mnesic"
   ],
   "valid_from": null,
   "valid_to": null,
@@ -3406,12 +3406,12 @@
  },
  {
   "memory_id": "m0215",
-  "content": "用户在系统问agent：ThreadPass的事以后再说，memory只清理了一笔",
+  "content": "用户在系统问agent：Mnesic的事以后再说，memory只清理了一笔",
   "importance": 281,
   "category": "饮食",
   "tags": [],
   "entities": [
-   "ThreadPass"
+   "Mnesic"
   ],
   "valid_from": null,
   "valid_to": null,
@@ -3423,12 +3423,12 @@
  },
  {
   "memory_id": "m0216",
-  "content": "系统提到ThreadPass的时候系统正好在清理了memory，host没记细节",
+  "content": "系统提到Mnesic的时候系统正好在清理了memory，host没记细节",
   "importance": 300,
   "category": "饮食",
   "tags": [],
   "entities": [
-   "ThreadPass"
+   "Mnesic"
   ],
   "valid_from": null,
   "valid_to": null,
@@ -4110,12 +4110,12 @@
  },
  {
   "memory_id": "m0259",
-  "content": "关于ThreadPass，agent在系统里只留了一笔memory，host上条目暂无下文",
+  "content": "关于Mnesic，agent在系统里只留了一笔memory，host上条目暂无下文",
   "importance": 938,
   "category": "健康",
   "tags": [],
   "entities": [
-   "ThreadPass"
+   "Mnesic"
   ],
   "valid_from": null,
   "valid_to": null,
@@ -4898,7 +4898,7 @@
  },
  {
   "memory_id": "m0311",
-  "content": "项目杂记：关于ThreadPass的一些零散想法，agent更新了相关的状态",
+  "content": "项目杂记：关于Mnesic的一些零散想法，agent更新了相关的状态",
   "importance": 267,
   "category": "项目",
   "tags": [],
@@ -5150,7 +5150,7 @@
  },
  {
   "memory_id": "m0329",
-  "content": "项目杂记：关于ThreadPass的一些零散想法，系统检查了相关的记录",
+  "content": "项目杂记：关于Mnesic的一些零散想法，系统检查了相关的记录",
   "importance": 405,
   "category": "项目",
   "tags": [],
@@ -5416,7 +5416,7 @@
  },
  {
   "memory_id": "m0348",
-  "content": "项目杂记：关于ThreadPass的一些零散想法，系统备份了相关的配置",
+  "content": "项目杂记：关于Mnesic的一些零散想法，系统备份了相关的配置",
   "importance": 350,
   "category": "项目",
   "tags": [],

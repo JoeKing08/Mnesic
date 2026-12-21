@@ -26,7 +26,7 @@
 ## post-round design agenda (user-seeded 2026-12-21, four items)
 1. **防呆式收取全部记忆** — guided step-by-step capture ceremony (anti-context-overflow, anti-loss); reversal of passive injection into active harvest.
 2. **export 全部记忆动词** — mechanical verbatim dump, never recall-dependent; the cross-session remembrance of web hosts is the feature, export is orthogonal.
-3. **纲领→总结** — after the 20 rounds close, regenerate thp docs FROM the verified implementation (code is truth, docs are description); PCA paradigm doc stays upstream prescriptive纲领 by design, unpolluted.
+3. **纲领→总结** — after the 20 rounds close, regenerate mns docs FROM the verified implementation (code is truth, docs are description); PCA paradigm doc stays upstream prescriptive纲领 by design, unpolluted.
 4. **多记忆库写入指向** — default-write-every-writable-bank vs targeted vs AI-decides; leaning default-every-bank (deciding-where delegates server burden to AI discipline — round-11 genus), but a real design fork for owner+xiaob+xiaoc trilateral ruling.
 
 ## post-round hard rule (xiaoc round-19 closing, adopted): artifact birth certificate

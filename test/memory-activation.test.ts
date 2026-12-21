@@ -18,7 +18,7 @@ import { pinTrustedDeviceKey } from '../src/profile/local-offline/crypto-keys.js
 import type { LocalOfflineEngine as EngineT } from '../src/profile/local-offline/txn-engine.js';
 
 function homeOf(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-act-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-act-${label}-`));
 }
 
 function writeBank(home: string, contents: string[]): InstanceType<typeof EngineT> {

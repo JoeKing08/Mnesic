@@ -1,6 +1,6 @@
 # 宿主旁路采集与 Native Resume 外挂规范
 
-归属层级：`ThreadPass Application Shell` 可选外挂契约；不得进入 `Pure Core` 或默认 `Local-Offline Profile` 的必需路径。
+归属层级：`Mnesic Application Shell` 可选外挂契约；不得进入 `Pure Core` 或默认 `Local-Offline Profile` 的必需路径。
 适用范围：定义本地宿主日志旁路采集（harvest）、增量游标、空洞检测、宿主版本/锁门禁、Native Resume 原生写回、备份回滚、失败恢复与 CLI/Web 安全交互。本文补充 `docs/specs/host-descriptors-and-adapters.md` 第 5 节；通用粘贴 Prompt 永远是一等默认路径。
 
 ## 1. 设计目标与非目标
@@ -56,11 +56,11 @@ interface HostExtensionDescriptor {
 2. 不插嘴：不得向宿主进程注入输入、按键、剪贴板或调试命令。
 3. 不抢锁：宿主持排他锁时不得直接打开可被破坏的写路径；必要时先复制快照再只读解析。
 4. 低频增量：文件监听/轮询必须有退避与上限，不得形成持续高 CPU/IO 守护。
-5. 默认脱敏：采集文本进入 ThreadPass 前与粘贴路径一样经过流式脱敏和出站复核。
+5. 默认脱敏：采集文本进入 Mnesic 前与粘贴路径一样经过流式脱敏和出站复核。
 
 ### 3.2 采集流程
 
-每次 `thp harvest <host>` 按固定顺序执行：
+每次 `mns harvest <host>` 按固定顺序执行：
 
 1. **定位宿主与版本**：读取 Host Descriptor、宿主版本指纹、数据目录与进程状态。
 2. **采集快照**：对小文件直接流式读；对 SQLite/多文件存储优先制作一致性快照或只读副本；无法得到一致快照时标 `partial_observation`。
@@ -72,7 +72,7 @@ interface HostExtensionDescriptor {
 ### 3.3 增量正确性
 
 - 事件去重依赖 `event_fingerprints` 与稳定 source fingerprint，不依赖文件路径或游标唯一性。
-- 宿主重写/压缩/轮转日志时，优先按 `session_beacon`（`thp-sid-<32hex>`）与带命名空间原生会话 ID 识别同一会话（历史记录回退 `session_file_id` 与内容前缀）；无法识别时创建新 source observation，不得覆盖旧历史。
+- 宿主重写/压缩/轮转日志时，优先按 `session_beacon`（`mns-sid-<32hex>`）与带命名空间原生会话 ID 识别同一会话（历史记录回退 `session_file_id` 与内容前缀）；无法识别时创建新 source observation，不得覆盖旧历史。
 - 对账号级导出，空洞检测以平台 conversation/message ID 与分页 token 为准；不得把“本次导出不含”解释为“远端已删除”。
 - 采集中断后重新执行必须幂等；不得以补扫为由重复追加同一事件。
 
@@ -95,18 +95,18 @@ Native Resume 只有全部满足才可执行：
 
 推荐写回步骤：
 
-1. **Preflight snapshot**：复制目标宿主会话库/文件到 ThreadPass 管理的备份区，记录原始 SHA-256、大小、mtime 与宿主版本指纹。
+1. **Preflight snapshot**：复制目标宿主会话库/文件到 Mnesic 管理的备份区，记录原始 SHA-256、大小、mtime 与宿主版本指纹。
 2. **Dry-run transform**：在备份副本上执行格式转换/插入，验证 schema、外键、索引、长度限制与宿主特有不变量。
 3. **Lock admission**：再次探测宿主进程/锁；若状态变化则 abort。
 4. **Atomic write**：优先使用宿主支持的事务；文件写入必须使用同盘临时文件 + fsync + atomic rename，禁止半写覆盖。
 5. **Post-verify**：重读目标，验证写入记录存在、序列化格式可解析、关键 ID/内容哈希匹配；必要时执行宿主自带的 integrity check。
-6. **Commit audit**：写入 ThreadPass control/audit record，绑定输入锚点、目标宿主、写前/写后哈希、备份引用、操作者 proof 与结果。
+6. **Commit audit**：写入 Mnesic control/audit record，绑定输入锚点、目标宿主、写前/写后哈希、备份引用、操作者 proof 与结果。
 7. **Rollback on failure**：任一步失败时优先执行宿主安全回滚/备份恢复；若回滚也不确定，明确标记 `native_write_unknown`，提示用户不要继续打开宿主直到人工检查。
 
 ### 4.3 并发与冲突
 
 - 写回前后若宿主文件哈希变化，说明宿主或另一进程并发写入；必须 abort 或重新 base，不得覆盖。
-- 原生会话 ID 与 ThreadPass `stream_id` 绑定仍受单一活跃窗口规则约束；写回不自动迁移 active host window。
+- 原生会话 ID 与 Mnesic `stream_id` 绑定仍受单一活跃窗口规则约束；写回不自动迁移 active host window。
 - 同一宿主目标并发两个 Native Resume 操作必须使用本机互斥与目标资源 CAS；跨机器并发不在默认 Profile 内承诺互斥。
 - 宿主升级或格式迁移后，旧 descriptor 一律失效，直到重新验证版本指纹。
 
@@ -129,10 +129,10 @@ Native Resume 只有全部满足才可执行：
 建议命令面：
 
 ```text
-thp harvest --host <descriptor> --stream <id> [--roots <dirs>] [--max-events N]
-thp harvest status --host <descriptor> --stream <id>
-thp native-resume plan --host <descriptor> --stream <id> --anchor <id>
-thp native-resume write --host <descriptor> --stream <id> --anchor <id> --authorize
+mns harvest --host <descriptor> --stream <id> [--roots <dirs>] [--max-events N]
+mns harvest status --host <descriptor> --stream <id>
+mns native-resume plan --host <descriptor> --stream <id> --anchor <id>
+mns native-resume write --host <descriptor> --stream <id> --anchor <id> --authorize
 ```
 
 `plan` 只输出规范化操作文本、预算、目标文件、备份策略和风险，不写宿主；`write` 必须要求 `--authorize` 或等价本地一次性挑战确认。

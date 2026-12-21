@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 import { canonicalJson, sha256Hex } from '../core/canonical.js';
 import { signCanonicalObject, type LocalDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
 
-const HKDF_INFO = 'threadpass-memory-keywrap-v1';
+const HKDF_INFO = 'mnesic-memory-keywrap-v1';
 const KEY_LEN = 32;
 const NONCE_LEN = 12;
 

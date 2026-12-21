@@ -19,7 +19,7 @@ function jsonlTranscriptHost(params: {
   observed_at: string;
 }): HostDescriptor {
   return {
-    descriptor_version: 'threadpass.hostdesc.1',
+    descriptor_version: 'mnesic.hostdesc.1',
     descriptor_id: params.descriptor_id,
     identity: {
       host_kind: 'cli',
@@ -64,7 +64,7 @@ function jsonlTranscriptHost(params: {
     metadata: {
       source: 'bundled_adapter',
       observed_at: params.observed_at,
-      adapter_version: 'threadpass.bundled.1',
+      adapter_version: 'mnesic.bundled.1',
       probe_max_age_ms: 5 * 60 * 1000,
     },
   };
@@ -83,7 +83,7 @@ function jsonlTranscriptExtension(params: {
   transcript_roots: string[];
 }): HostExtensionDescriptor {
   return {
-    descriptor_version: 'threadpass.hostext.1',
+    descriptor_version: 'mnesic.hostext.1',
     host_kind: 'cli',
     host_product: params.product,
     supported_versions: [{ fingerprint_rules: [] }],
@@ -99,7 +99,7 @@ function jsonlTranscriptExtension(params: {
       requires_operator_confirmation: true,
       may_contain_secrets: true,
     },
-    adapter_version: 'threadpass.bundled.1',
+    adapter_version: 'mnesic.bundled.1',
   };
 }
 

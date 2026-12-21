@@ -32,18 +32,18 @@ let cachedDefaultMachineIdentity: LocalMachineIdentity | undefined;
 
 function hashMachineSeed(source: MachineFingerprintSource, rawSeed: string): string {
   const hex = createHash('sha256')
-    .update(`threadpass-machine-v1|${source}|${rawSeed.trim()}`, 'utf8')
+    .update(`mnesic-machine-v1|${source}|${rawSeed.trim()}`, 'utf8')
     .digest('hex');
   return `mach_${hex.slice(0, 12)}`;
 }
 
 /**
  * Resolves a stable, privacy-preserving OS-installation machine fingerprint (`mach_<12hex>`),
- * invariant across distinct `THREADPASS_HOME` directories on the same host machine.
+ * invariant across distinct `MNESIC_HOME` directories on the same host machine.
  */
 export function resolveMachineFingerprint(): LocalMachineIdentity {
-  const envSeed = process.env.THREADPASS_MACHINE_ID_SEED?.trim();
-  const hostname = process.env.THREADPASS_HOSTNAME_OVERRIDE?.trim() || os.hostname();
+  const envSeed = process.env.MNESIC_MACHINE_ID_SEED?.trim();
+  const hostname = process.env.MNESIC_HOSTNAME_OVERRIDE?.trim() || os.hostname();
   const platform = os.platform();
   if (envSeed) {
     return {

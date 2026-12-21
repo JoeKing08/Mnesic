@@ -15,7 +15,7 @@ import { pinTrustedDeviceKey, loadTrustedDeviceKeys, saveTrustedDeviceKeys, upda
 import { exportSyncPackage, importSyncPackage } from '../src/profile/local-offline/sync-package.js';
 import { initDelegate } from '../src/memory/delegate-init.js';
 import { encryptMemoryContent } from '../src/memory/keys.js';
-import { issueConfirmationProof } from '../test/fixtures/harness/threadpass/shell/trust.js';
+import { issueConfirmationProof } from '../test/fixtures/harness/mnesic/shell/trust.js';
 import { canonicalJson, sha256Hex } from '../src/core/canonical.js';
 import { loadCommitIntentProof } from '../src/memory/trust.js';
 import { execFile } from 'node:child_process';
@@ -25,7 +25,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const execFileAsync = promisify(execFile);
 
 function homeOf(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-membank-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-membank-${label}-`));
 }
 
 function openBank(home: string): { engine: LocalOfflineEngine; bank: MemoryBank } {
@@ -733,9 +733,9 @@ test('cross-process concurrent writers: CAS retry serializes independent facts, 
   seed.bank.write({ content: 'seed', importance: 1, category: 'probe' });
 
   const writerScript = [
-    "import { LocalOfflineEngine } from 'threadpass/txn-engine.js';",
-    "import { MemoryBank } from 'threadpass/memory/bank.js';",
-    "import { memoryRegistry } from 'threadpass/memory/schema.js';",
+    "import { LocalOfflineEngine } from 'mnesic/txn-engine.js';",
+    "import { MemoryBank } from 'mnesic/memory/bank.js';",
+    "import { memoryRegistry } from 'mnesic/memory/schema.js';",
     "const [home, worker, count] = process.argv.slice(2);",
     "const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });",
     "const bank = new MemoryBank(engine);",
@@ -755,9 +755,9 @@ test('cross-process concurrent writers: CAS retry serializes independent facts, 
   fs.writeFileSync(
     scriptPath,
     writerScript
-      .replaceAll('threadpass/txn-engine.js', pathToFileURL(path.join(dist, 'profile/local-offline/txn-engine.js')).href)
-      .replaceAll('threadpass/memory/bank.js', pathToFileURL(path.join(dist, 'memory/bank.js')).href)
-      .replaceAll('threadpass/memory/schema.js', pathToFileURL(path.join(dist, 'memory/schema.js')).href),
+      .replaceAll('mnesic/txn-engine.js', pathToFileURL(path.join(dist, 'profile/local-offline/txn-engine.js')).href)
+      .replaceAll('mnesic/memory/bank.js', pathToFileURL(path.join(dist, 'memory/bank.js')).href)
+      .replaceAll('mnesic/memory/schema.js', pathToFileURL(path.join(dist, 'memory/schema.js')).href),
   );
 
   const N = 10;

@@ -12,10 +12,10 @@ import {
   importSyncPackageToSharedLog,
   verifyRoundTripArtifacts,
 } from '../../../../../src/profile/migration.js';
-import type { ThreadPassService } from './service.js';
+import type { MnesicService } from './service.js';
 
 export function runProfileMigrationDrill(
-  svc: ThreadPassService,
+  svc: MnesicService,
   kind: 'consensus' | 'shared-log',
   projectId: string,
   threadId: string,
@@ -36,13 +36,13 @@ export function runProfileMigrationDrill(
   if (kind === 'consensus') {
     const quorum = MemoryQuorumBackend.create(3);
     const profile = new OnlineConsensusProfile(quorum);
-    migration = importSyncPackageToConsensus(packageDir, profile, keys, ['core:', 'threadpass:']);
+    migration = importSyncPackageToConsensus(packageDir, profile, keys, ['core:', 'mnesic:']);
     files = exportConsensusArtifacts(profile, projectId, threadId, roundtripDir);
     backend = 'in-memory quorum simulation (non-production, process-local)';
   } else {
     const cloud = new MemoryCloudBackend();
     const profile = new SharedLogCloudObjectProfile(cloud);
-    migration = importSyncPackageToSharedLog(packageDir, profile, keys, ['core:', 'threadpass:']);
+    migration = importSyncPackageToSharedLog(packageDir, profile, keys, ['core:', 'mnesic:']);
     files = exportSharedLogArtifacts(profile, projectId, threadId, roundtripDir);
     backend = 'in-memory conditional object/shared-log simulation (non-production, process-local)';
   }

@@ -1,0 +1,216 @@
+/* page modules — init wizard, cluster, connect tutorial, harvest, browse.
+   orchestration discipline: every action spawns the existing CLI through
+   window.mns.syncRun — zero re-implemented logic in the GUI. dangerous-goods
+   ceremonies keep type-YES text friction, never buttons (ritual semantics). */
+
+async function initWizardPage(body) {
+  const exists = await window.mns.homeExists();
+  const home = await window.mns.homePath();
+  if (!exists) {
+    body.innerHTML = `
+      <p>记忆库尚未初始化。初始化会：生成本机设备身份、建立空的信任注册表与联邦骨架（默认封闭集——不手动加 peer 则哪里都不复制）。</p>
+      <p class="status">目录：${esc(home)}</p>
+      <button class="act" id="btn-init">初始化记忆库</button>
+      <pre id="init-out" style="display:none"></pre>`;
+    body.querySelector('#btn-init').addEventListener('click', async () => {
+      body.querySelector('#btn-init').disabled = true;
+      const r = await window.mns.syncRun('init', []);
+      const out = body.querySelector('#init-out');
+      out.style.display = '';
+      out.textContent = (r.stdout + '\n' + r.stderr).trim();
+      if (r.ok) setTimeout(() => initWizardPage(body), 800);
+      else body.querySelector('#btn-init').disabled = false;
+    });
+    return;
+  }
+  // initialized — remote channel step: the chain needs a delegate cert before it can
+  // serve. egress is an operator-sovereignty decision — the GUI presents the honest
+  // tradeoff and the operator picks explicitly; there is no default.
+  const hasChannel = await window.mns.remoteInitialized();
+  const r = await window.mns.syncRun('device', []);
+  body.innerHTML = `
+    <p>记忆库已初始化。</p>
+    <pre>${esc((r.stdout || r.stderr || '').slice(0, 1200))}</pre>
+    <div class="card" style="margin-top:12px">
+      <h1>远程通道（接入宿主前必须）</h1>
+      ${hasChannel
+        ? '<p class="status">远程通道 default 已就绪——总览页可直接启动服务。</p>'
+        : `<p class="status">选择 egress 纪律（出站内容的审查强度——这是你的主权裁决，无默认值）：</p>
+      <label><input type="radio" name="egress" value="strict"> strict — 每次出站都需人工确认（最安全，宿主每次读都要你点）</label><br>
+      <label><input type="radio" name="egress" value="standard"> standard — 凭据/密钥类拦截，普通记忆放行（推荐）</label><br>
+      <label><input type="radio" name="egress" value="open"> open — 全部放行（仅当你完全信任所有接入宿主）</label><br>
+      <button class="act" id="btn-remote-init" disabled style="margin-top:8px">铸造远程通道证书</button>
+      <pre id="ri-out" style="display:none"></pre>`}
+    </div>
+    <p class="status" style="margin-top:8px">下一步：集群页 pin 信任对端，或宿主接入页接线第一个宿主。</p>`;
+  const btn = body.querySelector('#btn-remote-init');
+  if (btn) {
+    body.querySelectorAll('input[name=egress]').forEach((radio) => {
+      radio.addEventListener('change', () => { btn.disabled = false; });
+    });
+    btn.addEventListener('click', async () => {
+      const egress = body.querySelector('input[name=egress]:checked').value;
+      btn.disabled = true;
+      const rr = await window.mns.syncRun('remote-init', ['--label', 'default', '--egress', egress]);
+      const out = body.querySelector('#ri-out');
+      out.style.display = '';
+      out.textContent = (rr.stdout + '\n' + rr.stderr).trim().slice(0, 1500);
+      if (rr.ok) setTimeout(() => initWizardPage(body), 1200);
+      else btn.disabled = false;
+    });
+  }
+}
+
+async function clusterPage(body) {
+  body.innerHTML = `
+    <div class="card">
+      <h1>信任设备</h1>
+      <div id="dev-list"><span class="status">读取中…</span></div>
+    </div>
+    <div class="card">
+      <h1>pin 对端设备</h1>
+      <p class="status">把对端 <code>memory-sync device</code> 输出的 JSON 完整粘贴于此（它是对方设备的身份凭证——确认来源真实再 pin）。</p>
+      <textarea id="pin-json" rows="5" style="width:100%"></textarea><br>
+      <button class="act" id="btn-pin">pin 这台设备</button>
+      <pre id="pin-out" style="display:none"></pre>
+    </div>
+    <div class="card">
+      <h1>联邦状态</h1>
+      <div id="fed-state"><span class="status">federation.json 编辑与 activate——v1 施工中（当前请用 CLI）</span></div>
+    </div>`;
+  const r = await window.mns.syncRun('device', []);
+  body.querySelector('#dev-list').innerHTML = `<pre>${esc((r.stdout || r.stderr || '（无输出）').slice(0, 3000))}</pre>`;
+  body.querySelector('#btn-pin').addEventListener('click', async () => {
+    const json = body.querySelector('#pin-json').value.trim();
+    if (!json) return;
+    // write through a temp file — pin-file is the CLI contract, GUI orchestrates it
+    const r2 = await window.mns.pinFile(json);
+    const out = body.querySelector('#pin-out');
+    out.style.display = '';
+    out.textContent = r2.ok ? '已 pin。' + (r2.stdout || '') : '失败：' + (r2.stderr || r2.stdout || 'unknown');
+  });
+}
+
+const HOST_GUIDES = [
+  {
+    id: 'chatgpt', name: 'ChatGPT 网页',
+    steps: [
+      '启动记忆服务（总览页大按钮），等 capability URL 出现并复制',
+      '打开 chatgpt.com/plugins → 添加自定义 MCP 服务器',
+      '粘贴 capability URL，身份验证选 NONE（大写）',
+      '勾选风险提示 → 创建为插件 → 连接',
+      '把 skills/mns-memory/SKILL.md 内容装进插件 skill 栏',
+      '验证：让 ChatGPT 写一条测试记忆，换宿主召回它',
+    ],
+  },
+  {
+    id: 'gemini', name: 'Gemini 网页',
+    steps: [
+      '启动记忆服务并复制 capability URL',
+      'gemini.google.com/customize/connectors → 粘贴为 MCP Server URL',
+      'OAuth Client ID/secret 留空 → 手点风险复选框（自定义控件）→ Connect',
+      '聊天里 @Mnesic Memory 调用；skill 内容进 Gemini 自定义指令',
+      '注意：18+/美国/个人账号/仅英文/须开 History',
+    ],
+  },
+  {
+    id: 'grok', name: 'Grok 网页',
+    steps: [
+      '启动记忆服务并复制 capability URL',
+      'Grok Connect Apps → 添加自定义连接器，粘贴 URL',
+      '自定义 header 可放静态 token（capability URL 本身已含凭证，无需额外）',
+      '验证同上',
+    ],
+  },
+  {
+    id: 'harness', name: '应用端 harness 系（Claude Code / Codex / Desktop 等）',
+    steps: [
+      'harness 系走 stdio 本地直连，不需要隧道：',
+      'MCP 配置加：node <repo>/dist/src/memory/mcp-server.js --home ~/.mns-memory',
+      'skill 文件落各客户端 rules/instructions 通道',
+      '本地信任无鉴权——物理边界诚实：字节是否到云不在服务端射程',
+    ],
+  },
+];
+
+function connectPage(body) {
+  body.innerHTML = HOST_GUIDES.map((h, i) => `
+    <div class="card">
+      <h1>${i + 1}. ${esc(h.name)}</h1>
+      <ol>${h.steps.map((s) => `<li style="margin:6px 0">${esc(s)}</li>`).join('')}</ol>
+    </div>`).join('') + `
+    <div class="card">
+      <h1>当前 capability URL</h1>
+      <div id="conn-url" class="status">服务未运行——总览页启动后此处显示</div>
+    </div>`;
+  window.mns.chainStatus().then((st) => {
+    if (st.capabilityUrl) body.querySelector('#conn-url').textContent = st.capabilityUrl;
+  });
+}
+
+function harvestPage(body) {
+  body.innerHTML = `
+    <div class="card">
+      <h1>收割仪式（收编）</h1>
+      <p class="status">收割协议防呆形状：server 侧账本机械判完整性——进度条显示的是真实页发放完成度，不是感觉。收割由接入的 AI 宿主执行（memory_harvest_start/export/status 三动词），此页面观察与导出。</p>
+      <h1 style="margin-top:14px">operator 导出（memory-sync dump）</h1>
+      <p class="status">导出默认加密形态（毁 key 即销毁导出物）。明文导出是危险品仪式——需要键入 YES 的文本摩擦，永不按钮化。</p>
+      <button class="act" id="btn-dump">加密导出全部记忆</button>
+      <pre id="dump-out" style="display:none"></pre>
+      <div style="margin-top:12px;border-top:1px solid #ddd;padding-top:10px">
+        <p class="status" style="color:#b71c1c">危险品：明文导出（包含逐字流水需另确认）</p>
+        <label class="status">键入大写 YES 确认你理解导出物不受 forget 管辖、物理销毁责任在你：</label><br>
+        <input type="text" id="yes-input" placeholder="YES" style="margin:6px 0;padding:4px;width:100px">
+        <button class="act stop" id="btn-dump-plain" disabled>明文导出</button>
+      </div>
+      <pre id="dump-plain-out" style="display:none"></pre>
+    </div>`;
+  const yesInput = body.querySelector('#yes-input');
+  const plainBtn = body.querySelector('#btn-dump-plain');
+  yesInput.addEventListener('input', () => {
+    plainBtn.disabled = yesInput.value !== 'YES';
+  });
+  body.querySelector('#btn-dump').addEventListener('click', async () => {
+    const r = await window.mns.syncRun('dump', []);
+    const out = body.querySelector('#dump-out');
+    out.style.display = '';
+    out.textContent = (r.stdout + '\n' + r.stderr).trim().slice(0, 3000);
+  });
+  plainBtn.addEventListener('click', async () => {
+    const r = await window.mns.syncRun('dump', ['--plaintext', '--yes']);
+    const out = body.querySelector('#dump-plain-out');
+    out.style.display = '';
+    out.textContent = (r.stdout + '\n' + r.stderr).trim().slice(0, 3000);
+    yesInput.value = '';
+    plainBtn.disabled = true;
+  });
+}
+
+function browsePage(body) {
+  body.innerHTML = `
+    <div class="card">
+      <h1>记忆浏览（只读）</h1>
+      <p class="status">只读面继承 memory-gui 姿势：内容经转义、零写路径。完整检索体验用 <code>memory-sync gui</code> 的独立浏览器实例；此处为内嵌精简版。</p>
+      <input type="text" id="q" placeholder="搜索内容或标签…" style="width:60%;padding:5px">
+      <button class="act" id="btn-q" style="margin-left:8px">搜索</button>
+      <div id="browse-out" style="margin-top:12px"></div>
+    </div>`;
+  async function run() {
+    const q = body.querySelector('#q').value.trim();
+    const r = await window.mns.bankScan(q);
+    const out = body.querySelector('#browse-out');
+    if (!r.ok) { out.innerHTML = `<span class="status">${esc(r.error || '读取失败')}</span>`; return; }
+    if (r.entries.length === 0) { out.innerHTML = '<span class="status">无匹配记忆</span>'; return; }
+    out.innerHTML = '<table><tr><th>重要度</th><th>类别</th><th>内容</th><th>tier</th></tr>' + r.entries.slice(0, 100).map((e) =>
+      `<tr><td>${e.importance}</td><td>${esc(e.category || '')}</td><td>${esc((e.content || '').slice(0, 120))}</td><td class="tier">${esc(e.trust_tier || '')}</td></tr>`
+    ).join('') + '</table>';
+  }
+  body.querySelector('#btn-q').addEventListener('click', run);
+  run();
+}
+
+function esc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+window.pageModules = { initWizardPage, clusterPage, connectPage, harvestPage, browsePage };

@@ -89,7 +89,7 @@ const finalQueries = [
   { id: 'wq3', query: '我周二晚上有安排吗', currentSubstr: null, staleSubstr: '每周二周四晚上健身' },
 ];
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-writebench-'));
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-writebench-'));
 const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
 const bank = new MemoryBank(engine);
 
@@ -111,7 +111,7 @@ const srv = http.createServer((req, res) => {
   });
 });
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${srv.address().port}/v1/chat/completions`;
+process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${srv.address().port}/v1/chat/completions`;
 
 let contextHits = 0, contextNeeded = 0;
 for (const session of sessions) {
@@ -125,7 +125,7 @@ for (const session of sessions) {
 }
 srv.close();
 srv.closeAllConnections?.();
-delete process.env.THP_MEMORY_DISTILL_URL;
+delete process.env.MNS_MEMORY_DISTILL_URL;
 
 // measure final recall state
 let currentHit = 0, staleFree = 0, staleTotal = 0, total = 0;

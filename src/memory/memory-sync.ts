@@ -8,15 +8,15 @@
  * machinery, zero core/profile changes.
  *
  * Usage:
- *   node dist/src/memory/memory-sync.js device --home ~/.thp-memory
+ *   node dist/src/memory/memory-sync.js device --home ~/.mns-memory
  *     Print this device's device_id + encryption public key (exchange out-of-band).
- *   node dist/src/memory/memory-sync.js export --home ~/.thp-memory --out <dir>
+ *   node dist/src/memory/memory-sync.js export --home ~/.mns-memory --out <dir>
  *       [--target-device <id> --recipient-pub <spki-b64>] [--skip-manifest <file>]
  *     Export sync package; optionally write X25519-wrapped memory keys for the target
  *     device into the sibling <out>-wraps/*.wrap.json (raw keys never leave device).
  *     Wraps must not live inside the package — import validation treats unknown pieces
  *     as unexpected and fails the whole package.
- *   node dist/src/memory/memory-sync.js import --home ~/.thp-memory --pkg <dir>
+ *   node dist/src/memory/memory-sync.js import --home ~/.mns-memory --pkg <dir>
  *     Import sync package (verified, idempotent), then apply any wrapped keys in the
  *     package targeted at this device.
  */
@@ -159,7 +159,7 @@ async function main(): Promise<void> {
     const DECLARATION = 'THIS FILE IS A POINT-IN-TIME PLAINTEXT-GRADE COPY OF THE MEMORY BANK. forget/delete operations DO NOT PROPAGATE INTO THIS FILE. If encrypted (default): destroying the sibling .key file crypto-shreds this export — forgetting jurisdiction is preserved. If plaintext: its destruction is your physical responsibility.';
     interface DumpLine { kind: string; [k: string]: unknown }
     const lines: DumpLine[] = [];
-    lines.push({ kind: 'dump_header', schema: 'thp-memory-dump/v1', exported_at: new Date().toISOString(), encrypted: !plaintext, declaration: DECLARATION });
+    lines.push({ kind: 'dump_header', schema: 'mns-memory-dump/v1', exported_at: new Date().toISOString(), encrypted: !plaintext, declaration: DECLARATION });
     const { bank: dumpBank } = openBank(home);
     const entries = dumpBank.scan({}).sort((a, b) => a.memory_id.localeCompare(b.memory_id));
     for (const e of entries) {
@@ -222,8 +222,8 @@ async function main(): Promise<void> {
       const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
       const sealed = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
       const tag = cipher.getAuthTag();
-      fs.writeFileSync(out, JSON.stringify({ schema: 'thp-memory-dump-sealed/v1', iv_b64: iv.toString('base64'), tag_b64: tag.toString('base64'), payload_b64: sealed.toString('base64') }), { mode: 0o600 });
-      fs.writeFileSync(out + '.key', JSON.stringify({ schema: 'thp-memory-dump-key/v1', key_b64: key.toString('base64'), warning: 'destroying this file crypto-shreds the export — forgetting jurisdiction preserved; losing it makes the export unrecoverable' }), { mode: 0o600 });
+      fs.writeFileSync(out, JSON.stringify({ schema: 'mns-memory-dump-sealed/v1', iv_b64: iv.toString('base64'), tag_b64: tag.toString('base64'), payload_b64: sealed.toString('base64') }), { mode: 0o600 });
+      fs.writeFileSync(out + '.key', JSON.stringify({ schema: 'mns-memory-dump-key/v1', key_b64: key.toString('base64'), warning: 'destroying this file crypto-shreds the export — forgetting jurisdiction preserved; losing it makes the export unrecoverable' }), { mode: 0o600 });
       console.error(`dump complete: ${lines.length - 1} records (encrypted) → ${out} + ${out}.key [both 0600] — destroying the .key file crypto-shreds this export`);
     }
     return;
@@ -265,7 +265,7 @@ async function main(): Promise<void> {
         unconsumed: meta.filter((e) => e.consumed_at === null).length,
       },
       staleHorizonHours: staleHours,
-      interventionPaths: 'stuck entries mean distillation never consumed them — paths: raise THP_STREAM_DISTILL_CHAR_CAP / memory-sync stream-consume ceremony / check THP_MEMORY_DISTILL_URL health',
+      interventionPaths: 'stuck entries mean distillation never consumed them — paths: raise MNS_STREAM_DISTILL_CHAR_CAP / memory-sync stream-consume ceremony / check MNS_MEMORY_DISTILL_URL health',
     };
     console.log(JSON.stringify(report, null, 2));
     const stuckCount = report.beacons.filter((b) => b.stuck).length;
@@ -281,9 +281,9 @@ async function main(): Promise<void> {
     //  - exact uppercase --yes required (anti-dumb discipline)
     //  - the consequence spelled in capitals at execution time
     //  - every consumed entry's marking is operator-override loud evidence
-    // usage: memory-sync stream-consume --home <dir> --beacon <thp-sid-...> [--through-turn N] --yes
+    // usage: memory-sync stream-consume --home <dir> --beacon <mns-sid-...> [--through-turn N] --yes
     const beacon = arg(args, 'beacon');
-    if (!beacon) fail('usage: memory-sync stream-consume --home <dir> --beacon <thp-sid-...> [--through-turn N] --yes');
+    if (!beacon) fail('usage: memory-sync stream-consume --home <dir> --beacon <mns-sid-...> [--through-turn N] --yes');
     const throughTurn = Number(arg(args, 'through-turn') ?? Infinity);
     const yes = args.includes('--yes');
     console.error('WARNING — manual-consume declares that distillation of this session stream is COMPLETE.');
@@ -471,7 +471,7 @@ async function main(): Promise<void> {
       '2. TRUST — on each other device run: memory-sync init --home <dir> --pin-file <this-device.json>  (one command both bootstraps and pins)',
       '3. FIRST SYNC — on the device holding memories: memory-sync export --home <dir> --out pkg --target-device <peer-id> --recipient-pub <peer-encryption-pub>; move pkg + pkg-wraps to the peer; there: memory-sync import --home <dir> --pkg pkg',
       '4. DELEGATION — for AI hosts writing on your behalf: memory-delegate-init --home <dir> (mints owner_delegated certs; erasure/coverage powers require this in the federation)',
-      '5. HOST WIRING — desktop hosts: point at memory-mcp (stdio). Web hosts: run memory-sync remote-init --label <name> then memory-mcp-http --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). Install the skill file skills/thp-memory/SKILL.md into the host per its own skill mechanism',
+      '5. HOST WIRING — desktop hosts: point at memory-mcp (stdio). Web hosts: run memory-sync remote-init --label <name> then memory-mcp-http --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). Install the skill file skills/mns-memory/SKILL.md into the host per its own skill mechanism',
       '6. VERIFY — ask the host to memory_write a test fact, then memory_recall it from a second host. Cross-host memory is live when the second host reads what the first one wrote',
     ];
     console.log(JSON.stringify({
@@ -672,7 +672,7 @@ async function main(): Promise<void> {
     const authFile = arg(args, 'auth-file') ?? fail('pin-admin-root requires --auth-file <json>');
     const auth = JSON.parse(fs.readFileSync(authFile, 'utf8')) as Record<string, unknown>;
     const shapeOk =
-      auth.schema_version === 'threadpass.trust-admin-auth.1' &&
+      auth.schema_version === 'mnesic.trust-admin-auth.1' &&
       typeof auth.authorization_id === 'string' &&
       typeof auth.trust_domain_id === 'string' &&
       typeof auth.grantee_device_id === 'string' &&

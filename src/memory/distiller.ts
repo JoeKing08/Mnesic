@@ -12,7 +12,7 @@
  * write, and retrieval-side policy may further discount category='distilled' content.
  * This is deliberate: the user never said these things, the model inferred them.
  *
- * Cost discipline: the distiller is OFF unless THP_MEMORY_DISTILL_URL is configured;
+ * Cost discipline: the distiller is OFF unless MNS_MEMORY_DISTILL_URL is configured;
  * transcript input is capped; extraction failure is honest silence (no fabricated
  * memories), never an error that breaks the host hook.
  */
@@ -83,7 +83,7 @@ function extractionPrompt(transcript: string, contextMemories: Array<{ memory_id
 
     'Return STRICT JSON array only, no prose: [{"action":"add|update|close","target_id":"(update/close only)","content":"...","category":"...","importance":0-1000,"tags":["..."],"entities":["..."]}]',
     'entities: canonical lowercase names of the people, projects, organizations, products or places the fact is about',
-    '(e.g. "threadpass", "alice", "acme corp") — proper-noun grade only, never generic nouns; [] when none.',
+    '(e.g. "mnesic", "alice", "acme corp") — proper-noun grade only, never generic nouns; [] when none.',
     'importance guide: user health/safety facts 900+, explicit user decisions 700-850, preferences 400-700, minor context 200-400.',
     'If nothing is memory-worthy, return [].',
     ...contextSection,
@@ -102,16 +102,16 @@ function extractionPrompt(transcript: string, contextMemories: Array<{ memory_id
 }
 
 async function callExtractionEndpoint(transcript: string, contextMemories: Array<{ memory_id: string; content: string }> = []): Promise<{ status: DistillResult['extraction_status']; candidates: DistilledCandidate[] }> {
-  const url = process.env.THP_MEMORY_DISTILL_URL;
+  const url = process.env.MNS_MEMORY_DISTILL_URL;
   if (!url) return { status: 'disabled', candidates: [] };
-  const model = process.env.THP_MEMORY_DISTILL_MODEL ?? 'gpt-4o-mini';
-  const key = process.env.THP_MEMORY_DISTILL_KEY;
+  const model = process.env.MNS_MEMORY_DISTILL_MODEL ?? 'gpt-4o-mini';
+  const key = process.env.MNS_MEMORY_DISTILL_KEY;
   try {
     // host-hook discipline (merged xiaob-r5/xiaoc-r4 — independent same-find verification):
     // this fetch previously had NO timeout — a hung endpoint stalled the Stop hook process
     // forever, and a lingering hook IS host breakage. Bounded wait, honest endpoint_error
     // on timeout, configurable for slow local models.
-    const timeoutMs = Number(process.env.THP_MEMORY_DISTILL_TIMEOUT_MS ?? 30000);
+    const timeoutMs = Number(process.env.MNS_MEMORY_DISTILL_TIMEOUT_MS ?? 30000);
     const res = await fetch(url, {
       method: 'POST',
       headers: {

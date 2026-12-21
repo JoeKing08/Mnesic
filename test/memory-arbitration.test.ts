@@ -9,10 +9,10 @@ import { memoryRegistry } from '../src/memory/schema.js';
 import { MemoryKeyStore } from '../src/memory/keys.js';
 import { encryptMemoryContent } from '../src/memory/keys.js';
 import { arbitrateWildFork, evaluateChainResolution, type ArbitrationBranchFacts } from '../src/memory/arbitration.js';
-import { issueConfirmationProof } from '../test/fixtures/harness/threadpass/shell/trust.js';
+import { issueConfirmationProof } from '../test/fixtures/harness/mnesic/shell/trust.js';
 
 function homeOf(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-arb-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-arb-${label}-`));
 }
 
 function openBank(home: string): { engine: LocalOfflineEngine; bank: MemoryBank } {

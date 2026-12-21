@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 const dirHere = path.dirname(fileURLToPath(import.meta.url));
 
 function homeOf(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-backfill-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-backfill-${label}-`));
 }
 
 test('backfill e2e: ritual-referenced tools exist in the MCP server surface', () => {

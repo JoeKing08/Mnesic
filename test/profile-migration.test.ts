@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ThreadPassService } from '../test/fixtures/harness/threadpass/shell/service.js';
+import { MnesicService } from '../test/fixtures/harness/mnesic/shell/service.js';
 import { loadTrustedDeviceKeys } from '../src/profile/local-offline/crypto-keys.js';
 import { MemoryQuorumBackend } from '../src/profile/online-consensus/backend.js';
 import { OnlineConsensusProfile } from '../src/profile/online-consensus/profile.js';
@@ -15,7 +15,7 @@ import { SharedLogCloudObjectProfile } from '../src/profile/shared-log-cloud-obj
 test('multi-lineage forked thread migration reconstructs commit order under journal+fencing constraints (xiaoc 10r2-r7 probe)', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-mig-multiline-'));
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     svc.initThread({ projectId: 'proj_mig', threadId: 'thr_mig', mainStreamId: 'strm_main' });
     svc.forkDispatch({ projectId: 'proj_mig', threadId: 'thr_mig', workerStreamId: 'wrk_mig', taskBrief: 'fork work', expectedArtifacts: ['x.md'] });
     svc.observeLifecycle({ projectId: 'proj_mig', threadId: 'thr_mig', streamId: 'strm_main', state: 'active', source: 'probe', evidence: { purpose: 'main-1' } });
@@ -28,7 +28,7 @@ test('multi-lineage forked thread migration reconstructs commit order under jour
     // honest order — pre-fix this already failed on the journal head CAS because
     // lineage-causal ordering admits interleavings the linear journal chain forbids
     const profile1 = new SharedLogCloudObjectProfile(new MemoryCloudBackend());
-    const mig1 = importSyncPackageToSharedLog(exportDir, profile1, keys, ['core:', 'threadpass:']);
+    const mig1 = importSyncPackageToSharedLog(exportDir, profile1, keys, ['core:', 'mnesic:']);
     assert.equal(mig1.activated_txn_ids.length, report.included_txn_ids.length);
     // shuffled order — the schedule must derive from constraints, not input order
     const manifestPath = path.join(exportDir, 'sync-package.manifest.json');
@@ -36,7 +36,7 @@ test('multi-lineage forked thread migration reconstructs commit order under jour
     pkg.included_txn_ids = [...pkg.included_txn_ids].reverse();
     fs.writeFileSync(manifestPath, JSON.stringify(pkg, null, 2));
     const profile2 = new SharedLogCloudObjectProfile(new MemoryCloudBackend());
-    const mig2 = importSyncPackageToSharedLog(exportDir, profile2, keys, ['core:', 'threadpass:']);
+    const mig2 = importSyncPackageToSharedLog(exportDir, profile2, keys, ['core:', 'mnesic:']);
     assert.equal(mig2.activated_txn_ids.length, report.included_txn_ids.length);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
@@ -46,7 +46,7 @@ test('multi-lineage forked thread migration reconstructs commit order under jour
 test('Local-Offline to Online-Consensus migration round-trip preserves immutable artifacts byte-for-byte', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-profile-migration-'));
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     svc.initThread({ projectId: 'proj_mig', threadId: 'thr_mig', mainStreamId: 'strm_main' });
     const exportDir = path.join(home, 'sync-export');
     const report = svc.exportSyncPackage('proj_mig', 'thr_mig', exportDir);
@@ -55,7 +55,7 @@ test('Local-Offline to Online-Consensus migration round-trip preserves immutable
     const backend = MemoryQuorumBackend.create(3);
     const profile = new OnlineConsensusProfile(backend);
     const keys = loadTrustedDeviceKeys(home).keys;
-    const migration = importSyncPackageToConsensus(exportDir, profile, keys, ['core:', 'threadpass:']);
+    const migration = importSyncPackageToConsensus(exportDir, profile, keys, ['core:', 'mnesic:']);
     assert.deepEqual(migration.activated_txn_ids, report.included_txn_ids);
     assert.equal(migration.preserved_wire_records > 0, true);
 
@@ -72,14 +72,14 @@ test('Local-Offline to Online-Consensus migration round-trip preserves immutable
 test('consensus artifact export is fail-closed on non-authoritative reads — no silently incomplete migration input (xiaob 10r2-r8 probe)', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-stale-export-'));
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     svc.initThread({ projectId: 'proj_mig', threadId: 'thr_mig', mainStreamId: 'strm_main' });
     const exportDir = path.join(home, 'sync-export');
     svc.exportSyncPackage('proj_mig', 'thr_mig', exportDir);
     const backend = MemoryQuorumBackend.create(3);
     const profile = new OnlineConsensusProfile(backend);
     const keys = loadTrustedDeviceKeys(home).keys;
-    importSyncPackageToConsensus(exportDir, profile, keys, ['core:', 'threadpass:']);
+    importSyncPackageToConsensus(exportDir, profile, keys, ['core:', 'mnesic:']);
     const outDir = path.join(home, 'rt-out');
     // healthy export works when quorum is available
     assert.ok(exportConsensusArtifacts(profile, 'proj_mig', 'thr_mig', outDir).length > 0);
@@ -96,7 +96,7 @@ test('L7: cloud-to-local return path — consensus export as sync package import
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-l7-src-'));
   const homeBack = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-l7-back-'));
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     svc.initThread({ projectId: 'proj_mig', threadId: 'thr_mig', mainStreamId: 'strm_main' });
     const exportDir = path.join(home, 'sync-export');
     const report = svc.exportSyncPackage('proj_mig', 'thr_mig', exportDir);
@@ -104,7 +104,7 @@ test('L7: cloud-to-local return path — consensus export as sync package import
     const backend = MemoryQuorumBackend.create(3);
     const profile = new OnlineConsensusProfile(backend);
     const keys = loadTrustedDeviceKeys(home).keys;
-    importSyncPackageToConsensus(exportDir, profile, keys, ['core:', 'threadpass:']);
+    importSyncPackageToConsensus(exportDir, profile, keys, ['core:', 'mnesic:']);
     // return: cloud → sync-package envelope → fresh local home
     const returnDir = path.join(home, 'return-export');
     const pkg = exportConsensusArtifactsAsSyncPackage(profile, 'proj_mig', 'thr_mig', returnDir, {
@@ -114,7 +114,7 @@ test('L7: cloud-to-local return path — consensus export as sync package import
     assert.deepEqual(pkg.included_txn_ids, report.included_txn_ids);
     assert.ok(fs.existsSync(path.join(returnDir, 'sync-package.manifest.json')));
     assert.ok(fs.existsSync(path.join(returnDir, '.complete')));
-    const svcBack = new ThreadPassService({ homeDir: homeBack });
+    const svcBack = new MnesicService({ homeDir: homeBack });
     svcBack.initThread({ projectId: 'proj_mig', threadId: 'thr_mig', mainStreamId: 'strm_main' });
     // the importing home must trust the original device's key material out-of-band —
     // mirror the trust pin exactly like device-to-device sync does

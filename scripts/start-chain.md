@@ -7,7 +7,7 @@
 
 1. **memory-mcp**（本 repo）：stdio MCP server，`--home <dir>` 指定记忆库目录。
 2. **supergateway**（npm 包 `supergateway`）：stdio→streamableHttp 桥。
-   `npx supergateway --stdio "node dist/src/memory/mcp-server.js --home ~/.thp-memory" --port 8765 --outputTransport streamableHttp`
+   `npx supergateway --stdio "node dist/src/memory/mcp-server.js --home ~/.mns-memory" --port 8765 --outputTransport streamableHttp`
 3. **ngrok**（需 authtoken）：`ngrok http 8765` 出稳定 HTTPS URL。
 
 ## 宿主接入
@@ -16,7 +16,7 @@
   身份验证选 NONE（值大写）→ 勾风险 → 创建为插件 → 连接。免费账号可用。
 - **Gemini**：gemini.google.com/customize/connectors → 填 MCP Server URL → Next →
   Additional settings 的 Client ID/secret 留空（可选 OAuth 字段）→ 风险复选框是自定义控件需手点 → Connect。
-  连接后聊天里 @Thp Memory 调用。
+  连接后聊天里 @Mnesic Memory 调用。
 - **OpenAI 连接器必须 streamableHttp 非 SSE**——supergateway 的 `--outputTransport` 别用错。
 
 ## 已知运维事实（实测台账）
@@ -27,7 +27,7 @@
 
 ## Skill 分发
 
-`skills/thp-memory/SKILL.md` 是宿主的记忆使用纪律。按各宿主自己的 skill/自定义指令机制安装：
+`skills/mns-memory/SKILL.md` 是宿主的记忆使用纪律。按各宿主自己的 skill/自定义指令机制安装：
 - Claude 系：skill 目录或 project instructions 粘贴
 - ChatGPT：自定义指令或 GPTs instructions（字符限制内需精简）
 - Gemini：Gem 自定义指令

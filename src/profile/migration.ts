@@ -119,7 +119,7 @@ function loadMigrationPackage(
   knownTypePrefixes?: readonly string[],
 ): { manifest: SyncPackageManifest; bundles: CloudTransactionBundle[]; wire: { total: number; unknown: number } } {
   const manifest = readJson<SyncPackageManifest>(path.join(packageDir, 'sync-package.manifest.json'));
-  if (manifest.schema_version !== 'threadpass.syncpkg.1') throw new Error('unsupported sync package schema');
+  if (manifest.schema_version !== 'mnesic.syncpkg.1') throw new Error('unsupported sync package schema');
   const wire = countWireRecords(packageDir, manifest, knownTypePrefixes);
   const artifacts: Record<string, Uint8Array> = {};
   for (const entry of manifest.artifact_entries) {
@@ -329,7 +329,7 @@ export function exportConsensusArtifactsAsSyncPackage(
   }
   const packageId = `syncpkg_cloud_${Date.now().toString(16)}`;
   const manifest: SyncPackageManifest = {
-    schema_version: 'threadpass.syncpkg.1',
+    schema_version: 'mnesic.syncpkg.1',
     package_id: packageId,
     namespace_id: namespaceId,
     space_id: spaceId,

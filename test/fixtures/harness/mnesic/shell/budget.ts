@@ -305,7 +305,7 @@ function trimSingleFenceBlock(
   pointerRef: string,
   keepPerSide = 900,
 ): string {
-  const marker = `\n[... MIDDLE TRIMMED FOR BUDGET; run \`thp peek\` on ${pointerRef} if needed ...]\n`;
+  const marker = `\n[... MIDDLE TRIMMED FOR BUDGET; run \`mns peek\` on ${pointerRef} if needed ...]\n`;
   const lines = block.split('\n');
   const isXmlFence =
     lines.length >= 2 &&
@@ -337,7 +337,7 @@ function trimSingleFenceBlock(
 }
 
 function trimBodySafely(body: string, pointerRef: string): string {
-  const marker = `\n[... MIDDLE TRIMMED FOR BUDGET; run \`thp peek\` on ${pointerRef} if needed ...]\n`;
+  const marker = `\n[... MIDDLE TRIMMED FOR BUDGET; run \`mns peek\` on ${pointerRef} if needed ...]\n`;
   // Keep each <archived_reference_...> / <<<UNTRUSTED_DATA_...>>> block atomic even across blank lines
   const blocks = splitFenceAwareBlocks(body);
   const fencedCount = blocks.filter(isFencedBlock).length;
@@ -397,9 +397,9 @@ function trimBodySafely(body: string, pointerRef: string): string {
 function foldRecoveryInstruction(pointerRef: string): string {
   const range = pointerRef.match(/^([^:\s]+):([^:\s]+)\.\.([^:\s]+)$/);
   if (range) {
-    return `run \`thp peek --stream ${range[1]} --from-event ${range[2]} --to-event ${range[3]}\``;
+    return `run \`mns peek --stream ${range[1]} --from-event ${range[2]} --to-event ${range[3]}\``;
   }
-  return `run \`thp peek\` or inspect full bundle if needed`;
+  return `run \`mns peek\` or inspect full bundle if needed`;
 }
 
 function foldedBody(sec: BudgetedSection): string {
@@ -590,7 +590,7 @@ export function splitMarkdownIntoEnvelopeParts(
   const headerReserve = 420;
   if (perTurnInputLimit < headerReserve + 256) {
     throw new BudgetExceededError(
-      `per_turn_input_limit (${perTurnInputLimit}) is too small to carry ThreadPass chunk headers (minimum ${headerReserve + 256}).`,
+      `per_turn_input_limit (${perTurnInputLimit}) is too small to carry Mnesic chunk headers (minimum ${headerReserve + 256}).`,
     );
   }
   const payloadMax = perTurnInputLimit - headerReserve;
@@ -601,7 +601,7 @@ export function splitMarkdownIntoEnvelopeParts(
     const isFinal = partIndex === totalParts;
     const partHash = sha256Hex(chunk);
     const wrapped = [
-      `[ThreadPass Part ${partIndex}/${totalParts} | env=${envelopeId} | sha256=${partHash}]`,
+      `[Mnesic Part ${partIndex}/${totalParts} | env=${envelopeId} | sha256=${partHash}]`,
       isFinal
         ? `[Final part ${partIndex}/${totalParts} | manifest=${manifestHash}] Handoff complete; please follow the Session Handoff Overview.`
         : `[More parts coming: ${partIndex}/${totalParts}] Split for length; please wait for Part ${totalParts}/${totalParts} before starting (reply "Received ${partIndex}/${totalParts}").`,

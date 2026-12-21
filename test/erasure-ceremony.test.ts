@@ -10,7 +10,7 @@ import { memoryRegistry } from '../src/memory/schema.js';
 import { canonicalJson } from '../src/core/canonical.js';
 
 function homeOf(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-erasure-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-erasure-${label}-`));
 }
 
 function setup(home: string) {

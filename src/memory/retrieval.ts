@@ -735,8 +735,8 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
   // re-boosts an entity the query itself named (already first-hop), and the topK/noise-budget
   // governor downstream bounds hub-entity flooding.
   // activation spreads through the hit memory's FULL entity set, not merely the entities the
-  // query named — the associative shape is "寒假 → the 寒假/ThreadPass memory → ThreadPass is
-  // now active → other ThreadPass memories surface". Expanding only through query-named
+  // query named — the associative shape is "寒假 → the 寒假/Mnesic memory → Mnesic is
+  // now active → other Mnesic memories surface". Expanding only through query-named
   // entities breaks the chain exactly at the bridge memory (bench-verified: zero chain-cover
   // improvement with the naive shape).
   const firstHopEntities = new Set<string>();

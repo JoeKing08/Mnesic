@@ -17,7 +17,7 @@ import type { DegradationTiers } from '../src/core/types.js';
 
 test('batch attestation machinery lives in core with a core-namespaced algorithm id', () => {
   assert.equal(BATCH_PROOF_ALGORITHM, 'core.batchproof.sha256-binary-merkle.1');
-  assert.ok(!BATCH_PROOF_ALGORITHM.includes('threadpass'), 'algorithm id must not carry application vocabulary');
+  assert.ok(!BATCH_PROOF_ALGORITHM.includes('mnesic'), 'algorithm id must not carry application vocabulary');
 });
 
 test('the low-latency profile module is a pure re-export of the core machinery', () => {

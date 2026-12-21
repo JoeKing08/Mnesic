@@ -25,7 +25,7 @@ export interface SpaceProfileConfig {
   };
 }
 interface ProfileConfigFile {
-  schema_version: 'threadpass.deployment-profiles.1';
+  schema_version: 'mnesic.deployment-profiles.1';
   spaces: Record<string, SpaceProfileConfig>;
 }
 
@@ -40,9 +40,9 @@ function backendFor(profile: DeploymentProfileKind): SpaceProfileConfig['backend
 
 function readConfig(homeDir: string): ProfileConfigFile {
   const file = configPath(homeDir);
-  if (!fs.existsSync(file)) return { schema_version: 'threadpass.deployment-profiles.1', spaces: {} };
+  if (!fs.existsSync(file)) return { schema_version: 'mnesic.deployment-profiles.1', spaces: {} };
   const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as ProfileConfigFile;
-  if (parsed.schema_version !== 'threadpass.deployment-profiles.1' || typeof parsed.spaces !== 'object' || !parsed.spaces) {
+  if (parsed.schema_version !== 'mnesic.deployment-profiles.1' || typeof parsed.spaces !== 'object' || !parsed.spaces) {
     throw new Error('invalid deployment profile config');
   }
   return parsed;
@@ -87,7 +87,7 @@ export function mirrorSpaceThroughConfiguredProfile(
     // mkdtemp belongs inside the try: if scratch creation itself fails (disk full,
     // permissions), the catch below must still record the error — otherwise the mirror
     // status silently vanishes and downstream cannot tell recording-apart from recorded.
-    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'threadpass-profile-mirror-'));
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'mnesic-profile-mirror-'));
     const packageDir = path.join(scratch, 'package');
     const exportReport = exportSyncPackage(engine, namespaceId, spaceId, packageDir);
     const keys = loadTrustedDeviceKeys(engine.homeDir).keys;
@@ -95,11 +95,11 @@ export function mirrorSpaceThroughConfiguredProfile(
     let backendDescription: string;
     if (selected.profile === 'online-consensus') {
       const backend = MemoryQuorumBackend.create(3);
-      migration = importSyncPackageToConsensus(packageDir, new OnlineConsensusProfile(backend), keys, ['core:', 'threadpass:']);
+      migration = importSyncPackageToConsensus(packageDir, new OnlineConsensusProfile(backend), keys, ['core:', 'mnesic:']);
       backendDescription = 'in-memory quorum simulation (non-production, process-local)';
     } else {
       const backend = new MemoryCloudBackend();
-      migration = importSyncPackageToSharedLog(packageDir, new SharedLogCloudObjectProfile(backend), keys, ['core:', 'threadpass:']);
+      migration = importSyncPackageToSharedLog(packageDir, new SharedLogCloudObjectProfile(backend), keys, ['core:', 'mnesic:']);
       backendDescription = 'in-memory conditional object/shared-log simulation (non-production, process-local)';
     }
     const config = readConfig(engine.homeDir);

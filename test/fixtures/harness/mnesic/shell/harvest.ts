@@ -113,7 +113,7 @@ export function parseTranscriptLine(line: string, lineNo: number): Omit<HarvestT
 }
 
 export function harvestDedupeHash(sessionFileId: string, role: string, text: string): string {
-  return sha256Hex(`thp-harvest|${sessionFileId}|${role}|${text.replace(/\r\n/g, '\n').trim()}`);
+  return sha256Hex(`mns-harvest|${sessionFileId}|${role}|${text.replace(/\r\n/g, '\n').trim()}`);
 }
 
 /**
@@ -123,7 +123,7 @@ export function harvestDedupeHash(sessionFileId: string, role: string, text: str
  * the restart idempotent. Unparseable line runs are reported as gaps and never mark data complete.
  */
 function boundarySha256(lines: readonly string[], offset: number): string {
-  return sha256Hex(`thp-harvest-boundary|${offset}|${lines.slice(0, offset).join('\n')}`);
+  return sha256Hex(`mns-harvest-boundary|${offset}|${lines.slice(0, offset).join('\n')}`);
 }
 
 export function harvestIncremental(params: {

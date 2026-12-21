@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { threadpassRegistry } from '../test/fixtures/harness/threadpass/registry.js';
+import { mnesicRegistry } from '../test/fixtures/harness/mnesic/registry.js';
 import { LocalOfflineEngine } from '../src/profile/local-offline/txn-engine.js';
 import { sha256Hex } from '../src/core/canonical.js';
 import { SCHEMA_VERSION, type JournalEventRecord } from '../src/core/types.js';
@@ -31,7 +31,7 @@ const wavevmSnapshotJournalType = {
 function engineFor(home: string) {
   return new LocalOfflineEngine({
     homeDir: home,
-    registry: threadpassRegistry()
+    registry: mnesicRegistry()
       .register(wavevmPageStatusType)
       .register(pasmCellObservationType)
       .register(wavevmSnapshotJournalType)
@@ -62,7 +62,7 @@ function spec(events: Array<Record<string, unknown>>): any {
 }
 
 test('heterogeneous conformance: validation, sanitization, projection, and fsck rebuild', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-hetero-conf-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-hetero-conf-'));
   try {
     const engine = engineFor(home);
     assert.throws(() => engine.executeTransaction('wavevm_pages', spec([{ type: 'wavevm:page_status', page_id: '', state: 'bad' }])), /page_id required/);
@@ -93,7 +93,7 @@ test('heterogeneous conformance: fsck consumes requiredBlobRefs for event and jo
   // then simulate post-commit object loss for the fsck closure scenario.
   const missingBlob = sha256Hex('hetero-snapshot-bytes');
   for (const mode of ['event', 'journal'] as const) {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), `thp-hetero-blob-${mode}-`));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), `mns-hetero-blob-${mode}-`));
     try {
       const engine = engineFor(home);
       const now = new Date().toISOString();
@@ -132,7 +132,7 @@ test('heterogeneous conformance: fsck consumes requiredBlobRefs for event and jo
 
 
 test('certified Event and Journal types enforce certificates uniformly before commit', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-hetero-cert-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-hetero-cert-'));
   try {
     const engine = engineFor(home);
     const ownerInput = { page_id: 'page_certified', owner_node_id: 'node_a', epoch: 1 };
@@ -165,7 +165,7 @@ test('certified Event and Journal types enforce certificates uniformly before co
     fs.rmSync(home, { recursive: true, force: true });
   }
 
-  const journalHome = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-hetero-cert-journal-'));
+  const journalHome = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-hetero-cert-journal-'));
   try {
     const engine = engineFor(journalHome);
     const txSpec = spec([{ type: 'wavevm:page_status', page_id: 'page_base', state: 'clean' }]);
@@ -206,7 +206,7 @@ test('certified Event and Journal types enforce certificates uniformly before co
 
 test('certified projection writes quarantine same-epoch divergence deterministically and resolve at a later epoch', async () => {
   const { StateStore } = await import('../src/profile/local-offline/state-store.js');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-certified-projection-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-certified-projection-'));
   try {
     const makePayload = (owner: string, epoch: number) => {
       const input = { page_id: 'page_conflict', owner_node_id: owner, epoch };

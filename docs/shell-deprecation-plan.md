@@ -5,7 +5,7 @@
 ## 1. 精确移除清单
 
 ### 1.1 整树删除
-- `src/apps/threadpass/shell/` 全部 20 文件（22,678 行）：cli/web/service/ir/prompts/locate/budget/trust/arbiters/harvest/native-resume/disaster-recovery/host-*/migration-drill/operation-auth/core-vocabulary/workspace
+- `src/apps/mnesic/shell/` 全部 20 文件（22,678 行）：cli/web/service/ir/prompts/locate/budget/trust/arbiters/harvest/native-resume/disaster-recovery/host-*/migration-drill/operation-auth/core-vocabulary/workspace
   - 注：shell/trust.ts 是信封工作流的来源分级，与 memory/trust.ts（记忆信任推导）是两个东西，后者不动
 - `src/apps/` 目录若清空则整目录移除
 

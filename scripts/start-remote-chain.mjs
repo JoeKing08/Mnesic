@@ -14,7 +14,7 @@
  *      capability URL for your own tunnel/reverse-proxy
  *
  * Usage:
- *   node scripts/start-remote-chain.mjs --home ~/.thp-memory --label gpt [--port 8710]
+ *   node scripts/start-remote-chain.mjs --home ~/.mns-memory --label gpt [--port 8710]
  *
  * Security shape: the capability URL embeds the high-entropy token in its PATH
  * (/mcp/<label>/<token>) — it IS the credential. Printed once here, never logged,
@@ -31,7 +31,7 @@ function argVal(name) {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? args[i + 1] : undefined;
 }
-const home = argVal('home') ?? path.join(process.env.HOME ?? process.env.USERPROFILE ?? '.', '.thp-memory');
+const home = argVal('home') ?? path.join(process.env.HOME ?? process.env.USERPROFILE ?? '.', '.mns-memory');
 const label = argVal('label') ?? 'default';
 const port = Number(argVal('port') ?? 8710);
 
@@ -101,6 +101,12 @@ console.error(`start-remote-chain: memory-mcp-http up on 127.0.0.1:${port}`);
 
 const capabilityPath = `/mcp/${label}/${token}`;
 const printInstructions = (baseUrl) => {
+  // machine interface for orchestrating shells (electron console): the full capability
+  // URL persisted 0600 — same sensitivity as tokens.json, same protection level
+  try {
+    fs.writeFileSync(path.join(home, `capability-url-${label}.txt`), `${baseUrl}${capabilityPath}
+`, { mode: 0o600 });
+  } catch { /* display fallback is the human banner — file failure never kills the chain */ }
   console.log('');
   console.log('='.repeat(72));
   console.log('CAPABILITY URL — this is the credential itself, treat it like a password:');
@@ -113,7 +119,7 @@ const printInstructions = (baseUrl) => {
   console.log('            leave OAuth fields empty, tick the risk checkbox manually');
   console.log('  Others:   any streamableHTTP-capable MCP client, same URL, no extra auth');
   console.log('');
-  console.log('Host discipline: install skills/thp-memory/SKILL.md per the host skill mechanism.');
+  console.log('Host discipline: install skills/mns-memory/SKILL.md per the host skill mechanism.');
   console.log('Verify: ask the host to memory_write a test fact, recall it from a second host.');
   console.log('='.repeat(72));
 };

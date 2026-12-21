@@ -3,7 +3,7 @@ import { CommitConflictError } from '../../../../src/core/errors.js';
 import { type RecordTypeDefinition, RecordTypeRegistry } from '../../../../src/core/registry.js';
 import { canonicalJson, newId } from '../../../../src/core/canonical.js';
 import { HIGHEST_TIERS, SCHEMA_VERSION, type ArbitrationCertificate, type ConfirmationProof, type OperationPolicy } from '../../../../src/core/types.js';
-import type { ThreadPassControlPayload, ThreadPassControlRecord, ThreadPassEventPayload } from './types.js';
+import type { MnesicControlPayload, MnesicControlRecord, MnesicEventPayload } from './types.js';
 import { redactRemoteUrlCredentials } from './redaction.js';
 import { sanitizeWorkspaceManifest } from './shell/workspace.js';
 import type { LineageIndexExporter, LocalOfflineEngine } from '../../../../src/profile/local-offline/txn-engine.js';
@@ -18,26 +18,26 @@ const monotonic: OperationPolicy = { policy: 'monotonic', latency: 'sync' };
 const ownerCertified: OperationPolicy = { policy: 'certified', latency: 'sync', arbiter: 'owner_lease' };
 const humanCertified: OperationPolicy = { policy: 'certified', latency: 'sync', arbiter: 'human' };
 
-export const THREADPASS_CONTROL_POLICIES = {
-  'threadpass:workspace_manifest': monotonic,
-  'threadpass:host_binding': ownerCertified,
-  'threadpass:transcript_locator': monotonic,
-  'threadpass:host_window_migration': { ...humanCertified, requires_certificate: true },
-  'threadpass:native_write_audit': monotonic,
-  'threadpass:adopted_source_manifest': monotonic,
-  'threadpass:reconciliation_record': humanCertified,
-  'threadpass:baton_handoff': monotonic,
+export const MNESIC_CONTROL_POLICIES = {
+  'mnesic:workspace_manifest': monotonic,
+  'mnesic:host_binding': ownerCertified,
+  'mnesic:transcript_locator': monotonic,
+  'mnesic:host_window_migration': { ...humanCertified, requires_certificate: true },
+  'mnesic:native_write_audit': monotonic,
+  'mnesic:adopted_source_manifest': monotonic,
+  'mnesic:reconciliation_record': humanCertified,
+  'mnesic:baton_handoff': monotonic,
 } as const satisfies Record<string, OperationPolicy>;
 
-export const THREADPASS_JOURNAL_POLICIES = {
-  'threadpass:adoption_committed': { policy: 'provisional', latency: 'sync', arbiter: 'human' },
-  'threadpass:reconciliation_committed': humanCertified,
-  'threadpass:baton_handoff': monotonic,
+export const MNESIC_JOURNAL_POLICIES = {
+  'mnesic:adoption_committed': { policy: 'provisional', latency: 'sync', arbiter: 'human' },
+  'mnesic:reconciliation_committed': humanCertified,
+  'mnesic:baton_handoff': monotonic,
 } as const satisfies Record<string, OperationPolicy>;
 
-type ThpControlType = keyof typeof THREADPASS_CONTROL_POLICIES;
-type Ctrl<T extends ThpControlType> = Extract<ThreadPassControlPayload, { type: T }>;
-type Ev<T extends ThreadPassEventPayload['type']> = Extract<ThreadPassEventPayload, { type: T }>;
+type ThpControlType = keyof typeof MNESIC_CONTROL_POLICIES;
+type Ctrl<T extends ThpControlType> = Extract<MnesicControlPayload, { type: T }>;
+type Ev<T extends MnesicEventPayload['type']> = Extract<MnesicEventPayload, { type: T }>;
 const opt = (s: string | undefined, scrub: (s: string) => string) => (s ? scrub(s) : undefined);
 
 function assertRecordShape(payload: unknown, type: string, required: Record<string, 'string' | 'number' | 'boolean' | 'object'>): void {
@@ -68,9 +68,9 @@ const control = <T extends ThpControlType>(
 ): RecordTypeDefinition<Ctrl<T>> => ({
   domain: 'control',
   type,
-  namespace: 'threadpass',
-  contract_version: 'threadpass.record.1',
-  policy: THREADPASS_CONTROL_POLICIES[type],
+  namespace: 'mnesic',
+  contract_version: 'mnesic.record.1',
+  policy: MNESIC_CONTROL_POLICIES[type],
   // §0.1.2.6 audit: same basis as core types — signed commit-intent at commit granularity,
   // SQLite synchronous=FULL, conflicts quarantined with participants preserved.
   // Platform-conditioned durability: see the audit caveat in core-types.ts (Windows commit
@@ -79,45 +79,45 @@ const control = <T extends ThpControlType>(
   ...def,
 });
 
-const event = <T extends ThreadPassEventPayload['type']>(
+const event = <T extends MnesicEventPayload['type']>(
   type: T,
   sanitize: RecordTypeDefinition<Ev<T>>['sanitize'],
   validate: RecordTypeDefinition<Ev<T>>['validate'],
-): RecordTypeDefinition<Ev<T>> => ({ domain: 'event', type, namespace: 'threadpass', contract_version: 'threadpass.record.1', policy: monotonic, sanitize, validate, tiers: { ...HIGHEST_TIERS } });
+): RecordTypeDefinition<Ev<T>> => ({ domain: 'event', type, namespace: 'mnesic', contract_version: 'mnesic.record.1', policy: monotonic, sanitize, validate, tiers: { ...HIGHEST_TIERS } });
 
-/** ThreadPass session-continuity record types (baseline §0.1.3 application registration). */
-export const THREADPASS_RECORD_TYPES: readonly RecordTypeDefinition[] = [
+/** Mnesic session-continuity record types (baseline §0.1.3 application registration). */
+export const MNESIC_RECORD_TYPES: readonly RecordTypeDefinition[] = [
   event(
-    'threadpass:human_message',
+    'mnesic:human_message',
     (p, scrub) => ({ ...p, text: scrub(p.text) }),
-    validateEvent('threadpass:human_message', { text: 'string' }),
+    validateEvent('mnesic:human_message', { text: 'string' }),
   ),
   event(
-    'threadpass:assistant_part',
+    'mnesic:assistant_part',
     (p, scrub) => ({ ...p, text: opt(p.text, scrub), args_json: opt(p.args_json, scrub) }),
-    validateEvent('threadpass:assistant_part', { part_type: 'string' }),
+    validateEvent('mnesic:assistant_part', { part_type: 'string' }),
   ),
   event(
-    'threadpass:tool_result',
+    'mnesic:tool_result',
     (p, scrub) => ({ ...p, text: opt(p.text, scrub) }),
-    validateEvent('threadpass:tool_result', { call_id: 'string', status: 'string', is_error: 'boolean' }),
+    validateEvent('mnesic:tool_result', { call_id: 'string', status: 'string', is_error: 'boolean' }),
   ),
   event(
-    'threadpass:coordinator_inject',
+    'mnesic:coordinator_inject',
     (p, scrub) => ({ ...p, summary_text: scrub(p.summary_text) }),
-    validateEvent('threadpass:coordinator_inject', {
+    validateEvent('mnesic:coordinator_inject', {
       handoff_mode: 'string',
       continuity_level: 'string',
       envelope_hash: 'string',
       summary_text: 'string',
     }),
   ),
-  control('threadpass:workspace_manifest', {
-    validate: validateControl('threadpass:workspace_manifest', { manifest: 'object' }),
+  control('mnesic:workspace_manifest', {
+    validate: validateControl('mnesic:workspace_manifest', { manifest: 'object' }),
     sanitize: (p, scrub) => ({ ...p, manifest: sanitizeWorkspaceManifest(p.manifest, scrub) }),
   }),
-  control('threadpass:transcript_locator', {
-    validate: validateControl('threadpass:transcript_locator', { locator: 'object' }),
+  control('mnesic:transcript_locator', {
+    validate: validateControl('mnesic:transcript_locator', { locator: 'object' }),
     sanitize: (p, scrub) => {
       const loc = p.locator;
       return {
@@ -137,8 +137,8 @@ export const THREADPASS_RECORD_TYPES: readonly RecordTypeDefinition[] = [
     },
     project: (p, ctx) => projectTranscriptLocator(ctx, p.locator),
   }),
-  control('threadpass:host_binding', {
-    validate: validateControl('threadpass:host_binding', { host_session_id: 'string', stream_id: 'string' }),
+  control('mnesic:host_binding', {
+    validate: validateControl('mnesic:host_binding', { host_session_id: 'string', stream_id: 'string' }),
     project: (p, ctx) =>
       projectHostBinding(ctx, {
         host_session_id: p.host_session_id,
@@ -149,8 +149,8 @@ export const THREADPASS_RECORD_TYPES: readonly RecordTypeDefinition[] = [
         bound_at: ctx.recorded_at,
       }),
   }),
-  control('threadpass:native_write_audit', {
-    validate: validateControl('threadpass:native_write_audit', { audit: 'object' }),
+  control('mnesic:native_write_audit', {
+    validate: validateControl('mnesic:native_write_audit', { audit: 'object' }),
     sanitize: (p, scrub) => ({
       ...p,
       audit: {
@@ -161,8 +161,8 @@ export const THREADPASS_RECORD_TYPES: readonly RecordTypeDefinition[] = [
       },
     }),
   }),
-  control('threadpass:host_window_migration', {
-    validate: validateControl('threadpass:host_window_migration', { migration: 'object' }),
+  control('mnesic:host_window_migration', {
+    validate: validateControl('mnesic:host_window_migration', { migration: 'object' }),
     evidence: (p) => [p.migration.confirmation_proof],
     verifyCertificate: (p, claims) => {
       const m = p.migration;
@@ -181,7 +181,7 @@ export const THREADPASS_RECORD_TYPES: readonly RecordTypeDefinition[] = [
       const cert = m.certificate;
       if (
         cert?.kind !== 'arbitration_certificate' ||
-        cert.arbiter_kind !== THREADPASS_CONTROL_POLICIES['threadpass:host_window_migration'].arbiter ||
+        cert.arbiter_kind !== MNESIC_CONTROL_POLICIES['mnesic:host_window_migration'].arbiter ||
         cert.epoch !== m.host_window_epoch ||
         cert.resource_id !== `host_window:${m.stream_id}` ||
         cert.outcome !== 'migrate_active_host_window' ||
@@ -196,19 +196,19 @@ export const THREADPASS_RECORD_TYPES: readonly RecordTypeDefinition[] = [
     },
     project: (p, ctx) => projectHostWindowMigration(ctx, p.migration),
   }),
-  control('threadpass:adopted_source_manifest', {
-    validate: validateControl('threadpass:adopted_source_manifest', { manifest: 'object' }),
+  control('mnesic:adopted_source_manifest', {
+    validate: validateControl('mnesic:adopted_source_manifest', { manifest: 'object' }),
     requiredBlobRefs: (p) =>
       (p.manifest?.sources ?? [])
         .map((src) => src.snapshot_blob_ref)
         .filter((ref): ref is string => Boolean(ref)),
   }),
-  control('threadpass:reconciliation_record', {
-    validate: validateControl('threadpass:reconciliation_record', { record: 'object' }),
+  control('mnesic:reconciliation_record', {
+    validate: validateControl('mnesic:reconciliation_record', { record: 'object' }),
     evidence: (p) => (p.record?.confirmation_proof ? [p.record.confirmation_proof] : []),
     verifyCertificate: (p) => {
       const record = p.record;
-      if (!record) throw new CommitConflictError('threadpass:reconciliation_record missing record');
+      if (!record) throw new CommitConflictError('mnesic:reconciliation_record missing record');
       const confirmedTopics = (record.conflicts ?? [])
         .filter((c) => c.human_confirmed === true)
         .map((c) => c.topic ?? '')
@@ -217,7 +217,7 @@ export const THREADPASS_RECORD_TYPES: readonly RecordTypeDefinition[] = [
       if (!cert) {
         if (confirmedTopics.length > 0) {
           throw new CommitConflictError(
-            'threadpass:reconciliation_record marks conflicts human_confirmed without an ArbitrationCertificate',
+            'mnesic:reconciliation_record marks conflicts human_confirmed without an ArbitrationCertificate',
           );
         }
         return;
@@ -238,59 +238,59 @@ export const THREADPASS_RECORD_TYPES: readonly RecordTypeDefinition[] = [
         cert.content_sha256 !== proof.content_sha256
       ) {
         throw new CommitConflictError(
-          `threadpass:reconciliation_record for ${record.output_lineage_id ?? 'unknown stream'} carries a mismatched ArbitrationCertificate`,
+          `mnesic:reconciliation_record for ${record.output_lineage_id ?? 'unknown stream'} carries a mismatched ArbitrationCertificate`,
         );
       }
     },
   }),
-  control('threadpass:baton_handoff', {
-    validate: validateControl('threadpass:baton_handoff', { baton: 'object' }),
+  control('mnesic:baton_handoff', {
+    validate: validateControl('mnesic:baton_handoff', { baton: 'object' }),
   }),
   {
     domain: 'journal',
-    type: 'threadpass:adoption_committed',
-    namespace: 'threadpass',
-    contract_version: 'threadpass.record.1',
-    policy: THREADPASS_JOURNAL_POLICIES['threadpass:adoption_committed'],
+    type: 'mnesic:adoption_committed',
+    namespace: 'mnesic',
+    contract_version: 'mnesic.record.1',
+    policy: MNESIC_JOURNAL_POLICIES['mnesic:adoption_committed'],
     tiers: { ...HIGHEST_TIERS },
-    validate: (data: unknown) => { if (!data || typeof data !== 'object') throw new Error('threadpass:adoption_committed data must be an object'); },
+    validate: (data: unknown) => { if (!data || typeof data !== 'object') throw new Error('mnesic:adoption_committed data must be an object'); },
     evidence: (data: { operation_confirmation_proof?: ConfirmationProof }) =>
       data.operation_confirmation_proof ? [data.operation_confirmation_proof] : [],
   },
   {
     domain: 'journal',
-    type: 'threadpass:reconciliation_committed',
-    namespace: 'threadpass',
-    contract_version: 'threadpass.record.1',
-    policy: THREADPASS_JOURNAL_POLICIES['threadpass:reconciliation_committed'],
+    type: 'mnesic:reconciliation_committed',
+    namespace: 'mnesic',
+    contract_version: 'mnesic.record.1',
+    policy: MNESIC_JOURNAL_POLICIES['mnesic:reconciliation_committed'],
     tiers: { ...HIGHEST_TIERS },
-    validate: (data: unknown) => { if (!data || typeof data !== 'object') throw new Error('threadpass:reconciliation_committed data must be an object'); },
+    validate: (data: unknown) => { if (!data || typeof data !== 'object') throw new Error('mnesic:reconciliation_committed data must be an object'); },
     evidence: (data: { operation_confirmation_proof?: ConfirmationProof }) =>
       data.operation_confirmation_proof ? [data.operation_confirmation_proof] : [],
     verifyCertificate: (payload: { operation_confirmation_proof?: ConfirmationProof }) => {
       if (!payload?.operation_confirmation_proof) {
         throw new CommitConflictError(
-          'threadpass:reconciliation_committed is human-arbitrated certified but carries no operation_confirmation_proof',
+          'mnesic:reconciliation_committed is human-arbitrated certified but carries no operation_confirmation_proof',
         );
       }
     },
   },
   {
     domain: 'journal',
-    type: 'threadpass:baton_handoff',
-    namespace: 'threadpass',
-    contract_version: 'threadpass.record.1',
-    policy: THREADPASS_JOURNAL_POLICIES['threadpass:baton_handoff'],
+    type: 'mnesic:baton_handoff',
+    namespace: 'mnesic',
+    contract_version: 'mnesic.record.1',
+    policy: MNESIC_JOURNAL_POLICIES['mnesic:baton_handoff'],
     tiers: { ...HIGHEST_TIERS },
-    validate: (data: unknown) => { if (!data || typeof data !== 'object') throw new Error('threadpass:baton_handoff data must be an object'); },
+    validate: (data: unknown) => { if (!data || typeof data !== 'object') throw new Error('mnesic:baton_handoff data must be an object'); },
   },
 ];
 
-export function threadpassRegistry(): RecordTypeRegistry {
-  return new RecordTypeRegistry([...coreRecordTypes(), ...THREADPASS_RECORD_TYPES]);
+export function mnesicRegistry(): RecordTypeRegistry {
+  return new RecordTypeRegistry([...coreRecordTypes(), ...MNESIC_RECORD_TYPES]);
 }
 
-export const THREADPASS_LINEAGE_INDEXES: readonly LineageIndexExporter[] = [
+export const MNESIC_LINEAGE_INDEXES: readonly LineageIndexExporter[] = [
   {
     file_name: 'transcript-index.json',
     build: (projections, machine) => {
@@ -300,18 +300,18 @@ export const THREADPASS_LINEAGE_INDEXES: readonly LineageIndexExporter[] = [
   },
 ];
 
-/** Engine options wiring the ThreadPass application into the Local-Offline Profile. */
-export function threadpassEngineOptions(
+/** Engine options wiring the Mnesic application into the Local-Offline Profile. */
+export function mnesicEngineOptions(
   options: ConstructorParameters<typeof LocalOfflineEngine>[0] = {},
 ): NonNullable<ConstructorParameters<typeof LocalOfflineEngine>[0]> {
-  return { registry: threadpassRegistry(), lineageIndexes: THREADPASS_LINEAGE_INDEXES, ...options };
+  return { registry: mnesicRegistry(), lineageIndexes: MNESIC_LINEAGE_INDEXES, ...options };
 }
 
 export function hostBindingControl(
   streamId: string,
   hostSessionId: string,
   createdAt: string,
-): ThreadPassControlRecord {
+): MnesicControlRecord {
   return {
     schema_version: SCHEMA_VERSION,
     kind: 'control',
@@ -319,6 +319,6 @@ export function hostBindingControl(
     lineage_id: streamId,
     commit_txn_id: 'pending',
     created_at: createdAt,
-    payload: { type: 'threadpass:host_binding', host_session_id: hostSessionId, stream_id: streamId },
+    payload: { type: 'mnesic:host_binding', host_session_id: hostSessionId, stream_id: streamId },
   };
 }

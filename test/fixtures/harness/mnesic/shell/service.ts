@@ -35,8 +35,8 @@ import {
   type LifecycleObservationValue,
   type LineageShardLine,
 } from '../../../../../src/core/types.js';
-import { readCapsulePayload, writeCapsulePayload, type ConfirmationPurpose, type ThreadPassCapsulePayload, type TrustTier } from './core-vocabulary.js';
-import type { AdoptedSourceManifest, HostTranscriptLocator, HostTranscriptSourceOrigin, HostWindowMigrationRecord, MemoryGrepHit, MemoryGrepResult, ReconcilePackManifest, ReconcilePackSourceSnapshot, ReconciliationRecord, ThreadPassAnchor, ThreadPassControlRecord, ThreadPassEventRecord, ThreadPassShardLine, WorkspaceManifest } from '../types.js';
+import { readCapsulePayload, writeCapsulePayload, type ConfirmationPurpose, type MnesicCapsulePayload, type TrustTier } from './core-vocabulary.js';
+import type { AdoptedSourceManifest, HostTranscriptLocator, HostTranscriptSourceOrigin, HostWindowMigrationRecord, MemoryGrepHit, MemoryGrepResult, ReconcilePackManifest, ReconcilePackSourceSnapshot, ReconciliationRecord, MnesicAnchor, MnesicControlRecord, MnesicEventRecord, MnesicShardLine, WorkspaceManifest } from '../types.js';
 import { ensureExclusiveAcl, publishImmutable } from '../../../../../src/profile/local-offline/acl-and-fs.js';
 import {
   loadTrustedDeviceKeys,
@@ -111,7 +111,7 @@ import { harvestCursorPath, harvestIncremental, loadHarvestCursors, saveHarvestC
 import { createPreflightBackup, executeNativeWrite } from './native-resume.js';
 import { getHostWindow, listTranscriptLocators, lookupHostBinding } from '../projections.js';
 import { CORE_DURABILITY_EVIDENCE_PROJECTION, CORE_LIFECYCLE_OBSERVATIONS_PROJECTION, CORE_LIFECYCLE_PROJECTION } from '../../../../../src/core/core-types.js';
-import { hostBindingControl, threadpassEngineOptions } from '../registry.js';
+import { hostBindingControl, mnesicEngineOptions } from '../registry.js';
 import { HumanArbiter, isArbitrationCertificate } from './arbiters.js';
 import {
   computeTrustTier,
@@ -228,7 +228,7 @@ function validateForkBriefsShape(briefs: readonly ForkBriefShape[], label: strin
       seen.add(item.workerStreamId);
     }
     if (item.sessionBeacon !== undefined && !isValidSessionBeacon(item.sessionBeacon)) {
-      throw new Error(`${label} sessionBeacon must be thp-sid-<32hex>; invalid fan-out identity metadata must fail before any batch/relay write`);
+      throw new Error(`${label} sessionBeacon must be mns-sid-<32hex>; invalid fan-out identity metadata must fail before any batch/relay write`);
     }
     if (
       item.accountScope !== undefined &&
@@ -273,7 +273,7 @@ interface WorkerMemoryGroup {
   anchorId: string;
   depth: number;
   viaReconciliationId?: string;
-  events: ThreadPassEventRecord[];
+  events: MnesicEventRecord[];
   reconciliations: WorkerMemoryReconciliation[];
 }
 
@@ -297,16 +297,16 @@ interface DisasterStatusData {
 
 const WORKER_MEMORY_CHUNK_CHARS = 2000;
 
-function reconciliationEntriesFromLines(lines: readonly ThreadPassShardLine[]): WorkerMemoryReconciliation[] {
+function reconciliationEntriesFromLines(lines: readonly MnesicShardLine[]): WorkerMemoryReconciliation[] {
   const out: WorkerMemoryReconciliation[] = [];
   for (const line of lines) {
-    if (line.kind !== 'control' || line.payload.type !== 'threadpass:reconciliation_record') continue;
+    if (line.kind !== 'control' || line.payload.type !== 'mnesic:reconciliation_record') continue;
     const record = line.payload.record;
     let trustTier: TrustTier = 'untrusted_peer';
     for (const ev of lines) {
       if (
         ev.kind === 'event' &&
-        ev.payload.type === 'threadpass:coordinator_inject' &&
+        ev.payload.type === 'mnesic:coordinator_inject' &&
         ev.payload.conflict_manifest_ref === record.reconciliation_id
       ) {
         trustTier = ev.trust_tier;
@@ -318,9 +318,9 @@ function reconciliationEntriesFromLines(lines: readonly ThreadPassShardLine[]): 
   return out;
 }
 
-function chunkWorkerMemoryEvents(events: readonly ThreadPassEventRecord[]): ThreadPassEventRecord[][] {
-  const chunks: ThreadPassEventRecord[][] = [];
-  let current: ThreadPassEventRecord[] = [];
+function chunkWorkerMemoryEvents(events: readonly MnesicEventRecord[]): MnesicEventRecord[][] {
+  const chunks: MnesicEventRecord[][] = [];
+  let current: MnesicEventRecord[] = [];
   let currentChars = 0;
   for (const ev of events) {
     const lineLength = formatEventLineForEnvelope(ev).length + 1;
@@ -355,17 +355,17 @@ function workerMemoryChunkPriority(
 
 interface WorkerMemoryChunkInput {
   group: WorkerMemoryGroup;
-  chunkEvents: ThreadPassEventRecord[];
+  chunkEvents: MnesicEventRecord[];
   chunkIndex: number;
   chunkCount: number;
 }
 
-function eventTimeMs(ev: ThreadPassEventRecord): number {
+function eventTimeMs(ev: MnesicEventRecord): number {
   const parsed = Date.parse(ev.created_at);
   return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
 }
 
-function compareEventAge(a: ThreadPassEventRecord, b: ThreadPassEventRecord): number {
+function compareEventAge(a: MnesicEventRecord, b: MnesicEventRecord): number {
   const timeDiff = eventTimeMs(a) - eventTimeMs(b);
   if (timeDiff !== 0) return timeDiff;
   const createdDiff = a.created_at.localeCompare(b.created_at);
@@ -406,7 +406,7 @@ function compareWorkerMemoryChunksForEnvelope(a: WorkerMemoryChunkInput, b: Work
 
 function buildWorkerMemorySection(
   group: WorkerMemoryGroup,
-  chunkEvents: readonly ThreadPassEventRecord[],
+  chunkEvents: readonly MnesicEventRecord[],
   chunkIndex: number,
   chunkCount: number,
   selectiveAdoption: boolean,
@@ -554,9 +554,9 @@ function buildWorkerMemoryChunkSections(params: {
 export function canonicalRelayDispatchPlanSection(briefs: readonly ForkBriefShape[]): string {
   const lines = briefs.map((b) => canonicalDispatchBriefText(b));
   return [
-    '[threadpass-relay-dispatch-plan]',
+    '[mnesic-relay-dispatch-plan]',
     ...lines,
-    '[/threadpass-relay-dispatch-plan]',
+    '[/mnesic-relay-dispatch-plan]',
   ].join('\n');
 }
 
@@ -659,7 +659,7 @@ function hostWindowMigrationText(p: {
   epoch: number;
 }): string {
   return [
-    'ThreadPass active host window migration',
+    'Mnesic active host window migration',
     `project_id: ${p.projectId}`,
     `thread_id: ${p.threadId}`,
     `stream_id: ${p.streamId}`,
@@ -855,7 +855,7 @@ function dispatchBriefAuthorizationFields(params: {
 
 /**
  * True when `headId` equals `baseId`, or reaches it only through anchors that merely append
- * transcript locators (e.g. `thp locate` run while a checkpoint/reconcile prompt was in flight).
+ * transcript locators (e.g. `mns locate` run while a checkpoint/reconcile prompt was in flight).
  */
 function headDiffersOnlyByLocatorAnchors(
   store: { getAnchor(anchorId: string): LineageAnchor | null },
@@ -867,7 +867,7 @@ function headDiffersOnlyByLocatorAnchors(
     if (cur === (baseId ?? null)) return true;
     if (!cur) return false;
     const a = store.getAnchor(cur);
-    if (!a || a.control_only_kind !== 'threadpass:transcript_locator' || a.head_event_ids.length > 0 || a.parents.length !== 1) {
+    if (!a || a.control_only_kind !== 'mnesic:transcript_locator' || a.head_event_ids.length > 0 || a.parents.length !== 1) {
       return false;
     }
     cur = a.parents[0];
@@ -926,11 +926,11 @@ export const GREP_DEFAULTS = {
   maxMaxSnippetChars: 1000,
 } as const;
 
-export class ThreadPassService {
+export class MnesicService {
   public readonly engine: LocalOfflineEngine;
 
   constructor(engineOptions?: ConstructorParameters<typeof LocalOfflineEngine>[0]) {
-    this.engine = new LocalOfflineEngine(threadpassEngineOptions(engineOptions));
+    this.engine = new LocalOfflineEngine(mnesicEngineOptions(engineOptions));
     const executeLocal = this.engine.executeTransaction.bind(this.engine);
     this.engine.executeTransaction = ((namespaceId, spec, faultHooks) => {
       const result = executeLocal(namespaceId, spec, faultHooks);
@@ -1006,8 +1006,8 @@ export class ThreadPassService {
     threadId: string,
     streamId: string,
     anchorId: string,
-    lineageLinesCache?: Map<string, ThreadPassShardLine[]>,
-  ): ThreadPassShardLine[] {
+    lineageLinesCache?: Map<string, MnesicShardLine[]>,
+  ): MnesicShardLine[] {
     const cacheKey = `${projectId}\0${threadId}\0${streamId}`;
     let lines = lineageLinesCache?.get(cacheKey);
     if (!lines) {
@@ -1015,16 +1015,16 @@ export class ThreadPassService {
         const allKey = `${projectId}\0${threadId}\0*`;
         let allLines = lineageLinesCache.get(allKey);
         if (!allLines) {
-          allLines = this.engine.readCommittedLineageLines(projectId, threadId) as ThreadPassShardLine[];
+          allLines = this.engine.readCommittedLineageLines(projectId, threadId) as MnesicShardLine[];
           lineageLinesCache.set(allKey, allLines);
         }
         lines = allLines.filter((line) => line.lineage_id === streamId);
         lineageLinesCache.set(cacheKey, lines);
       } else {
-        lines = this.engine.readCommittedLineageLines(projectId, threadId, streamId) as ThreadPassShardLine[];
+        lines = this.engine.readCommittedLineageLines(projectId, threadId, streamId) as MnesicShardLine[];
       }
     }
-    const anchorLines = new Map<string, ThreadPassShardLine & { kind: 'control' }>();
+    const anchorLines = new Map<string, MnesicShardLine & { kind: 'control' }>();
     for (const line of lines) {
       if (line.kind === 'control' && line.payload.type === 'core:anchor') {
         anchorLines.set(line.payload.anchor.anchor_id, line);
@@ -1057,9 +1057,9 @@ export class ThreadPassService {
     projectId: string,
     threadId: string,
     sourceAnchor: LineageAnchor,
-    sharedLineageLinesCache?: Map<string, ThreadPassShardLine[]>,
+    sharedLineageLinesCache?: Map<string, MnesicShardLine[]>,
   ): WorkerMemoryGroup[] {
-    const lineageLinesCache = sharedLineageLinesCache ?? new Map<string, ThreadPassShardLine[]>();
+    const lineageLinesCache = sharedLineageLinesCache ?? new Map<string, MnesicShardLine[]>();
     const store = this.engine.openExistingStore(projectId, threadId);
     try {
       interface PendingWorkerMemoryItem {
@@ -1147,8 +1147,8 @@ export class ThreadPassService {
           item.anchor.anchor_id,
           lineageLinesCache,
         );
-        const events = lines.filter((l): l is ThreadPassEventRecord => l.kind === 'event');
-        const freshEvents: ThreadPassEventRecord[] = [];
+        const events = lines.filter((l): l is MnesicEventRecord => l.kind === 'event');
+        const freshEvents: MnesicEventRecord[] = [];
         for (const ev of events) {
           if (seenEventIds.has(ev.event_id)) continue;
           seenEventIds.add(ev.event_id);
@@ -1297,7 +1297,7 @@ export class ThreadPassService {
   issueConfirmationProofForTrustedChannel(
     rawText: string,
     purpose: ConfirmationPurpose,
-    channel: 'local_cli' | 'thp_web',
+    channel: 'local_cli' | 'mns_web',
     options: { ceremonyEvidenceSha256?: string } = {},
   ): ConfirmationProof {
     return issueConfirmationProof(rawText, purpose, channel, {
@@ -1328,12 +1328,12 @@ export class ThreadPassService {
         warning: `Confirmation proof nonce ${proof.nonce} was already consumed (replay rejected); downgraded trust.`,
       };
     }
-    if (proof.channel === 'thp_web' && !/^[0-9a-f]{64}$/.test(proof.ceremony_evidence_sha256 ?? '')) {
+    if (proof.channel === 'mns_web' && !/^[0-9a-f]{64}$/.test(proof.ceremony_evidence_sha256 ?? '')) {
       const stripped = { ...provenance, confirmation_proof: undefined };
       return {
         trustTier: computeTrustTier(stripped, exactSha, undefined, requiredPurpose),
         proofAccepted: false,
-        warning: 'thp_web ConfirmationProof lacks channel ceremony evidence; downgraded trust.',
+        warning: 'mns_web ConfirmationProof lacks channel ceremony evidence; downgraded trust.',
       };
     }
     const verifier: ConfirmationVerifier = {
@@ -1364,7 +1364,7 @@ export class ThreadPassService {
       threadId,
       proof,
       {
-        capture_origin: 'thp_operation_authorization',
+        capture_origin: 'mns_operation_authorization',
         verification_method: 'unverified_text_import',
         source_event_ref: `operation:${operation}`,
         adapter_version: TRUST_ADAPTER_VERSION,
@@ -1448,7 +1448,7 @@ export class ThreadPassService {
           threadId,
           proof,
           {
-            capture_origin: 'thp_arbiter',
+            capture_origin: 'mns_arbiter',
             verification_method: 'unverified_text_import',
             source_event_ref: `arbiter:${proof.nonce}`,
             adapter_version: TRUST_ADAPTER_VERSION,
@@ -1515,7 +1515,7 @@ export class ThreadPassService {
     return out;
   }
 
-  /** Records exact hashes of emitted prompts/bundles so `thp locate` can skip saved copies of them. */
+  /** Records exact hashes of emitted prompts/bundles so `mns locate` can skip saved copies of them. */
   private recordEmittedArtifacts(texts: readonly string[]): void {
     const known = this.loadEmittedArtifacts();
     const fresh = [...new Set(texts.map(emittedArtifactSha256))].filter((h) => !known.has(h));
@@ -1581,7 +1581,7 @@ export class ThreadPassService {
     const trimmed = normalizeOptionalMetaString(beacon);
     if (!trimmed) return undefined;
     if (!isValidSessionBeacon(trimmed)) {
-      throw new Error(`Invalid ${label}: expected thp-sid-<32hex>, got ${JSON.stringify(trimmed)}`);
+      throw new Error(`Invalid ${label}: expected mns-sid-<32hex>, got ${JSON.stringify(trimmed)}`);
     }
     return trimmed;
   }
@@ -1687,7 +1687,7 @@ export class ThreadPassService {
     locators: HostTranscriptLocator[];
     redactedCount: number;
   } {
-    const controls: ThreadPassControlRecord[] = [];
+    const controls: MnesicControlRecord[] = [];
     const blobs: Record<string, StagedBlobInput> = {};
     const locators: HostTranscriptLocator[] = [];
     let redactedCount = 0;
@@ -1754,7 +1754,7 @@ export class ThreadPassService {
         lineage_id: params.streamId,
         commit_txn_id: 'pending',
         created_at: params.nowIso,
-        payload: { type: 'threadpass:transcript_locator', locator: stamped },
+        payload: { type: 'mnesic:transcript_locator', locator: stamped },
       });
     };
 
@@ -1968,10 +1968,10 @@ export class ThreadPassService {
     const nowIso = this.engine.clock.wallIso();
     const ws = captureWorkspaceManifest(params.workspaceDir);
     const initEventId = deterministicEventId(mainStreamId, `init|${threadId}|${anchorId}`);
-    const summaryText = params.summary ?? 'Initialize ThreadPass Main coordination stream.';
+    const summaryText = params.summary ?? 'Initialize Mnesic Main coordination stream.';
     const exactSummarySha = sha256Hex(normalizeConfirmationText(summaryText));
     const rawInitProvenance: ProvenanceChain = {
-      capture_origin: 'thp_init',
+      capture_origin: 'mns_init',
       verification_method: 'unverified_text_import',
       source_event_ref: 'init',
       adapter_version: TRUST_ADAPTER_VERSION,
@@ -1992,12 +1992,12 @@ export class ThreadPassService {
       lineage_id: mainStreamId,
       parents: [],
       workspace_manifest: ws,
-      summary: params.summary ?? 'ThreadPass Main stream initialized',
+      summary: params.summary ?? 'Mnesic Main stream initialized',
       head_event_ids: [initEventId],
       created_at: nowIso,
     };
 
-    const initEvent: ThreadPassEventRecord = {
+    const initEvent: MnesicEventRecord = {
       schema_version: SCHEMA_VERSION,
       kind: 'event',
       event_id: initEventId,
@@ -2006,7 +2006,7 @@ export class ThreadPassService {
       commit_txn_id: 'pending',
       trust_tier: initProofEval.trustTier,
       provenance: {
-        capture_origin: 'thp_init',
+        capture_origin: 'mns_init',
         verification_method: 'unverified_text_import',
         source_event_ref: 'init',
         adapter_version: TRUST_ADAPTER_VERSION,
@@ -2016,7 +2016,7 @@ export class ThreadPassService {
       },
       created_at: nowIso,
       payload: {
-        type: 'threadpass:human_message',
+        type: 'mnesic:human_message',
         text: summaryText,
       },
     };
@@ -2054,7 +2054,7 @@ export class ThreadPassService {
         {
           lineage_id: mainStreamId,
           expected_parent_head: null,
-          anchor: anchor as ThreadPassAnchor,
+          anchor: anchor as MnesicAnchor,
           events: [initEvent],
           controls: [
             ...transcriptArtifacts.controls,
@@ -2149,8 +2149,8 @@ export class ThreadPassService {
         history_shard_count: countFiles(layout.historyCommittedDir, '.jsonl'),
         journal_shard_count: countFiles(layout.journalCommittedDir, '.jsonl'),
         trust_evidence_count: trustEvidence.length,
-        trust_transition_count: trustEvidence.filter((e) => (e as DeviceTrustTransition).schema_version === 'threadpass.device-trust.1').length,
-        trust_admin_authorization_count: trustEvidence.filter((e) => (e as DeviceTrustAdminAuthorization).schema_version === 'threadpass.trust-admin-auth.1').length,
+        trust_transition_count: trustEvidence.filter((e) => (e as DeviceTrustTransition).schema_version === 'mnesic.device-trust.1').length,
+        trust_admin_authorization_count: trustEvidence.filter((e) => (e as DeviceTrustAdminAuthorization).schema_version === 'mnesic.trust-admin-auth.1').length,
         trusted_admin_root_count: loadTrustedAdminRoots(this.engine.homeDir).roots.filter((r) => r.trust_domain_id === domain).length,
         trusted_devices: trustedDevices,
       };
@@ -2255,7 +2255,7 @@ export class ThreadPassService {
       control_only_kind: 'core:session_lifecycle',
       created_at: nowIso,
     };
-    const control: ThreadPassControlRecord = {
+    const control: MnesicControlRecord = {
       schema_version: SCHEMA_VERSION,
       kind: 'control',
       control_id: newId('ctrl', 8),
@@ -2395,7 +2395,7 @@ export class ThreadPassService {
       control_only_kind: 'core:epoch_batch_certificate',
       created_at: nowIso,
     };
-    const control: ThreadPassControlRecord = {
+    const control: MnesicControlRecord = {
       schema_version: SCHEMA_VERSION,
       kind: 'control',
       control_id: newId('ctrl', 8),
@@ -2628,7 +2628,7 @@ export class ThreadPassService {
       const dedupeActive = result.rotation_detected || cursor === undefined || (cursor.line_offset ?? 0) === 0;
       for (const turn of result.turns) {
         if (turn.text.includes(marker)) {
-          auditNotes.push(`skipped locate-marker line ${turn.line_no}: ThreadPass marker is not conversation content`);
+          auditNotes.push(`skipped locate-marker line ${turn.line_no}: Mnesic marker is not conversation content`);
           continue;
         }
         if (dedupeActive) {
@@ -2666,7 +2666,7 @@ export class ThreadPassService {
     }
 
     const nowIso = this.engine.clock.wallIso();
-    const events: ThreadPassEventRecord[] = [];
+    const events: MnesicEventRecord[] = [];
     let redacted = 0;
     let seqCursor = streamRow.last_seq;
     for (const { turn, session_file_id } of pending) {
@@ -2680,10 +2680,10 @@ export class ThreadPassService {
       };
       const payload =
         turn.role === 'user'
-          ? { type: 'threadpass:human_message' as const, text: sanitized.sanitized, ...base }
+          ? { type: 'mnesic:human_message' as const, text: sanitized.sanitized, ...base }
           : turn.role === 'tool'
             ? {
-                type: 'threadpass:tool_result' as const,
+                type: 'mnesic:tool_result' as const,
                 call_id: `harv_line_${turn.line_no}`,
                 status: 'succeeded' as const,
                 is_error: false,
@@ -2691,7 +2691,7 @@ export class ThreadPassService {
                 ...base,
               }
             : {
-                type: 'threadpass:assistant_part' as const,
+                type: 'mnesic:assistant_part' as const,
                 part_type: 'text' as const,
                 text: sanitized.sanitized,
                 ...base,
@@ -2705,7 +2705,7 @@ export class ThreadPassService {
         commit_txn_id: 'pending',
         trust_tier: 'untrusted_observation',
         provenance: {
-          capture_origin: 'thp_harvest',
+          capture_origin: 'mns_harvest',
           verification_method: 'unverified_text_import',
           source_event_ref: `harvest:${session_file_id}:${turn.line_no}`,
           adapter_version: TRUST_ADAPTER_VERSION,
@@ -2945,17 +2945,17 @@ export class ThreadPassService {
       workspace_manifest: anchor0.workspace_manifest,
       summary: anchor0.summary,
       head_event_ids: [],
-      control_only_kind: 'threadpass:native_write_audit',
+      control_only_kind: 'mnesic:native_write_audit',
       created_at: nowIso,
     };
-    const control: ThreadPassControlRecord = {
+    const control: MnesicControlRecord = {
       schema_version: SCHEMA_VERSION,
       kind: 'control',
       control_id: newId('ctrl', 8),
       lineage_id: params.streamId,
       commit_txn_id: 'pending',
       created_at: nowIso,
-      payload: { type: 'threadpass:native_write_audit', audit },
+      payload: { type: 'mnesic:native_write_audit', audit },
     };
     const res = this.engine.executeTransaction(params.projectId, {
       space_id: params.threadId,
@@ -3086,7 +3086,7 @@ export class ThreadPassService {
       gaps,
       created_at: nowIso,
     };
-    const control: ThreadPassControlRecord = {
+    const control: MnesicControlRecord = {
       schema_version: SCHEMA_VERSION,
       kind: 'control',
       control_id: newId('ctrl', 8),
@@ -3373,9 +3373,9 @@ export class ThreadPassService {
       store.close();
     }
 
-    const lines = this.engine.readCommittedLineageLines(projectId, threadId, targetStreamId) as ThreadPassShardLine[];
+    const lines = this.engine.readCommittedLineageLines(projectId, threadId, targetStreamId) as MnesicShardLine[];
     const recentEventIds = lines
-      .filter((l): l is ThreadPassEventRecord => l.kind === 'event')
+      .filter((l): l is MnesicEventRecord => l.kind === 'event')
       .slice(-6)
       .map((e) => e.event_id);
 
@@ -4088,7 +4088,7 @@ export class ThreadPassService {
 
       if (pkg.referenced_ids.length > 0) {
         warnings.push(
-          `Detected suspected unsynced ThreadPass IDs in pasted text (${pkg.referenced_ids.slice(0, 4).join(', ')}); ignored self-claimed identity and tagged as ${trustTier}`,
+          `Detected suspected unsynced Mnesic IDs in pasted text (${pkg.referenced_ids.slice(0, 4).join(', ')}); ignored self-claimed identity and tagged as ${trustTier}`,
         );
       }
     } finally {
@@ -4141,7 +4141,7 @@ export class ThreadPassService {
       commit_txn_id: 'pending',
       created_at: nowIso,
       payload: {
-        type: 'threadpass:adopted_source_manifest',
+        type: 'mnesic:adopted_source_manifest',
         manifest: adoptedManifest,
       },
     };
@@ -4151,7 +4151,7 @@ export class ThreadPassService {
       journal_event_id: newId('je', 8),
       space_id: params.threadId,
       coordinator_lineage_id: threadRow!.coordinator_lineage_id,
-      event_type: 'threadpass:adoption_committed',
+      event_type: 'mnesic:adoption_committed',
       actor_lineage_id: threadRow!.coordinator_lineage_id,
       causal_predecessors: threadRow!.journal_head_id ? [threadRow!.journal_head_id] : [],
       commit_txn_id: 'pending',
@@ -4454,8 +4454,8 @@ export class ThreadPassService {
           params.projectId,
           params.threadId,
           targetStreamId,
-        ) as ThreadPassShardLine[];
-        const allEvents = allLines.filter((l): l is ThreadPassEventRecord => l.kind === 'event');
+        ) as MnesicShardLine[];
+        const allEvents = allLines.filter((l): l is MnesicEventRecord => l.kind === 'event');
         const anchorById = new Map(lineageAnchors.map((la) => [la.anchor_id, la]));
         for (const leaf of leafHeads) {
           // branch-visible events: union of head_event_ids over the leaf's anchor ancestry
@@ -4485,7 +4485,7 @@ export class ThreadPassService {
           });
           sources.push({
             streamId: targetStreamId,
-            anchor: leaf as ThreadPassAnchor,
+            anchor: leaf as MnesicAnchor,
             events: branchEvents,
             trustTier: originSummary,
             completeness: 'divergent_heads',
@@ -4495,8 +4495,8 @@ export class ThreadPassService {
       }
       const allThreadLinesForSources = healingMode
         ? []
-        : (this.engine.readCommittedLineageLines(params.projectId, params.threadId) as ThreadPassShardLine[]);
-      const sourceLinesByStream = new Map<string, ThreadPassShardLine[]>();
+        : (this.engine.readCommittedLineageLines(params.projectId, params.threadId) as MnesicShardLine[]);
+      const sourceLinesByStream = new Map<string, MnesicShardLine[]>();
       for (const line of allThreadLinesForSources) {
         const bucket = sourceLinesByStream.get(line.lineage_id);
         if (bucket) bucket.push(line);
@@ -4535,7 +4535,7 @@ export class ThreadPassService {
           throw new Error(`Head anchor ${sRow.head_anchor_id} not found for ${sid}`);
         }
         const lines = sourceLinesByStream.get(sid) ?? [];
-        const events = lines.filter((l): l is ThreadPassEventRecord => l.kind === 'event');
+        const events = lines.filter((l): l is MnesicEventRecord => l.kind === 'event');
         const distinctTiers = new Set(events.map((e) => e.trust_tier));
         const originSummary: ReferenceOriginSummary =
           distinctTiers.size === 0
@@ -4552,7 +4552,7 @@ export class ThreadPassService {
         });
         sources.push({
           streamId: sid,
-          anchor: anchor as ThreadPassAnchor,
+          anchor: anchor as MnesicAnchor,
           events,
           lines,
           trustTier: originSummary,
@@ -4609,7 +4609,7 @@ export class ThreadPassService {
                 payload?: { type?: string; record?: Record<string, unknown> };
               }>;
               for (const line of lines) {
-                if (line.kind !== 'control' || line.payload?.type !== 'threadpass:reconciliation_record') continue;
+                if (line.kind !== 'control' || line.payload?.type !== 'mnesic:reconciliation_record') continue;
                 allRecords.push(line.payload.record as (typeof allRecords)[number]);
               }
             }
@@ -4662,7 +4662,7 @@ export class ThreadPassService {
             let cur: string | null = headId;
             for (let hops = 0; hops < 10_000; hops += 1) {
               const a = store.getAnchor(cur);
-              if (!a || a.control_only_kind !== 'threadpass:transcript_locator' || a.head_event_ids.length > 0 || a.parents.length !== 1) {
+              if (!a || a.control_only_kind !== 'mnesic:transcript_locator' || a.head_event_ids.length > 0 || a.parents.length !== 1) {
                 return false;
               }
               cur = a.parents[0];
@@ -4882,7 +4882,7 @@ export class ThreadPassService {
     let proofAccepted = false;
 
     const rawReconcileProvenance: ProvenanceChain = {
-      capture_origin: 'thp_reconcile_commit',
+      capture_origin: 'mns_reconcile_commit',
       verification_method: 'model_reported',
       source_event_ref: 'reconcile_pending',
       adapter_version: TRUST_ADAPTER_VERSION,
@@ -5132,7 +5132,7 @@ export class ThreadPassService {
         targetStreamId,
       ) as Array<{ kind: string; payload?: { type?: string; record?: { input_sources?: Array<{ lineage_id: string; anchor_id: string }> } } }>;
       for (const line of priorLines) {
-        if (line.kind !== 'control' || line.payload?.type !== 'threadpass:reconciliation_record') continue;
+        if (line.kind !== 'control' || line.payload?.type !== 'mnesic:reconciliation_record') continue;
         const priorRec = line.payload.record as { input_sources?: Array<{ lineage_id: string; anchor_id: string }>; partial_items?: string[]; excluded_items?: string[] } | undefined;
         const priorSources = priorRec?.input_sources;
         if (!Array.isArray(priorSources) || priorSources.length === 0) continue;
@@ -5295,14 +5295,14 @@ export class ThreadPassService {
     }
 
     const reconcileProvenance: ProvenanceChain = {
-      capture_origin: 'thp_reconcile_commit',
+      capture_origin: 'mns_reconcile_commit',
       verification_method: 'model_reported',
       source_event_ref: reconciliationId,
       adapter_version: TRUST_ADAPTER_VERSION,
       confirmation_proof: proofAccepted ? params.confirmationProof : undefined,
     };
 
-    const injectEvent: ThreadPassEventRecord = {
+    const injectEvent: MnesicEventRecord = {
       schema_version: SCHEMA_VERSION,
       kind: 'event',
       event_id: injectEventId,
@@ -5313,7 +5313,7 @@ export class ThreadPassService {
       provenance: reconcileProvenance,
       created_at: nowIso,
       payload: {
-        type: 'threadpass:coordinator_inject',
+        type: 'mnesic:coordinator_inject',
         handoff_mode: 'model_authored',
         continuity_level: 'Prompt Reconstruction',
         envelope_hash: recRecord.input_manifest_hash,
@@ -5343,7 +5343,7 @@ export class ThreadPassService {
       lineage_id: targetStreamId,
       commit_txn_id: 'pending',
       created_at: nowIso,
-      payload: { type: 'threadpass:reconciliation_record', record: recRecord },
+      payload: { type: 'mnesic:reconciliation_record', record: recRecord },
     };
 
     const journalEv: JournalEventRecord = {
@@ -5351,7 +5351,7 @@ export class ThreadPassService {
       journal_event_id: newId('je', 8),
       space_id: params.threadId,
       coordinator_lineage_id: targetStreamId,
-      event_type: 'threadpass:reconciliation_committed',
+      event_type: 'mnesic:reconciliation_committed',
       actor_lineage_id: targetStreamId,
       causal_predecessors: journalCausalPreds,
       commit_txn_id: 'pending',
@@ -5385,7 +5385,7 @@ export class ThreadPassService {
         {
           lineage_id: targetStreamId,
           expected_parent_head: isGenesisTarget ? null : mainRow!.head_anchor_id,
-          anchor: anchor as ThreadPassAnchor,
+          anchor: anchor as MnesicAnchor,
           events: [injectEvent],
           controls: [recControl, ...transcriptArtifacts.controls],
         },
@@ -5475,7 +5475,7 @@ export class ThreadPassService {
     budget?: HostBudgetSpec;
     writeAttachment?: boolean;
     writePartAttachments?: boolean;
-  }): ReturnType<ThreadPassService['packHandoff']> & {
+  }): ReturnType<MnesicService['packHandoff']> & {
     host_window_epoch: number;
     migration_txn_id: string;
     certificate: ArbitrationCertificate;
@@ -5593,7 +5593,7 @@ export class ThreadPassService {
               lineage_id: desc.stream_id,
               commit_txn_id: 'pending',
               created_at: nowIso,
-              payload: { type: 'threadpass:host_window_migration', migration } as ThreadPassControlRecord['payload'],
+              payload: { type: 'mnesic:host_window_migration', migration } as MnesicControlRecord['payload'],
             },
           ],
         },
@@ -5756,7 +5756,7 @@ export class ThreadPassService {
           head_event_ids: [],
           created_at: nowIso,
         };
-        const ctrl: ThreadPassControlRecord = {
+        const ctrl: MnesicControlRecord = {
           schema_version: SCHEMA_VERSION,
           kind: 'control',
           control_id: newId('ctrl', 8),
@@ -5798,7 +5798,7 @@ export class ThreadPassService {
       params.projectId,
       params.threadId,
       targetStreamId,
-    ) as ThreadPassShardLine[];
+    ) as MnesicShardLine[];
     const memoryGroups = this.collectWorkerMemoryGroups(params.projectId, params.threadId, headAnchor);
     const inheritedGroups = memoryGroups.filter((g) => g.anchorId !== headAnchor.anchor_id);
     const inheritedSections: BudgetedSection[] = [];
@@ -5821,7 +5821,7 @@ export class ThreadPassService {
         });
       }
       const hasSelfReconciliation = lines.some(
-        (l) => l.kind === 'control' && l.payload.type === 'threadpass:reconciliation_record',
+        (l) => l.kind === 'control' && l.payload.type === 'mnesic:reconciliation_record',
       );
       if (!hasSelfReconciliation) {
         let inheritedRecEntry: WorkerMemoryReconciliation | undefined;
@@ -5876,7 +5876,7 @@ export class ThreadPassService {
       threadId: params.threadId,
       streamId: targetStreamId,
       role: isMain ? 'main_coordinator' : 'scoped_worker',
-      anchor: headAnchor as ThreadPassAnchor,
+      anchor: headAnchor as MnesicAnchor,
       lines,
       continuityLevel: 'Prompt Reconstruction',
       workspace: ws,
@@ -5966,7 +5966,7 @@ export class ThreadPassService {
     const verificationMethod =
       pkg.mode === 'model_authored' ? 'model_reported' : 'unverified_text_import';
     const rawProvenance: ProvenanceChain = {
-      capture_origin: 'thp_ingest',
+      capture_origin: 'mns_ingest',
       verification_method: verificationMethod,
       source_event_ref: `ingest:${params.streamId}`,
       adapter_version: TRUST_ADAPTER_VERSION,
@@ -6089,7 +6089,7 @@ export class ThreadPassService {
     const effectiveAckMsgs = paramAckMsgs ?? pkgAckMsgs;
 
     const acceptedMailboxIds: string[] = [];
-    const controls: ThreadPassControlRecord[] = [];
+    const controls: MnesicControlRecord[] = [];
     const nowIso = this.engine.clock.wallIso();
 
     if (effectiveAckBatch && effectiveAckMsgs && effectiveAckMsgs.length > 0) {
@@ -6328,7 +6328,7 @@ export class ThreadPassService {
     workerMemoryCache?: {
       sourceAnchorId?: string;
       groups?: WorkerMemoryGroup[];
-      lineageLines?: Map<string, ThreadPassShardLine[]>;
+      lineageLines?: Map<string, MnesicShardLine[]>;
       dagInput?: LineageDagInputData;
       disasterStatus?: DisasterStatusData;
     };
@@ -6376,7 +6376,7 @@ export class ThreadPassService {
       ),
     );
     const rawForkProvenance: ProvenanceChain = {
-      capture_origin: 'thp_dispatch',
+      capture_origin: 'mns_dispatch',
       verification_method: 'model_reported',
       source_event_ref: 'dispatch_pending',
       adapter_version: TRUST_ADAPTER_VERSION,
@@ -6514,7 +6514,7 @@ export class ThreadPassService {
     const sanitizedBrief = this.engine.redactor.sanitizeText(params.taskBrief).sanitized;
     const nextCoordEpoch = threadRow.coordinator_epoch + 1 + (params.coordinatorEpochOffset ?? 0);
 
-    const capsulePayload: ThreadPassCapsulePayload = {
+    const capsulePayload: MnesicCapsulePayload = {
       task_brief: sanitizedBrief,
       source_trust_tier: forkTrustTier,
       target_workspace_id: ws.workspace_id,
@@ -6536,7 +6536,7 @@ export class ThreadPassService {
     };
 
     const childEventId = deterministicEventId(workerStreamId, `dispatch|${dispatchId}`);
-    const childInjectEvent: ThreadPassEventRecord = {
+    const childInjectEvent: MnesicEventRecord = {
       schema_version: SCHEMA_VERSION,
       kind: 'event',
       event_id: childEventId,
@@ -6545,7 +6545,7 @@ export class ThreadPassService {
       commit_txn_id: 'pending',
       trust_tier: forkTrustTier,
       provenance: {
-        capture_origin: 'thp_dispatch',
+        capture_origin: 'mns_dispatch',
         verification_method: 'model_reported',
         source_event_ref: dispatchId,
         adapter_version: TRUST_ADAPTER_VERSION,
@@ -6555,7 +6555,7 @@ export class ThreadPassService {
       },
       created_at: nowIso,
       payload: {
-        type: 'threadpass:coordinator_inject',
+        type: 'mnesic:coordinator_inject',
         handoff_mode: 'model_authored',
         continuity_level: 'Prompt Reconstruction',
         envelope_hash: sha256Hex(sanitizedBrief),
@@ -6642,7 +6642,7 @@ export class ThreadPassService {
       // dispatch anyway would leave a permanently unactivatable ghost stream in the
       // canonical lineage (no re-release path exists) and make the evidence even staler.
       throw new Error(
-        `Release Gate closed: durability state is ${durabilityState}, not disaster_redundant — verify a disaster replica first (thp disaster verify) or fork without requireDisasterRedundant`,
+        `Release Gate closed: durability state is ${durabilityState}, not disaster_redundant — verify a disaster replica first (mns disaster verify) or fork without requireDisasterRedundant`,
       );
     }
 
@@ -6655,7 +6655,7 @@ export class ThreadPassService {
       // Worker dispatch inherits causal canonical memory as full content first; only the
       // shared host budgeter may fold it, with explicit pointers instead of silent rolling caps.
       const memoryCache = params.workerMemoryCache;
-      if (memoryCache && !memoryCache.lineageLines) memoryCache.lineageLines = new Map<string, ThreadPassShardLine[]>();
+      if (memoryCache && !memoryCache.lineageLines) memoryCache.lineageLines = new Map<string, MnesicShardLine[]>();
       let memoryGroups: WorkerMemoryGroup[];
       if (memoryCache?.sourceAnchorId === sourceAnchor.anchor_id && memoryCache.groups) {
         memoryGroups = memoryCache.groups;
@@ -6712,7 +6712,7 @@ export class ThreadPassService {
       workerSessionBeacon = workerBeacon;
       const returnReminder = [
         `When finished, include ONE detailed \`\`\`json checkpoint block (keep exact paths/symbols/SHAs/tests/do-NOTs) citing:`,
-        `- \`threadpass_handoff: true\`, \`source_label: "${workerStreamId}"\`, \`session_beacon: "${workerBeacon}"\`, \`base_anchor_id: "${workerAnchorId}"\`, \`dispatch_id: "${dispatchId}"\`, \`summary_text\`, \`decisions_made\`, \`pitfalls_and_lessons\`, \`files_and_artifacts\`, \`claimed_user_quotes\`, \`pending_tasks\`, \`blockers\`, \`tool_errors\`.`,
+        `- \`mnesic_handoff: true\`, \`source_label: "${workerStreamId}"\`, \`session_beacon: "${workerBeacon}"\`, \`base_anchor_id: "${workerAnchorId}"\`, \`dispatch_id: "${dispatchId}"\`, \`summary_text\`, \`decisions_made\`, \`pitfalls_and_lessons\`, \`files_and_artifacts\`, \`claimed_user_quotes\`, \`pending_tasks\`, \`blockers\`, \`tool_errors\`.`,
         `- If long, split proactively into standalone \`\`\`json objects (\`part_group_id\`/\`part_index\`/\`total_parts\`/\`is_final\`): ask \`continue\` in chat or write \`.part1ofN.md\` files for \`.md\` export.`,
       ].join('\n');
       const allWorkerLocators = [...transcriptArtifacts.locators, ...existingLocators];
@@ -6917,7 +6917,7 @@ export class ThreadPassService {
       } catch (err) {
         if (err instanceof ForkAttachmentPhaseError) throw err;
         throw new ForkAttachmentPhaseError(
-          `fork commit succeeded as ${res.txn_id} (worker stream ${workerStreamId}, anchor ${workerAnchorId}) but the derived attachment export failed: ${String(err)}. The worker stream is durable and activatable — do not treat the fork as unwritten or retry it as new; the worker prompt is canonically durable in the stream genesis capsule — retrieve it any time via thp prompt checkpoint / peek or the prompt API and write the convenience export manually; there is no separate re-export operation because the prompt is a point-in-time rendering of the fixed source anchor.`,
+          `fork commit succeeded as ${res.txn_id} (worker stream ${workerStreamId}, anchor ${workerAnchorId}) but the derived attachment export failed: ${String(err)}. The worker stream is durable and activatable — do not treat the fork as unwritten or retry it as new; the worker prompt is canonically durable in the stream genesis capsule — retrieve it any time via mns prompt checkpoint / peek or the prompt API and write the convenience export manually; there is no separate re-export operation because the prompt is a point-in-time rendering of the fixed source anchor.`,
           workerStreamId,
           workerAnchorId,
           res.txn_id,
@@ -6971,7 +6971,7 @@ export class ThreadPassService {
   }): {
     txn_id: string;
     durability_state: DisasterRecoveryState;
-    workers: Array<ReturnType<ThreadPassService['forkDispatch']>>;
+    workers: Array<ReturnType<MnesicService['forkDispatch']>>;
   } {
     if (!Array.isArray(params.briefs) || params.briefs.length === 0) {
       throw new Error('fork batch requires at least one task brief');
@@ -6986,7 +6986,7 @@ export class ThreadPassService {
     }
 
     const capturedSpecs: TransactionSpec[] = [];
-    const capturedWorkers: Array<ReturnType<ThreadPassService['forkDispatch']>> = [];
+    const capturedWorkers: Array<ReturnType<MnesicService['forkDispatch']>> = [];
     const batchStore = this.engine.openExistingStore(params.projectId, params.threadId);
     let batchSourceAnchorId = params.sourceAnchorId;
     try {
@@ -7000,7 +7000,7 @@ export class ThreadPassService {
     const workerMemoryCache: {
       sourceAnchorId?: string;
       groups?: WorkerMemoryGroup[];
-      lineageLines?: Map<string, ThreadPassShardLine[]>;
+      lineageLines?: Map<string, MnesicShardLine[]>;
       dagInput?: LineageDagInputData;
       disasterStatus?: DisasterStatusData;
     } = { disasterStatus: batchDisasterStatus };
@@ -7054,7 +7054,7 @@ export class ThreadPassService {
     }
 
     const batchTxn = this.engine.executeTransactionBatch(params.projectId, capturedSpecs, params.faultHooks);
-    let workers: Array<ReturnType<ThreadPassService['forkDispatch']>>;
+    let workers: Array<ReturnType<MnesicService['forkDispatch']>>;
     try {
       workers = capturedWorkers.map((worker) => {
         const att = this.writeEnvelopeAttachments({
@@ -7077,7 +7077,7 @@ export class ThreadPassService {
       });
     } catch (err) {
       throw new ForkBatchAttachmentPhaseError(
-        `fork batch commit succeeded as ${batchTxn.txn_id} (${capturedWorkers.length} workers), but the post-commit attachment phase failed: ${(err as Error).message}; worker prompts are canonically durable in each worker stream's genesis capsule (retrievable via thp prompt checkpoint / peek or the prompt API), the convenience export files can be written manually from that canonical content, and the batch must not be retried as uncommitted`,
+        `fork batch commit succeeded as ${batchTxn.txn_id} (${capturedWorkers.length} workers), but the post-commit attachment phase failed: ${(err as Error).message}; worker prompts are canonically durable in each worker stream's genesis capsule (retrievable via mns prompt checkpoint / peek or the prompt API), the convenience export files can be written manually from that canonical content, and the batch must not be retried as uncommitted`,
         batchTxn.txn_id,
         capturedWorkers.map((worker) => ({ workerStreamId: worker.worker_stream_id, workerAnchorId: worker.worker_anchor_id })),
         err,
@@ -7342,7 +7342,7 @@ export class ThreadPassService {
         // point at the commit-phase direct entry instead of stranding the operator.
         if (/already-adopted stream/.test((err as Error).message)) {
           throw new Error(
-            `${(err as Error).message} — if this is a retry of an interrupted relay gesture, do NOT re-run prepare: enter the commit phase directly with the pack envelope id from the first prepare run (thp relay commit --pack <envelope_id>)`,
+            `${(err as Error).message} — if this is a retry of an interrupted relay gesture, do NOT re-run prepare: enter the commit phase directly with the pack envelope id from the first prepare run (mns relay commit --pack <envelope_id>)`,
           );
         }
         throw err;
@@ -7558,7 +7558,7 @@ export class ThreadPassService {
       if (err instanceof ForkBatchAttachmentPhaseError) {
         throw new RelayFanoutPhaseError(
           'fanout',
-          `relay merge committed as reconciliation ${reconciliation.reconciliation_id} (txn ${reconciliation.txn_id}) AND the fan-out workers already committed (txn ${err.txnId}, workers: ${err.committedWorkers.map((w) => w.workerStreamId).join(', ')}); only the attachment export failed: ${(err as Error).message}; do NOT retry the merge OR the dispatch — the worker prompts are canonically durable in each worker stream's genesis capsule; retrieve them via thp prompt checkpoint / peek or the prompt API and write the convenience export files manually (there is no separate re-export operation)`,
+          `relay merge committed as reconciliation ${reconciliation.reconciliation_id} (txn ${reconciliation.txn_id}) AND the fan-out workers already committed (txn ${err.txnId}, workers: ${err.committedWorkers.map((w) => w.workerStreamId).join(', ')}); only the attachment export failed: ${(err as Error).message}; do NOT retry the merge OR the dispatch — the worker prompts are canonically durable in each worker stream's genesis capsule; retrieve them via mns prompt checkpoint / peek or the prompt API and write the convenience export files manually (there is no separate re-export operation)`,
           String(reconciliation.reconciliation_id),
           String(reconciliation.txn_id),
           err,
@@ -7597,7 +7597,7 @@ export class ThreadPassService {
     missing_roots: string[];
     files_scanned: number;
     truncated: boolean;
-    skipped_threadpass_bundles: string[];
+    skipped_mnesic_bundles: string[];
     matches: Array<Omit<TranscriptMarkerMatch, 'conversations'> & { conversations?: MarkedConversationInfo[] }>;
     beacon_matches?: Array<{
       file_path: string;
@@ -7796,7 +7796,7 @@ export class ThreadPassService {
           missing_roots: bScan.missing_roots,
           files_scanned: bScan.files_scanned,
           truncated: bScan.truncated,
-          skipped_threadpass_bundles: [...new Set([...bScan.skipped_threadpass_bundles, ...(legacyFallbackScan?.skipped_threadpass_bundles ?? [])])],
+          skipped_mnesic_bundles: [...new Set([...bScan.skipped_mnesic_bundles, ...(legacyFallbackScan?.skipped_mnesic_bundles ?? [])])],
           matches: compatMatches,
           beacon_matches: beaconMatchSummaries,
           machine_hostname: mach.hostname,
@@ -7836,7 +7836,7 @@ export class ThreadPassService {
             const list = locatorsByStream.get(targetSid) ?? [];
             const baseLoc = {
               stream_id: targetSid,
-              source_label: 'thp_locate',
+              source_label: 'mns_locate',
               locator_origin: locatorOrigin,
               machine_hostname: mach.hostname,
               machine_device_id: this.engine.identity.device_id,
@@ -7907,7 +7907,7 @@ export class ThreadPassService {
             workspace_manifest: parentAnchor.workspace_manifest,
             summary: parentAnchor.summary,
             head_event_ids: [],
-            control_only_kind: 'threadpass:transcript_locator',
+            control_only_kind: 'mnesic:transcript_locator',
             created_at: nowIso,
           };
           const stamped = locs.map((l) => ({ ...l, anchor_id: nextAnchor.anchor_id }));
@@ -7924,7 +7924,7 @@ export class ThreadPassService {
               lineage_id: targetSid,
               commit_txn_id: 'pending',
               created_at: nowIso,
-              payload: { type: 'threadpass:transcript_locator', locator },
+              payload: { type: 'mnesic:transcript_locator', locator },
             })),
           });
         }
@@ -7989,13 +7989,13 @@ export class ThreadPassService {
       workspace_manifest: headAnchor.workspace_manifest,
       summary: headAnchor.summary,
       head_event_ids: [],
-      control_only_kind: 'threadpass:transcript_locator',
+      control_only_kind: 'mnesic:transcript_locator',
       created_at: nowIso,
     };
     const common = {
       stream_id: streamId,
       anchor_id: nextAnchor.anchor_id,
-      source_label: 'thp_locate',
+      source_label: 'mns_locate',
       locator_origin: 'operator_verified' as const,
       machine_hostname: mach.hostname,
       machine_device_id: this.engine.identity.device_id,
@@ -8056,7 +8056,7 @@ export class ThreadPassService {
       lineage_id: streamId,
       commit_txn_id: 'pending',
       created_at: nowIso,
-      payload: { type: 'threadpass:transcript_locator', locator },
+      payload: { type: 'mnesic:transcript_locator', locator },
     }));
     const res = this.engine.executeTransaction(params.projectId, {
       space_id: params.threadId,
@@ -8075,7 +8075,7 @@ export class ThreadPassService {
   }
 
   /**
-   * Read-only budgeted memory search (`thp grep` / `POST /api/grep`).
+   * Read-only budgeted memory search (`mns grep` / `POST /api/grep`).
    * - Default scope (no streamId/sessionBeacon): all committed canonical events in the Thread.
    * - `--stream <S>`: committed canonical events of stream `<S>`.
    * - `--session <SID>`: verified local/uploaded raw transcript of `<SID>` ONLY (never auto-follows
@@ -8286,7 +8286,7 @@ export class ThreadPassService {
           truncated: false,
           next_cursor: null,
           note: HISTORICAL_EVIDENCE_NOTE,
-          warning: `No operator-verified locally reachable transcript found for session ${sid}. Run \`thp locate --session-beacon ${sid}\` first or search committed canonical events instead.`,
+          warning: `No operator-verified locally reachable transcript found for session ${sid}. Run \`mns locate --session-beacon ${sid}\` first or search committed canonical events instead.`,
         };
       }
 
@@ -8440,16 +8440,16 @@ export class ThreadPassService {
     let keepScanning = true;
     for (const sid of streamIds) {
       if (!keepScanning) break;
-      const lines = this.engine.readCommittedLineageLines(params.projectId, params.threadId, sid) as ThreadPassShardLine[];
+      const lines = this.engine.readCommittedLineageLines(params.projectId, params.threadId, sid) as MnesicShardLine[];
       for (const line of lines) {
         if (!keepScanning) break;
         if (line.kind === 'event') {
           const p = line.payload;
           let body = '';
-          if (p.type === 'threadpass:human_message') body = p.text;
-          else if (p.type === 'threadpass:assistant_part') body = p.text ?? '';
-          else if (p.type === 'threadpass:tool_result') body = p.text ?? '';
-          else if (p.type === 'threadpass:coordinator_inject') body = p.summary_text;
+          if (p.type === 'mnesic:human_message') body = p.text;
+          else if (p.type === 'mnesic:assistant_part') body = p.text ?? '';
+          else if (p.type === 'mnesic:tool_result') body = p.text ?? '';
+          else if (p.type === 'mnesic:coordinator_inject') body = p.summary_text;
           else if (p.type === 'core:cross_stream_message') body = p.text ?? '';
           if (!body) continue;
           const snippet = makeSnippet(body);
@@ -8498,7 +8498,7 @@ export class ThreadPassService {
     }
     const exactTextSha = sha256Hex(normalizeConfirmationText(params.text));
     const rawMailboxProvenance: ProvenanceChain = {
-      capture_origin: 'thp_mailbox',
+      capture_origin: 'mns_mailbox',
       verification_method: 'model_reported',
       source_event_ref: 'mailbox_pending',
       adapter_version: TRUST_ADAPTER_VERSION,
@@ -8557,7 +8557,7 @@ export class ThreadPassService {
       commit_txn_id: 'pending',
       trust_tier: mbTrustTier,
       provenance: {
-        capture_origin: 'thp_mailbox',
+        capture_origin: 'mns_mailbox',
         verification_method: 'model_reported',
         source_event_ref: messageId,
         adapter_version: TRUST_ADAPTER_VERSION,
@@ -8893,9 +8893,9 @@ export class ThreadPassService {
     streamId: string,
     range?: { fromEventId?: string; toEventId?: string },
   ): LineageShardLine[] {
-    const lines = this.engine.readCommittedLineageLines(projectId, threadId, streamId) as ThreadPassShardLine[];
+    const lines = this.engine.readCommittedLineageLines(projectId, threadId, streamId) as MnesicShardLine[];
     if (!range?.fromEventId && !range?.toEventId) return lines;
-    const events = lines.filter((l): l is ThreadPassEventRecord => l.kind === 'event');
+    const events = lines.filter((l): l is MnesicEventRecord => l.kind === 'event');
     const seqByEventId = new Map(events.map((ev) => [ev.event_id, ev.seq]));
     let fromSeq = Number.NEGATIVE_INFINITY;
     let toSeq = Number.POSITIVE_INFINITY;
@@ -9040,7 +9040,7 @@ export class ThreadPassService {
   }
 
   /**
-   * Runs a recovery drill in a clean THREADPASS_HOME. Only already operator-pinned public trust
+   * Runs a recovery drill in a clean MNESIC_HOME. Only already operator-pinned public trust
    * metadata is copied into the drill; state.sqlite, private keys, and nonce DBs are never copied.
    * The resulting signed evidence is committed as a control record unless commitEvidence is false.
    */
@@ -9069,7 +9069,7 @@ export class ThreadPassService {
     let verificationPackageDir = params.packageDir;
     let generatedPackageRoot: string | undefined;
     if (!fs.existsSync(path.join(params.packageDir, 'sync-package.manifest.json'))) {
-      generatedPackageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'threadpass-replica-dir-'));
+      generatedPackageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mnesic-replica-dir-'));
       verificationPackageDir = path.join(generatedPackageRoot, 'package');
       materializeReplicaDirectoryPackage({
         sourceDir: params.packageDir,
@@ -9082,7 +9082,7 @@ export class ThreadPassService {
       });
     }
     const packageClosure = readPackageClosure(verificationPackageDir);
-    const drillHome = fs.mkdtempSync(path.join(os.tmpdir(), 'threadpass-disaster-drill-'));
+    const drillHome = fs.mkdtempSync(path.join(os.tmpdir(), 'mnesic-disaster-drill-'));
     let importReport: ReturnType<typeof importSyncPackage>;
     let drillFsck: FsckReport;
     try {
@@ -9146,7 +9146,7 @@ export class ThreadPassService {
           fsck_ok: fsckOk,
           import_report: importReport,
           verifier_machine_fingerprint: this.engine.machine.machine_fingerprint,
-          drill_boundary: 'clean THREADPASS_HOME; no state.sqlite, private keys, or nonce DB copied; operator-pinned public trust metadata copied explicitly',
+          drill_boundary: 'clean MNESIC_HOME; no state.sqlite, private keys, or nonce DB copied; operator-pinned public trust metadata copied explicitly',
         },
       };
       const evidence = signCanonicalObject(this.engine.identity, unsigned) as unknown as DurabilityEvidence;
@@ -9210,7 +9210,7 @@ export class ThreadPassService {
       control_only_kind: 'core:durability_evidence',
       created_at: nowIso,
     };
-    const control: ThreadPassControlRecord = {
+    const control: MnesicControlRecord = {
       schema_version: SCHEMA_VERSION,
       kind: 'control',
       control_id: newId('ctrl', 8),

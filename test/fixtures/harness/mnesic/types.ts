@@ -91,7 +91,7 @@ export interface ReconcilePackManifest {
   sources: ReconcilePackSourceSnapshot[];
   payload_manifest_hash: string;
   pack_manifest_hash: string;
-  /** Optional target synthesizer window session beacon (`thp-sid-<32hex>`). */
+  /** Optional target synthesizer window session beacon (`mns-sid-<32hex>`). */
   synthesizer_beacon?: string;
   created_at: string;
 }
@@ -149,7 +149,7 @@ export interface HostTranscriptLocator {
   recorded_by_device_id?: string;
   recorded_by_machine_fingerprint?: string;
   file_path?: string;
-  /** Per-window CSPRNG session beacon (`thp-sid-<32hex>`). */
+  /** Per-window CSPRNG session beacon (`mns-sid-<32hex>`). */
   session_beacon?: string;
   /** Optional sanitized account/tenant domain to prevent cross-account native ID collisions. */
   account_scope?: string;
@@ -201,15 +201,15 @@ export interface HostWindowMigrationRecord {
   migrated_at: string;
 }
 
-export type ThreadPassEventPayload =
+export type MnesicEventPayload =
   | CoreEventPayload
   | {
-      type: 'threadpass:human_message';
+      type: 'mnesic:human_message';
       text: string;
       attachments?: string[];
     }
   | {
-      type: 'threadpass:assistant_part';
+      type: 'mnesic:assistant_part';
       part_type: 'thinking' | 'text' | 'tool_call';
       text?: string;
       opaque_signature?: string;
@@ -219,7 +219,7 @@ export type ThreadPassEventPayload =
       redacted?: boolean;
     }
   | {
-      type: 'threadpass:tool_result';
+      type: 'mnesic:tool_result';
       call_id: string;
       status: 'succeeded' | 'failed' | 'partial' | 'interrupted';
       is_error: boolean;
@@ -227,7 +227,7 @@ export type ThreadPassEventPayload =
       blob_ref?: string;
     }
   | {
-      type: 'threadpass:coordinator_inject';
+      type: 'mnesic:coordinator_inject';
       handoff_mode: HandoffMode;
       continuity_level: ContinuityLevel;
       envelope_hash: string;
@@ -235,28 +235,28 @@ export type ThreadPassEventPayload =
       conflict_manifest_ref?: string;
     };
 
-export type ThreadPassControlPayload =
+export type MnesicControlPayload =
   | CoreControlPayload
-  | { type: 'threadpass:workspace_manifest'; manifest: WorkspaceManifest }
-  | { type: 'threadpass:host_binding'; host_session_id: string; stream_id: string }
-  | { type: 'threadpass:transcript_locator'; locator: HostTranscriptLocator }
-  | { type: 'threadpass:host_window_migration'; migration: HostWindowMigrationRecord }
-  | { type: 'threadpass:native_write_audit'; audit: NativeWriteAuditRecord }
-  | { type: 'threadpass:adopted_source_manifest'; manifest: AdoptedSourceManifest }
-  | { type: 'threadpass:reconciliation_record'; record: ReconciliationRecord }
-  | { type: 'threadpass:baton_handoff'; baton: BatonHandoffRecord };
+  | { type: 'mnesic:workspace_manifest'; manifest: WorkspaceManifest }
+  | { type: 'mnesic:host_binding'; host_session_id: string; stream_id: string }
+  | { type: 'mnesic:transcript_locator'; locator: HostTranscriptLocator }
+  | { type: 'mnesic:host_window_migration'; migration: HostWindowMigrationRecord }
+  | { type: 'mnesic:native_write_audit'; audit: NativeWriteAuditRecord }
+  | { type: 'mnesic:adopted_source_manifest'; manifest: AdoptedSourceManifest }
+  | { type: 'mnesic:reconciliation_record'; record: ReconciliationRecord }
+  | { type: 'mnesic:baton_handoff'; baton: BatonHandoffRecord };
 
 /**
- * ThreadPass narrows the core record's opaque `trust_tier` string back to its own
+ * Mnesic narrows the core record's opaque `trust_tier` string back to its own
  * application vocabulary. The wire format is unchanged (a string either way);
  * this is purely the application-layer interpretation boundary.
  */
-export type ThreadPassEventRecord = Omit<EventRecord<ThreadPassEventPayload>, 'trust_tier'> & {
+export type MnesicEventRecord = Omit<EventRecord<MnesicEventPayload>, 'trust_tier'> & {
   trust_tier: import('./shell/core-vocabulary.js').TrustTier;
 };
-export type ThreadPassControlRecord = ControlRecord<ThreadPassControlPayload>;
-export type ThreadPassShardLine = ThreadPassEventRecord | InvocationRecord | ThreadPassControlRecord;
-export type ThreadPassAnchor = LineageAnchor<WorkspaceManifest>;
+export type MnesicControlRecord = ControlRecord<MnesicControlPayload>;
+export type MnesicShardLine = MnesicEventRecord | InvocationRecord | MnesicControlRecord;
+export type MnesicAnchor = LineageAnchor<WorkspaceManifest>;
 
 export interface MemoryGrepHit {
   source_kind: 'canonical_event' | 'canonical_anchor' | 'raw_transcript' | 'uploaded_blob';

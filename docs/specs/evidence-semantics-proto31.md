@@ -120,7 +120,7 @@ v0 稿的"绝对语义"措辞是犯了与病灶同族的错误——把另一组
 
 ### B.2 设计
 
-**B-1 消费者定位**：activation 消费者是 **shell 层组件**（`src/apps/threadpass/shell/`），
+**B-1 消费者定位**：activation 消费者是 **shell 层组件**（`src/apps/mnesic/shell/`），
 不是 replication 层的一部分——replication 管字节运输，activation 管语义激活，
 分层与 sync-package 批式通道的 import 层同构。
 

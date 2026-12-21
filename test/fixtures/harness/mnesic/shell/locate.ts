@@ -18,10 +18,10 @@ export function hasUnsafeControlChars(value: string): boolean {
 
 /**
  * Stable per-stream marker embedded in checkpoint/handoff prompts. Pasting the prompt writes it
- * into the host's own transcript, so `thp locate` can find that file without trusting model paths.
+ * into the host's own transcript, so `mns locate` can find that file without trusting model paths.
  */
 export function transcriptLocateMarker(projectId: string, threadId: string, streamId: string): string {
-  return `thp-loc-${sha256Hex(`threadpass-locate|${projectId}|${threadId}|${streamId}`).slice(0, 20)}`;
+  return `mns-loc-${sha256Hex(`mnesic-locate|${projectId}|${threadId}|${streamId}`).slice(0, 20)}`;
 }
 
 export function transcriptLocateCommand(
@@ -30,11 +30,11 @@ export function transcriptLocateCommand(
   streamId: string,
   sessionBeacon?: string,
 ): string {
-  const base = `thp locate --project ${projectId} --thread ${threadId} --stream ${streamId}`;
+  const base = `mns locate --project ${projectId} --thread ${threadId} --stream ${streamId}`;
   return sessionBeacon ? `${base} --session-beacon ${sessionBeacon}` : base;
 }
 
-/** Known host transcript directories plus `THREADPASS_TRANSCRIPT_ROOTS` (path-delimiter separated). */
+/** Known host transcript directories plus `MNESIC_TRANSCRIPT_ROOTS` (path-delimiter separated). */
 export function defaultTranscriptRoots(homeDir = os.homedir()): string[] {
   const roots = [
     path.join(homeDir, '.claude', 'projects'),
@@ -43,7 +43,7 @@ export function defaultTranscriptRoots(homeDir = os.homedir()): string[] {
     path.join(homeDir, '.gemini'),
     path.join(homeDir, '.grok'),
   ];
-  const extra = process.env.THREADPASS_TRANSCRIPT_ROOTS;
+  const extra = process.env.MNESIC_TRANSCRIPT_ROOTS;
   if (extra) roots.push(...splitRootList(extra));
   return roots;
 }
@@ -90,8 +90,8 @@ export interface TranscriptMarkerScanResult {
   missing_roots: string[];
   files_scanned: number;
   truncated: boolean;
-  /** Saved handoff/checkpoint bundles that contain the marker but are ThreadPass output, not host transcripts. */
-  skipped_threadpass_bundles: string[];
+  /** Saved handoff/checkpoint bundles that contain the marker but are Mnesic output, not host transcripts. */
+  skipped_mnesic_bundles: string[];
   matches: TranscriptMarkerMatch[];
 }
 
@@ -190,7 +190,7 @@ export function extractMarkedConversations(text: string, marker: string): Marked
   return out;
 }
 
-/** Hash of an emitted ThreadPass artifact as saved by a user: BOM, CRLF and outer whitespace ignored. */
+/** Hash of an emitted Mnesic artifact as saved by a user: BOM, CRLF and outer whitespace ignored. */
 export function emittedArtifactSha256(text: string): string {
   return sha256Hex(text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trim());
 }
@@ -202,7 +202,7 @@ export function scanTranscriptRootsForMarker(params: {
   excludeDirs?: readonly string[];
   maxFiles?: number;
   maxFileBytes?: number;
-  /** Exact-hash ledger of prompts/bundles ThreadPass emitted; only identical files are skipped. */
+  /** Exact-hash ledger of prompts/bundles Mnesic emitted; only identical files are skipped. */
   isEmittedArtifact?: (sha256: string) => boolean;
 }): TranscriptMarkerScanResult {
   const markerBuf = Buffer.from(params.marker, 'utf8');
@@ -290,14 +290,14 @@ export function scanTranscriptRootsForMarker(params: {
     missing_roots: missing,
     files_scanned: filesScanned,
     truncated,
-    skipped_threadpass_bundles: skippedBundles,
+    skipped_mnesic_bundles: skippedBundles,
     matches,
   };
 }
 
 
-export const SESSION_BEACON_RE = /^thp-sid-[0-9a-f]{32}$/;
-const LINE_ANCHORED_BEACON_RE = /^\[THP_SESSION_BEACON:\s*(thp-sid-[0-9a-f]{32})((?:\s*\|\s*[a-z_]+=[^\]\s|]+)*)\s*\]$/;
+export const SESSION_BEACON_RE = /^mns-sid-[0-9a-f]{32}$/;
+const LINE_ANCHORED_BEACON_RE = /^\[MNS_SESSION_BEACON:\s*(mns-sid-[0-9a-f]{32})((?:\s*\|\s*[a-z_]+=[^\]\s|]+)*)\s*\]$/;
 const DEFAULT_MAX_JSON_PARSE_BYTES = 32 * 1024 * 1024;
 const STREAM_CHUNK_BYTES = 64 * 1024;
 const MAX_STREAM_LINE_BYTES = 8 * 1024 * 1024;
@@ -429,7 +429,7 @@ function streamNormalizedSha256(filePath: string): string {
 }
 
 export function mintSessionBeacon(): string {
-  return `thp-sid-${crypto.randomBytes(16).toString('hex')}`;
+  return `mns-sid-${crypto.randomBytes(16).toString('hex')}`;
 }
 
 export function isValidSessionBeacon(value: unknown): value is string {
@@ -469,7 +469,7 @@ export function parseSessionBeaconDeclarations(text: string): SessionBeaconDecla
   const lines = text.split(/\r?\n/);
   // Only accept standalone line-anchored declarations in the leading header zone of a human message
   // (blank lines and optional top Markdown envelope headings like `## Session Handoff Overview` may precede it).
-  // Once normal prose, quotes, or fenced code starts, any subsequent `[THP_SESSION_BEACON: ...]` is treated
+  // Once normal prose, quotes, or fenced code starts, any subsequent `[MNS_SESSION_BEACON: ...]` is treated
   // as quoted/referenced text rather than this window's own identity declaration.
   let inHeaderZone = true;
   for (const rawLine of lines) {
@@ -538,7 +538,7 @@ export interface LocateBeaconResult {
   missing_roots: string[];
   files_scanned: number;
   truncated: boolean;
-  skipped_threadpass_bundles: string[];
+  skipped_mnesic_bundles: string[];
   matches: SessionBeaconFileMatch[];
 }
 
@@ -629,7 +629,7 @@ function extractNativeIdentityFromJsonl(filePath: string, records: Record<string
 }
 
 /**
- * Scans transcript roots for `[THP_SESSION_BEACON: thp-sid-...]` declarations.
+ * Scans transcript roots for `[MNS_SESSION_BEACON: mns-sid-...]` declarations.
  * - Structured `.jsonl`/`.ndjson` logs: ONLY genuine human/user text turns qualify (`user_turn_verified`);
  *   assistant replies and tool_result/tool_use blocks are excluded.
  * - Account-wide `.json` exports: extracts only the conversation whose user turn holds the target beacon.
@@ -741,7 +741,7 @@ export function locateTranscriptFilesByBeacon(params: {
   let truncated = false;
 
   if (targetSet.size === 0 && !matchStreamId) {
-    return { searched_roots: [], missing_roots: [], files_scanned: 0, truncated: false, skipped_threadpass_bundles: [], matches: [] };
+    return { searched_roots: [], missing_roots: [], files_scanned: 0, truncated: false, skipped_mnesic_bundles: [], matches: [] };
   }
 
   const declarationQualifies = (decl: SessionBeaconDeclaration): boolean => {
@@ -752,7 +752,7 @@ export function locateTranscriptFilesByBeacon(params: {
     return false;
   };
 
-  const probeBuf = Buffer.from('[THP_SESSION_BEACON:', 'utf8');
+  const probeBuf = Buffer.from('[MNS_SESSION_BEACON:', 'utf8');
   const excluded = (params.excludeDirs ?? []).map((d) => path.resolve(expandHomeDir(d)));
 
   const walk = (dir: string) => {
@@ -870,7 +870,7 @@ export function locateTranscriptFilesByBeacon(params: {
           if (st.size > DEFAULT_MAX_JSON_PARSE_BYTES) continue;
           const rawText = fs.readFileSync(full, 'utf8');
           const info = inferProviderAndKind(full);
-          const accountConvs = extractMarkedConversations(rawText, '[THP_SESSION_BEACON:');
+          const accountConvs = extractMarkedConversations(rawText, '[MNS_SESSION_BEACON:');
           if (accountConvs !== null) {
             // Account-wide export (array of conversation objects): validate human/user turns ONLY
             // and emit one independent match per matched conversation_id (never collapse multiple conversations).
@@ -1041,7 +1041,7 @@ export function locateTranscriptFilesByBeacon(params: {
     missing_roots: missing,
     files_scanned: filesScanned,
     truncated,
-    skipped_threadpass_bundles: skippedBundles,
+    skipped_mnesic_bundles: skippedBundles,
     matches,
   };
 }

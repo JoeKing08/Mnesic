@@ -13,7 +13,7 @@ import path from 'node:path';
 const CLI = path.resolve('dist/src/memory/memory-sync.js');
 
 function mkhome(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-journey-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-journey-${label}-`));
 }
 
 function run(args: string[], input?: string): string {

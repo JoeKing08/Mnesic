@@ -31,7 +31,7 @@ import { canonicalJson, canonicalSha256, newId } from '../core/canonical.js';
 import { signCanonicalObject, verifyCanonicalObjectSignature, type LocalDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
 
 export interface InstanceCertificate {
-  readonly schema_version: 'threadpass.instance-cert.1';
+  readonly schema_version: 'mnesic.instance-cert.1';
   readonly cert_id: string;
   readonly instance_id: string;
   readonly instance_public_key_spki_b64: string;
@@ -74,7 +74,7 @@ export function bootstrapInstance(deviceIdentity: LocalDeviceIdentity, opts: { t
     created_at: nowIso,
   };
   const unsigned = {
-    schema_version: 'threadpass.instance-cert.1' as const,
+    schema_version: 'mnesic.instance-cert.1' as const,
     cert_id: newId('icrt', 8),
     instance_id: identity.instance_id,
     instance_public_key_spki_b64: identity.public_key_spki_b64,
@@ -92,7 +92,7 @@ export function bootstrapInstance(deviceIdentity: LocalDeviceIdentity, opts: { t
 export function validInstanceCertShape(cert: unknown): cert is InstanceCertificate {
   const c = cert as InstanceCertificate;
   return !!c
-    && c.schema_version === 'threadpass.instance-cert.1'
+    && c.schema_version === 'mnesic.instance-cert.1'
     && typeof c.cert_id === 'string'
     && typeof c.instance_id === 'string'
     && typeof c.instance_public_key_spki_b64 === 'string'

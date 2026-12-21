@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ThreadPassService } from '../test/fixtures/harness/threadpass/shell/service.js';
+import { MnesicService } from '../test/fixtures/harness/mnesic/shell/service.js';
 import { loadTrustedDeviceKeys } from '../src/profile/local-offline/crypto-keys.js';
 import type { TransactionFinalizationCertificate, TransactionManifest } from '../src/core/types.js';
 import { MemoryQuorumBackend, LeaderFencingError, QuorumCertificateError, QuorumConflictError, QuorumUnavailableError } from '../src/profile/online-consensus/backend.js';
@@ -11,7 +11,7 @@ import { ONLINE_CONSENSUS_PACELC, OnlineConsensusProfile, type ConsensusTransact
 import { readCommittedCert } from '../src/profile/local-offline/committed-cert.js';
 
 function makeHome(): string { return fs.mkdtempSync(path.join(os.tmpdir(), 'tp-online-consensus-')); }
-function bundleForTxn(svc: ThreadPassService, home: string, txnId: string): ConsensusTransactionBundle {
+function bundleForTxn(svc: MnesicService, home: string, txnId: string): ConsensusTransactionBundle {
   const layout = svc.engine.getLayout('proj_online', 'thr_online');
   const certPayload = readCommittedCert(layout.txnsCommittedDir, txnId);
   if (!certPayload) throw new Error(`missing cert for ${txnId}`);
@@ -23,8 +23,8 @@ function bundleForTxn(svc: ThreadPassService, home: string, txnId: string): Cons
   for (const blob of manifest.blobs) objects[blob.relative_path] = fs.readFileSync(path.join(layout.rootDir, ...blob.relative_path.split('/')));
   return { manifest, certificate, objects, trustedKeys: loadTrustedDeviceKeys(home).keys };
 }
-function realBundle(home: string): { bundle: ConsensusTransactionBundle; svc: ThreadPassService; txnId: string } {
-  const svc = new ThreadPassService({ homeDir: home });
+function realBundle(home: string): { bundle: ConsensusTransactionBundle; svc: MnesicService; txnId: string } {
+  const svc = new MnesicService({ homeDir: home });
   const init = svc.initThread({ projectId: 'proj_online', threadId: 'thr_online', mainStreamId: 'strm_main' });
   return { bundle: bundleForTxn(svc, home, init.txn_id), svc, txnId: init.txn_id };
 }
@@ -36,7 +36,7 @@ function realBundle(home: string): { bundle: ConsensusTransactionBundle; svc: Th
 test('head and anchor queries reconstruct from replicated truth post-restart (xiaoc 10r2-r5 probe)', () => {
   const home = makeHome();
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_online', threadId: 'thr_online', mainStreamId: 'strm_main' });
     const backend = MemoryQuorumBackend.create(3);
     const p1 = new OnlineConsensusProfile(backend);
@@ -57,7 +57,7 @@ test('head and anchor queries reconstruct from replicated truth post-restart (xi
 test('activation re-drive of a superseded txn is honest idempotent success, not false conflict (xiaoc 10r2-r4 probe)', () => {
   const home = makeHome();
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_online', threadId: 'thr_online', mainStreamId: 'strm_main' });
     const backend = MemoryQuorumBackend.create(3);
     const profile = new OnlineConsensusProfile(backend);
@@ -84,7 +84,7 @@ test('activation re-drive of a superseded txn is honest idempotent success, not 
 test('activation is restart-safe — certificate sourced from the replicated log, not memory (xiaoc 10r2-r4 probe)', () => {
   const home = makeHome();
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_online', threadId: 'thr_online', mainStreamId: 'strm_main' });
     const backend = MemoryQuorumBackend.create(3);
     const profile = new OnlineConsensusProfile(backend);
@@ -112,7 +112,7 @@ test('activation is restart-safe — certificate sourced from the replicated log
 test('idempotent retry of the same transaction survives precondition gates in both shapes (xiaob 10r2-r2 probe)', () => {
   const home = makeHome();
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_online', threadId: 'thr_online', mainStreamId: 'strm_main' });
     const bundle = bundleForTxn(svc, home, init.txn_id);
     const backend = MemoryQuorumBackend.create(3);
@@ -144,10 +144,10 @@ test('divergent continuations must never both certify — certification is the c
   const homeA = makeHome();
   const homeB = makeHome();
   try {
-    const svcA = new ThreadPassService({ homeDir: homeA });
+    const svcA = new MnesicService({ homeDir: homeA });
     const init = svcA.initThread({ projectId: 'proj_online', threadId: 'thr_online', mainStreamId: 'strm_main' });
     fs.cpSync(homeA, homeB, { recursive: true });
-    const svcB = new ThreadPassService({ homeDir: homeB });
+    const svcB = new MnesicService({ homeDir: homeB });
     // probe construction: two writers continue the same thread from the same genesis head
     const obsA = svcA.observeLifecycle({ projectId: 'proj_online', threadId: 'thr_online', streamId: 'strm_main', state: 'active', source: 'probeA', evidence: { purpose: 'divergent A' } });
     const obsB = svcB.observeLifecycle({ projectId: 'proj_online', threadId: 'thr_online', streamId: 'strm_main', state: 'active', source: 'probeB', evidence: { purpose: 'divergent B' } });
@@ -176,10 +176,10 @@ test('conflict rejection also fires pre-activation through claimed-position scan
   const homeA = makeHome();
   const homeB = makeHome();
   try {
-    const svcA = new ThreadPassService({ homeDir: homeA });
+    const svcA = new MnesicService({ homeDir: homeA });
     const init = svcA.initThread({ projectId: 'proj_online', threadId: 'thr_online', mainStreamId: 'strm_main' });
     fs.cpSync(homeA, homeB, { recursive: true });
-    const svcB = new ThreadPassService({ homeDir: homeB });
+    const svcB = new MnesicService({ homeDir: homeB });
     const obsA = svcA.observeLifecycle({ projectId: 'proj_online', threadId: 'thr_online', streamId: 'strm_main', state: 'active', source: 'probeA', evidence: { purpose: 'pipe A' } });
     const obsB = svcB.observeLifecycle({ projectId: 'proj_online', threadId: 'thr_online', streamId: 'strm_main', state: 'active', source: 'probeB', evidence: { purpose: 'pipe B' } });
     const bundleA = bundleForTxn(svcA, homeA, obsA.txn_id);
@@ -294,7 +294,7 @@ test('quorum loss serves certified snapshot only as stale read/as-of evidence', 
 test('reconfiguration state transfer refuses entries whose certificate hashes were never quorum-issued (L1+L2)', () => {
   const home = makeHome();
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_online', threadId: 'thr_online', mainStreamId: 'strm_main' });
     const backend = MemoryQuorumBackend.create(3);
     const profile = new OnlineConsensusProfile(backend);
@@ -318,7 +318,7 @@ test('reconfiguration state transfer refuses entries whose certificate hashes we
 test('indexed log lookup returns activation entries without full scans (L6)', () => {
   const home = makeHome();
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_online', threadId: 'thr_online', mainStreamId: 'strm_main' });
     const backend = MemoryQuorumBackend.create(3);
     const profile = new OnlineConsensusProfile(backend);
@@ -336,7 +336,7 @@ test('indexed log lookup returns activation entries without full scans (L6)', ()
 test('reconfiguration preserves committed replicated state — no amnesia, no history rewrite (xiaoc 10r2-r6 probe)', () => {
   const home = makeHome();
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_online', threadId: 'thr_online', mainStreamId: 'strm_main' });
     const backend = MemoryQuorumBackend.create(3);
     const profile = new OnlineConsensusProfile(backend);

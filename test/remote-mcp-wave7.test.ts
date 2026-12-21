@@ -147,7 +147,7 @@ test('R3 e2e: write through HTTP endpoint derives at most remote_delegated at sc
     });
     const body = await res.json() as { result?: { content?: Array<{ text: string }> } };
     const text = JSON.stringify(body);
-    const m = /beacon: (thp-sid-[0-9a-f]{32})/.exec(text);
+    const m = /beacon: (mns-sid-[0-9a-f]{32})/.exec(text);
     if (!m) throw new Error(`no beacon in check-in response: ${text.slice(0, 200)}`);
     return m[1]!;
   };
@@ -264,7 +264,7 @@ test('R6 label attribution granularity: two labels produce distinguishable chann
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_turn', arguments: { turn_seq: 1, user_msg_digest: 'check-in' } } }),
       });
       const cinText = JSON.stringify(await cin.json());
-      const beacon = /beacon: (thp-sid-[0-9a-f]{32})/.exec(cinText)?.[1] ?? '';
+      const beacon = /beacon: (mns-sid-[0-9a-f]{32})/.exec(cinText)?.[1] ?? '';
       assert.ok(beacon, `check-in must issue beacon for ${label}`);
       const w = await fetch(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
@@ -347,7 +347,7 @@ test('P-R1 end-to-end visibility: remote HTTP write MUST be recall-visible (writ
   try {
     const marker = 'pr1 cross-face visibility sentinel zqx';
     const cin = await call('memory_turn', { turn_seq: 1, user_msg_digest: 'check-in' });
-    const beacon = /beacon: (thp-sid-[0-9a-f]{32})/.exec(JSON.stringify(cin))?.[1] ?? '';
+    const beacon = /beacon: (mns-sid-[0-9a-f]{32})/.exec(JSON.stringify(cin))?.[1] ?? '';
     assert.ok(beacon, 'check-in must issue the session beacon');
     await call('memory_write', { content: marker, importance: 500, beacon });
     const recall = await call('memory_recall', { query: 'cross-face visibility sentinel' });
@@ -423,7 +423,7 @@ test('R9 capability/bearer equivalence: same write through both tracks lands wit
   try {
     // check-in on the bearer track: same label — one session beacon covers both tracks
     const cin = await rpc('/mcp', capToken, 'memory_turn', { turn_seq: 1, user_msg_digest: 'check-in' });
-    const beacon = /beacon: (thp-sid-[0-9a-f]{32})/.exec(JSON.stringify(await cin.json()))?.[1] ?? '';
+    const beacon = /beacon: (mns-sid-[0-9a-f]{32})/.exec(JSON.stringify(await cin.json()))?.[1] ?? '';
     assert.ok(beacon, 'check-in must issue the session beacon');
     const viaBearer = (await rpc('/mcp', capToken, 'memory_write', { content: 'r9 bearer track marker', importance: 500, beacon })).status;
     const viaCap = (await rpc(`/mcp/default/${capToken}`, null, 'memory_write', { content: 'r9 capability track marker', importance: 500, beacon })).status;

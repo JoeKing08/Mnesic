@@ -9,7 +9,7 @@ import { routeHostWithProbe, type HostProbeOptions, type HostRouteReport } from 
  */
 
 export interface HostExtensionDescriptor {
-  descriptor_version: 'threadpass.hostext.1';
+  descriptor_version: 'mnesic.hostext.1';
   host_kind: string;
   host_product: string;
   supported_versions: Array<{ min?: string; max?: string; fingerprint_rules: string[] }>;
@@ -44,7 +44,7 @@ export function validateHostExtensionDescriptor(
   const reasons: string[] = [];
   if (!isPlainObject(input)) return { valid: false, reasons: ['extension descriptor must be an object'] };
   const d = input as Partial<HostExtensionDescriptor>;
-  if (d.descriptor_version !== 'threadpass.hostext.1') reasons.push('unsupported descriptor_version');
+  if (d.descriptor_version !== 'mnesic.hostext.1') reasons.push('unsupported descriptor_version');
   if (typeof d.host_kind !== 'string' || !d.host_kind.trim()) reasons.push('host_kind required');
   if (typeof d.host_product !== 'string' || !d.host_product.trim()) reasons.push('host_product required');
   if (!Array.isArray(d.supported_versions) || d.supported_versions.length === 0) reasons.push('supported_versions required');

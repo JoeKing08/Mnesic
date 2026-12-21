@@ -14,7 +14,7 @@ generation: 纲领蜕变 capstone——本文是**实现总结**不是纲领。�
 实现行为（probe 覆盖内）：
 
 - 逐字流水落盘为存储真值，`memory_turn` 携带 `user_msg` 逐字时 entry 标 `verbatim:true`，digest-only 退化标 `verbatim:false` 诚实降级——锁：`S2-L1` 系列（test/stream-interlock.test.ts）
-- 会话签到（check-in）签发 beacon `thp-sid-<32hex>`，签发即入账，归因证据永不构成信任提升——锁：`S2-L1`
+- 会话签到（check-in）签发 beacon `mns-sid-<32hex>`，签发即入账，归因证据永不构成信任提升——锁：`S2-L1`
 - 无 beacon 的写入被联锁拒绝且拒绝文案教修复路径；伪造格式正确但从未签发的 beacon 同等死——锁：`S2-L1`
 - 已 settled 会话的 beacon 写入被拒（僵尸死角修复）：distillation 已完成的代际不再有未来窗口，迟到写入本是归因谎言——锁：`R9-L1`
 - distillation in-flight 期间的写入**接受落盘**不拒绝（accept-and-defer，存储无损第一不变量）——锁：`R11-L1`

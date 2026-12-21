@@ -3,7 +3,7 @@
 ## 已验证成立（回归测试锁定）
 - 词面重叠联想：「我能吃**花生**酱吗」→ 命中「**花生**过敏史」（CJK bigram 重叠）
 - 弱域联想（路线2）：「宫保鸡丁能吃吗」零 bigram 重叠 → 经单字域桥+关键重要性地板命中过敏记忆（importance≥850 才享地板，琐碎记忆永不搭乘）
-- 语义联想（路线1）：pluggable semantic scorer 以 max(lexical, semantic) 融合，abstain 回退纯词面；生产形态为 env 配置的 OpenAI 兼容 embedding endpoint（THP_MEMORY_EMBED_URL/KEY/MODEL）
+- 语义联想（路线1）：pluggable semantic scorer 以 max(lexical, semantic) 融合，abstain 回退纯词面；生产形态为 env 配置的 OpenAI 兼容 embedding endpoint（MNS_MEMORY_EMBED_URL/KEY/MODEL）
 - 检索路径诚实（§5 裁决）：注入块头部 `[memory recall path: ...]` provenance——semantic/lexical_fallback/lexical_only+degraded 原因，弱模型永远知道回忆质量状态
 - 时间/重要性排序：久远高重要度不被近期琐碎淹没
 - 重启+跨设备形状：记忆全在持久层，fresh bank 实例召回无损；X25519 key-wrap 跨设备闭环

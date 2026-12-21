@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { sha256Hex } from '../src/core/canonical.js';
-import { threadpassRegistry } from '../test/fixtures/harness/threadpass/registry.js';
+import { mnesicRegistry } from '../test/fixtures/harness/mnesic/registry.js';
 import { LocalOfflineEngine } from '../src/profile/local-offline/txn-engine.js';
 import { SCHEMA_VERSION } from '../src/core/types.js';
 import {
@@ -17,7 +17,7 @@ import {
 import { wavevmHotPathCheckpointType } from './fixtures/heterogeneous-records.js';
 
 function tmp(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-lld-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-lld-${label}-`));
 }
 
 test('hot path sequencer enforces strict tick ordering within one trust domain', () => {
@@ -88,7 +88,7 @@ test('tampered or wrong-algorithm proof blobs fail verification closed', () => {
   assert.equal(bad.ok, false);
 
   const wrongAlgo = JSON.parse(new TextDecoder().decode(artifact.proof_blob_bytes));
-  wrongAlgo.algorithm = 'threadpass.batchproof.experimental.0';
+  wrongAlgo.algorithm = 'mnesic.batchproof.experimental.0';
   const wrongAlgoBytes = new TextEncoder().encode(JSON.stringify(wrongAlgo));
   const algoResult = verifyBatchProofBlob(wrongAlgoBytes, {
     trust_domain_id: 'dom_1', resource_scope: 'scope_x',
@@ -189,7 +189,7 @@ test('end-to-end: checkpoint enters recovery closure and release barrier consume
   try {
     const engine = new LocalOfflineEngine({
       homeDir: home,
-      registry: threadpassRegistry().register(wavevmHotPathCheckpointType),
+      registry: mnesicRegistry().register(wavevmHotPathCheckpointType),
     });
     const seq = new HotPathSequencer('dom_1', 'wavevm:pages:scope_e2e');
     for (let tick = 0; tick < 1000; tick++) seq.record(tick, sha256Hex(`e2e-${tick}`));
@@ -237,7 +237,7 @@ test('end-to-end: missing proof blob breaks fsck closure and the release barrier
   try {
     const engine = new LocalOfflineEngine({
       homeDir: home,
-      registry: threadpassRegistry().register(wavevmHotPathCheckpointType),
+      registry: mnesicRegistry().register(wavevmHotPathCheckpointType),
     });
     const seq = new HotPathSequencer('dom_1', 'wavevm:pages:scope_missing');
     seq.record(0, sha256Hex('only'));

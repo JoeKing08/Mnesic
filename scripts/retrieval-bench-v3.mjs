@@ -44,7 +44,7 @@ const TOPICS = [
   { name: '饮食', facts: [['花生酱饼干', '喜欢'], ['辣度', '微辣'], ['咖啡', '美式不加糖'], ['早餐', '燕麦'] ] },
   { name: '工作流', facts: [['代码审查', '先过小C'], ['提交习惯', '不push'], ['测试纪律', '全绿才收工'] ] },
   { name: '设备', facts: [['主机名', 'feaafe76'], ['密钥轮换', '季度'], ['备份目标', 'Z盘'] ] },
-  { name: '项目', facts: [['ThreadPass', 'proto3实施中'], ['英语课', '15周已交'], ['大机实验', '实验五完成'] ] },
+  { name: '项目', facts: [['Mnesic', 'proto3实施中'], ['英语课', '15周已交'], ['大机实验', '实验五完成'] ] },
   { name: '人际', facts: [['张瑞琪', '同班26-1'], ['冯馨瑶', '同班26-1'], ['小C', '对抗审查搭子'] ] },
   { name: '健康', facts: [['睡眠', '不要催'], ['过敏', '青霉素'], ['运动', '周三游泳'] ] },
 ];
@@ -298,7 +298,7 @@ const DESCRIPTIONS = {
   '主机名': '这台机器的名字',
   '密钥轮换': '隔多长时间换一次凭证',
   '备份目标': '数据副本存放在哪个盘',
-  'ThreadPass': '手头主要项目的进展',
+  'Mnesic': '手头主要项目的进展',
   '英语课': '选修语言课修到第几章',
   '大机实验': '主课上机作业的进度',
   '张瑞琪': '班上一位女同学的姓名',
@@ -440,7 +440,7 @@ const nowMs = Date.parse('2026-12-17T00:00:00Z');
 // The bench measures what the production path (mcp-server embedTexts) produces — no
 // separate embedding implementation, or the bench would measure itself instead of reality.
 const useSemantic = args.includes('--semantic') || args.includes('--matrix');
-const EMBED_URL = process.env.THP_MEMORY_EMBED_URL ?? 'http://127.0.0.1:8399/v1/embeddings';
+const EMBED_URL = process.env.MNS_MEMORY_EMBED_URL ?? 'http://127.0.0.1:8399/v1/embeddings';
 async function embedAll(texts) {
   const out = [];
   const BATCH = 32;

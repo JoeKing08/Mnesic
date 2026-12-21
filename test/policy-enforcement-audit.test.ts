@@ -4,11 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SCHEMA_VERSION } from '../src/core/types.js';
-import { ThreadPassService } from '../test/fixtures/harness/threadpass/shell/service.js';
+import { MnesicService } from '../test/fixtures/harness/mnesic/shell/service.js';
 import type { TransactionSpec } from '../src/profile/local-offline/txn-engine.js';
 
 function tempHome(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-policyaudit-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-policyaudit-${label}-`));
 }
 
 // AUDIT PROBE (policy-lattice enforcement): core:result_accepted is certified with arbiter
@@ -22,7 +22,7 @@ function tempHome(label: string): string {
 test('external_authority certified type: garbage confirmation proof must not commit', () => {
   const home = tempHome('extauth');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_audit', threadId: 'thr_audit' });
     const store = svc.engine.openStore('proj_audit', 'thr_audit');
     const journalHead = store.getSpace('thr_audit')!.journal_head_id;
@@ -89,7 +89,7 @@ test('external_authority certified type: garbage confirmation proof must not com
 test('external_authority certified type: valid signed proof from pinned device still commits', () => {
   const home = tempHome('validproof');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_vp', threadId: 'thr_vp' });
     const store = svc.engine.openStore('proj_vp', 'thr_vp');
     const journalHead = store.getSpace('thr_vp')!.journal_head_id;

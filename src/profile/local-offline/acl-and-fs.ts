@@ -67,7 +67,7 @@ function windowsUserSidAliases(identity: WindowsUserIdentity): string[] {
 }
 
 function readWindowsAclSnapshot(targetPath: string): WindowsAclSnapshot {
-  const savePath = path.join(os.tmpdir(), `.thp-acl-${newId('acl', 8)}.tmp`);
+  const savePath = path.join(os.tmpdir(), `.mns-acl-${newId('acl', 8)}.tmp`);
   try {
     execFileSync('icacls', [targetPath, '/save', savePath], {
       stdio: 'pipe',
@@ -197,7 +197,7 @@ export function ensureExclusiveAcl(
     icacls([targetPath, '/inheritance:r']);
     icacls([targetPath, '/grant:r', perm]);
     // Windows object ownership carries implicit control even when the DACL is
-    // owner-exclusive, so sensitive ThreadPass-owned objects must be owned by
+    // owner-exclusive, so sensitive Mnesic-owned objects must be owned by
     // the current user rather than merely list that user as the sole ACE.
     icacls([targetPath, '/setowner', `*${sid}`]);
 
@@ -309,7 +309,7 @@ let cachedDirSyncExe: string | undefined;
 function windowsDirSyncExe(): string {
   if (cachedDirSyncExe) return cachedDirSyncExe;
   const srcHash = sha256Hex(WINDOWS_DIR_SYNC_CS).slice(0, 16);
-  const cacheDir = path.join(os.tmpdir(), 'threadpass-dirsync');
+  const cacheDir = path.join(os.tmpdir(), 'mnesic-dirsync');
   const exe = path.join(cacheDir, `DirSync-${srcHash}.exe`);
   if (!fs.existsSync(exe)) {
     fs.mkdirSync(cacheDir, { recursive: true });

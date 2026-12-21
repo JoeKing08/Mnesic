@@ -27,7 +27,7 @@ const SIZES = [100, 1000, 3000];
 const report = { write: [], recall: [], sync: [] };
 
 for (const target of SIZES) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-pcabench-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-pcabench-'));
   const { bank } = openBank(home);
   // write throughput: measure the LAST 100 writes at each scale — isolates marginal cost
   // at ledger size rather than averaging away the scaling curve
@@ -64,11 +64,11 @@ for (const target of SIZES) {
   });
 
   // sync: export full package then import into a fresh engine — the device-pair replication cost
-  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-pcabench-pkg-'));
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-pcabench-pkg-'));
   const e0 = performance.now();
   exportSyncPackage(bank.engine ?? openBank(home).engine, 'memory', 'bank', outDir, {});
   const exportMs = performance.now() - e0;
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-pcabench-b-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-pcabench-b-'));
   const engineB = new LocalOfflineEngine({ homeDir: homeB, registry: memoryRegistry() });
   const i0 = performance.now();
   importSyncPackage(engineB, 'memory', 'bank', outDir);

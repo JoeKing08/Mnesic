@@ -29,7 +29,7 @@ const CONTENT = '用户在深度工作时段偏好不被打扰，下午的会议
   console.log(`crypto isolation: ${((performance.now() - t0) / N).toFixed(2)} ms per (encrypt+sign)`);
 }
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-rsprobe-'));
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-rsprobe-'));
 const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
 const bank = new MemoryBank(engine);
 let written = 0;
@@ -62,11 +62,11 @@ for (const target of [200, 600, 1000]) {
   console.log(`n=${target}: scan ${out.recall.at(-1).scan_ms} ms, rank ${out.recall.at(-1).rank_ms} ms`);
 }
 
-const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-rsprobe-pkg-'));
+const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-rsprobe-pkg-'));
 const e0 = performance.now();
 exportSyncPackage(engine, 'memory', 'bank', outDir, {});
 const exportMs = performance.now() - e0;
-const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-rsprobe-b-'));
+const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-rsprobe-b-'));
 const engineB = new LocalOfflineEngine({ homeDir: homeB, registry: memoryRegistry() });
 const i0 = performance.now();
 importSyncPackage(engineB, 'memory', 'bank', outDir);

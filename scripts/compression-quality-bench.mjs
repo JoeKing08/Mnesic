@@ -14,7 +14,7 @@ import { MemoryBank } from '../dist/src/memory/bank.js';
 import { memoryRegistry } from '../dist/src/memory/schema.js';
 import { rankForInput } from '../dist/src/memory/retrieval.js';
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-compqual-'));
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-compqual-'));
 const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
 const bank = new MemoryBank(engine);
 

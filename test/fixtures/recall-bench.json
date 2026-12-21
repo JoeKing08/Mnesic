@@ -120,46 +120,46 @@
     },
     {
       "memory_id": "m010",
-      "content": "用户在做 ThreadPass 项目，是一个本地离线的记忆库",
+      "content": "用户在做 Mnesic 项目，是一个本地离线的记忆库",
       "importance": 700,
       "category": "project",
       "tags": [
-        "threadpass"
+        "mnesic"
       ],
       "recorded_at": "2026-11-08T14:00:00Z",
       "revision": 1,
       "entities": [
-        "ThreadPass"
+        "Mnesic"
       ]
     },
     {
       "memory_id": "m011",
-      "content": "ThreadPass 的 CI 是手动触发的，因为 GitHub Actions 跑矩阵很贵",
+      "content": "Mnesic 的 CI 是手动触发的，因为 GitHub Actions 跑矩阵很贵",
       "importance": 650,
       "category": "project",
       "tags": [
-        "threadpass",
+        "mnesic",
         "ci"
       ],
       "recorded_at": "2026-11-08T14:05:00Z",
       "revision": 1,
       "entities": [
-        "ThreadPass",
+        "Mnesic",
         "CI"
       ]
     },
     {
       "memory_id": "m012",
-      "content": "用户决定 ThreadPass 的测试框架用 node:test 不加第三方依赖",
+      "content": "用户决定 Mnesic 的测试框架用 node:test 不加第三方依赖",
       "importance": 550,
       "category": "decision",
       "tags": [
-        "threadpass"
+        "mnesic"
       ],
       "recorded_at": "2026-11-08T14:10:00Z",
       "revision": 1,
       "entities": [
-        "ThreadPass",
+        "Mnesic",
         "node:test"
       ]
     },
@@ -193,17 +193,17 @@
     },
     {
       "memory_id": "m015",
-      "content": "用户用 Devin 和小C 两个 AI 助手结对开发 ThreadPass",
+      "content": "用户用 Devin 和小C 两个 AI 助手结对开发 Mnesic",
       "importance": 600,
       "category": "project",
       "tags": [
-        "threadpass",
+        "mnesic",
         "devin"
       ],
       "recorded_at": "2026-11-08T14:25:00Z",
       "revision": 1,
       "entities": [
-        "ThreadPass",
+        "Mnesic",
         "Devin",
         "小C"
       ]
@@ -450,16 +450,16 @@
     },
     {
       "memory_id": "m043",
-      "content": "ThreadPass 的记忆信任层级分七级，最高是 human_authority",
+      "content": "Mnesic 的记忆信任层级分七级，最高是 human_authority",
       "importance": 650,
       "category": "project",
       "tags": [
-        "threadpass"
+        "mnesic"
       ],
       "recorded_at": "2026-11-25T15:15:00Z",
       "revision": 1,
       "entities": [
-        "ThreadPass",
+        "Mnesic",
         "human_authority"
       ]
     },
@@ -545,16 +545,16 @@
     },
     {
       "memory_id": "m053",
-      "content": "用户计划寒假留校把 ThreadPass 的记忆召回做到市面水平",
+      "content": "用户计划寒假留校把 Mnesic 的记忆召回做到市面水平",
       "importance": 700,
       "category": "plan",
       "tags": [
-        "threadpass"
+        "mnesic"
       ],
       "recorded_at": "2026-12-05T10:00:00Z",
       "revision": 1,
       "entities": [
-        "ThreadPass",
+        "Mnesic",
         "寒假"
       ]
     },
@@ -814,7 +814,7 @@
         "m053",
         "m010"
       ],
-      "note": "devin/xiaoc <-> winter plan for threadpass"
+      "note": "devin/xiaoc <-> winter plan for mnesic"
     },
     {
       "id": "t1",

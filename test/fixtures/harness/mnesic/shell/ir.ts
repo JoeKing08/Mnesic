@@ -6,7 +6,7 @@ import {
   type ProvenanceChain,
 } from '../../../../../src/core/types.js';
 import type { TrustTier } from './core-vocabulary.js';
-import type { ContinuityLevel, HandoffMode, HostTranscriptSourceOrigin, ThreadPassEventRecord } from '../types.js';
+import type { ContinuityLevel, HandoffMode, HostTranscriptSourceOrigin, MnesicEventRecord } from '../types.js';
 import { hasUnsafeControlChars, isValidSessionBeacon } from './locate.js';
 
 export interface ParsedTurnMessage {
@@ -211,14 +211,14 @@ export function extractStructuredJsonObjects(
   const hasContinuationPayloadKey = (obj: Record<string, unknown>): boolean =>
     Object.keys(obj).some((k) => continuationKeySet.has(k));
 
-  const isThreadPassDomainOrContinuation = (obj: Record<string, unknown>): boolean =>
+  const isMnesicDomainOrContinuation = (obj: Record<string, unknown>): boolean =>
     hasExpectedKey(obj) ||
     hasExplicitPartGroupId(obj) ||
     (hasExplicitPartIndexOrTotal(obj) && hasContinuationPayloadKey(obj));
 
   const filterDomainOrContinuation = (
     candidates: readonly Record<string, unknown>[],
-  ): Record<string, unknown>[] => candidates.filter(isThreadPassDomainOrContinuation);
+  ): Record<string, unknown>[] => candidates.filter(isMnesicDomainOrContinuation);
 
   const looksLikeJson = [...expectedKeys, 'part_group_id'].some((k) =>
     new RegExp(`"${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\s*:`).test(trimmed),
@@ -231,7 +231,7 @@ export function extractStructuredJsonObjects(
   ) {
     try {
       const parsed: unknown = JSON.parse(trimmed);
-      if (isPlainObject(parsed) && isThreadPassDomainOrContinuation(parsed)) {
+      if (isPlainObject(parsed) && isMnesicDomainOrContinuation(parsed)) {
         return { objects: [parsed], looksLikeJson: true };
       }
       if (Array.isArray(parsed)) {
@@ -304,7 +304,7 @@ export function extractStructuredJsonObjects(
   }
 
   const fencedMatched = taggedCandidates.filter(
-    (c) => c.source === 'fenced' && isThreadPassDomainOrContinuation(c.obj),
+    (c) => c.source === 'fenced' && isMnesicDomainOrContinuation(c.obj),
   );
   if (fencedMatched.length > 0) {
     const fencedGroupIds = new Set(
@@ -317,9 +317,9 @@ export function extractStructuredJsonObjects(
       const combined = taggedCandidates
         .filter(
           (c) =>
-            (c.source === 'fenced' && isThreadPassDomainOrContinuation(c.obj)) ||
+            (c.source === 'fenced' && isMnesicDomainOrContinuation(c.obj)) ||
             (c.source === 'outside' &&
-              isThreadPassDomainOrContinuation(c.obj) &&
+              isMnesicDomainOrContinuation(c.obj) &&
               (hasExplicitPartGroupId(c.obj) || hasExplicitPartIndexOrTotal(c.obj))),
         )
         .map((c) => c.obj);
@@ -341,7 +341,7 @@ export function extractStructuredJsonObjects(
       objects: [],
       looksLikeJson: true,
       parseWarning:
-        'Detected ThreadPass JSON key(s) in input, but valid RFC-8259 JSON extraction failed (check unescaped quotes/newlines or truncated brace); fell back safely.',
+        'Detected Mnesic JSON key(s) in input, but valid RFC-8259 JSON extraction failed (check unescaped quotes/newlines or truncated brace); fell back safely.',
     };
   }
   return { objects: [], looksLikeJson: false };
@@ -388,7 +388,7 @@ export function assembleMultipartObjects(objects: readonly Record<string, unknow
       const allSame = objects.every((o) => canonicalJson(o) === firstCan);
       if (!allSame) {
         throw new IncompleteMultipartOutputError(
-          `Found ${objects.length} distinct ThreadPass JSON objects without multipart metadata (part_group_id, part_index, is_final); refusing to silently drop earlier objects`,
+          `Found ${objects.length} distinct Mnesic JSON objects without multipart metadata (part_group_id, part_index, is_final); refusing to silently drop earlier objects`,
         );
       }
     }
@@ -397,7 +397,7 @@ export function assembleMultipartObjects(objects: readonly Record<string, unknow
 
   if (mpObjs.length !== objects.length) {
     throw new IncompleteMultipartOutputError(
-      'Mixed multipart and non-multipart ThreadPass JSON objects in input; refusing partial assembly',
+      'Mixed multipart and non-multipart Mnesic JSON objects in input; refusing partial assembly',
     );
   }
   if (mpObjs.length > MAX_MULTIPART_PARTS * 2) {
@@ -652,7 +652,7 @@ export function parseExternalConversationInput(
   const trimmed = rawText.trim();
   const extracted = extractStructuredJsonObjects(
     trimmed,
-    ['threadpass_handoff', 'handoff_mode', 'summary_text', 'recent_turns'],
+    ['mnesic_handoff', 'handoff_mode', 'summary_text', 'recent_turns'],
     ADOPT_CONTINUATION_KEYS,
   );
   const parseWarnings: string[] = [];
@@ -775,7 +775,7 @@ export function parseExternalConversationInput(
         const norm = normalizeOptionalMetaString(v);
         if (!norm) return undefined;
         if (!isValidSessionBeacon(norm)) {
-          parseWarnings.push(`Ignored invalid session_beacon (${norm}); expected thp-sid-<32hex>.`);
+          parseWarnings.push(`Ignored invalid session_beacon (${norm}); expected mns-sid-<32hex>.`);
           return undefined;
         }
         return norm;
@@ -1016,15 +1016,15 @@ export function parseExternalConversationInput(
     pending_tasks: [],
     blockers: [],
     tool_errors: toolErrors.slice(-6),
-    referenced_ids: extractSuspiciousThreadPassIds(trimmed),
+    referenced_ids: extractSuspiciousMnesicIds(trimmed),
     parse_warnings: parseWarnings,
     raw_text: trimmed,
   };
 }
 
-export function extractSuspiciousThreadPassIds(text: string): string[] {
+export function extractSuspiciousMnesicIds(text: string): string[] {
   const matches = text.match(
-    /\b(?:thp|thr|strm|anc|evt|txn|disp|batch|env)_[a-f0-9]{6,}\b/g,
+    /\b(?:mns|thr|strm|anc|evt|txn|disp|batch|env)_[a-f0-9]{6,}\b/g,
   );
   return matches ? [...new Set(matches)] : [];
 }
@@ -1046,7 +1046,7 @@ export function buildEventsFromAdoptedPackage(params: {
 }): { events: EventRecord[]; invocation: InvocationRecord } {
   const nowIso = params.nowIso ?? new Date().toISOString();
   let seq = params.startSeq ?? 1;
-  const events: ThreadPassEventRecord[] = [];
+  const events: MnesicEventRecord[] = [];
   const inputRefs: string[] = [];
   const inputRoles = new Map<string, ParsedTurnMessage['role']>();
   const outputRefs: string[] = [];
@@ -1057,7 +1057,7 @@ export function buildEventsFromAdoptedPackage(params: {
     const t = params.pkg.recent_turns[i];
     const fp = sha256Hex(`${scopePrefix}${params.pkg.source_label}|${i}|${t.role}|${t.text}`);
     const eventId = deterministicEventId(params.streamId, fp);
-    const ev: ThreadPassEventRecord = {
+    const ev: MnesicEventRecord = {
       schema_version: SCHEMA_VERSION,
       kind: 'event',
       event_id: eventId,
@@ -1073,7 +1073,7 @@ export function buildEventsFromAdoptedPackage(params: {
       payload:
         t.role === 'tool'
           ? {
-              type: 'threadpass:tool_result',
+              type: 'mnesic:tool_result',
               call_id: `call_${i + 1}`,
               status: 'succeeded',
               is_error: /error|fail/i.test(t.text),
@@ -1081,12 +1081,12 @@ export function buildEventsFromAdoptedPackage(params: {
             }
           : t.role === 'user'
             ? {
-                type: 'threadpass:human_message',
+                type: 'mnesic:human_message',
                 // Even if pasted text claims `user:`, trust_tier remains `unverified_import` / `untrusted_peer`
                 text: t.text,
               }
             : {
-                type: 'threadpass:assistant_part',
+                type: 'mnesic:assistant_part',
                 part_type: 'text',
                 text: t.text,
               },
@@ -1141,7 +1141,7 @@ export function buildEventsFromAdoptedPackage(params: {
       },
       created_at: nowIso,
       payload: {
-        type: 'threadpass:assistant_part',
+        type: 'mnesic:assistant_part',
         part_type: 'text',
         text: stateBody,
       },
@@ -1167,7 +1167,7 @@ export function buildEventsFromAdoptedPackage(params: {
       },
       created_at: nowIso,
       payload: {
-        type: 'threadpass:tool_result',
+        type: 'mnesic:tool_result',
         call_id: 'call_structured_errors',
         status: 'failed',
         is_error: true,

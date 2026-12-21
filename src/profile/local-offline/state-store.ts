@@ -259,7 +259,7 @@ export class StorageFormatMismatchError extends Error {
   constructor(dbPath: string, found: string | null, expected = STATE_FORMAT_FINGERPRINT) {
     super(
       `Storage at ${dbPath} uses format ${found ?? '(unknown)'}, this build expects ${expected}; ` +
-        're-init or adopt into a fresh THREADPASS_HOME (old layouts are not migrated)',
+        're-init or adopt into a fresh MNESIC_HOME (old layouts are not migrated)',
     );
     this.name = 'StorageFormatMismatchError';
   }

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { threadpassRegistry } from '../test/fixtures/harness/threadpass/registry.js';
+import { mnesicRegistry } from '../test/fixtures/harness/mnesic/registry.js';
 import { canonicalJson, canonicalSha256 } from '../src/core/canonical.js';
 import { assessEvidence, isLowEvidence } from '../src/core/evidence.js';
 import { DeterministicRuleArbiter, HLC_LWW_RULE_REF, type DeterministicEvidence } from '../src/core/deterministic-arbiter.js';
@@ -15,7 +15,7 @@ import { RecordTypeRegistry } from '../src/core/registry.js';
 import { HIGHEST_TIERS, type DegradationTiers, type JournalEventRecord, type OperationPolicy } from '../src/core/types.js';
 import { wavevmPageStatusType } from './fixtures/heterogeneous-records.js';
 import { LocalOfflineEngine, collectEpochBatchCoverage, manifestDigestPayload } from '../src/profile/local-offline/txn-engine.js';
-import { ThreadPassService } from '../test/fixtures/harness/threadpass/shell/service.js';
+import { MnesicService } from '../test/fixtures/harness/mnesic/shell/service.js';
 import { pinTrustedDeviceKey, loadTrustedDeviceKeys, canonicalObjectHash } from '../src/profile/local-offline/crypto-keys.js';
 import { recoverCommittedCheckpointTick } from '../src/profile/low-latency-directory/hot-path-session.js';
 import { trustDomainId, issueTrustAdminAuthorization, issueTrustTransition, readTrustEvidence } from '../src/profile/local-offline/trust-evidence.js';
@@ -128,8 +128,8 @@ test('evidence assessment derives grades and never trusts undeclared types', () 
   assert.equal(degraded.reasons.length, 2);
 });
 
-test('all core and threadpass types are audit-backfilled at the highest tier (full grade)', () => {
-  const registry = threadpassRegistry();
+test('all core and mnesic types are audit-backfilled at the highest tier (full grade)', () => {
+  const registry = mnesicRegistry();
   const missing = registry.list().filter((d) => !d.tiers).map((d) => d.type);
   assert.deepEqual(missing, [], `types missing tier declaration: ${missing.join(', ')}`);
   for (const def of registry.list()) {
@@ -307,8 +307,8 @@ test('core record types all carry explicit tier declarations', () => {
 
 
 test('sync export annotates attestation:none records as unattested observations instead of refusing (L9)', () => {
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tier-export-'));
-  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tier-export-out-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tier-export-'));
+  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tier-export-out-'));
   try {
     const hotType = {
       domain: 'event' as const,
@@ -328,7 +328,7 @@ test('sync export annotates attestation:none records as unattested observations 
     const hotJournal = { ...hotType, domain: 'journal' as const, type: 'wavevm:hot_journal' };
     const engineA = new LocalOfflineEngine({
       homeDir: homeA,
-      registry: threadpassRegistry().register(hotType).register(hotControl).register(hotJournal),
+      registry: mnesicRegistry().register(hotType).register(hotControl).register(hotJournal),
     });
     const now = new Date().toISOString();
     engineA.executeTransaction('proj_tier', {
@@ -487,9 +487,9 @@ test('deterministic arbitration certificates carry the rule reference they were 
 });
 
 test('sync import fails closed when the importing device declares a packaged type attestation:none (xiaob r2-f2)', () => {
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tier-imp-src-'));
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tier-imp-dst-'));
-  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tier-imp-out-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tier-imp-src-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tier-imp-dst-'));
+  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tier-imp-out-'));
   try {
     // exporter knows the type but has NOT audited its tiers (legacy transition state): export passes
     const unauditedType = {
@@ -510,7 +510,7 @@ test('sync import fails closed when the importing device declares a packaged typ
         deterministic_justification: 'loss_tolerant' as const,
       },
     };
-    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: threadpassRegistry().register(unauditedType) });
+    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: mnesicRegistry().register(unauditedType) });
     const now = new Date().toISOString();
     engineA.executeTransaction('proj_tierimp', {
       space_id: 'thr_tierimp',
@@ -534,7 +534,7 @@ test('sync import fails closed when the importing device declares a packaged typ
     });
     const pkg = exportSyncPackage(engineA, 'proj_tierimp', 'thr_tierimp', path.join(transfer, 'pkg'));
 
-    const svcB = new ThreadPassService({ homeDir: homeB, registry: threadpassRegistry().register(auditedNoneType) });
+    const svcB = new MnesicService({ homeDir: homeB, registry: mnesicRegistry().register(auditedNoneType) });
     pinTrustedDeviceKey(homeB, {
       device_id: engineA.identity.device_id,
       namespace_id: 'proj_tierimp',
@@ -545,9 +545,9 @@ test('sync import fails closed when the importing device declares a packaged typ
     assert.equal(report.status, 'import_invalid');
     // control: the same package imported by a device that does NOT declare the type
     // attestation:none must NOT be boundary-rejected — isolating the boundary as cause
-    const homeC = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tier-imp-ctrl-'));
+    const homeC = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tier-imp-ctrl-'));
     try {
-      const svcC = new ThreadPassService({ homeDir: homeC, registry: threadpassRegistry().register(unauditedType) });
+      const svcC = new MnesicService({ homeDir: homeC, registry: mnesicRegistry().register(unauditedType) });
       pinTrustedDeviceKey(homeC, {
         device_id: engineA.identity.device_id,
         namespace_id: 'proj_tierimp',
@@ -574,7 +574,7 @@ test('sync import fails closed when the importing device declares a packaged typ
 
 
 test('committing an ephemeral-declared type into a persisting profile throws at admission (gap-3c wiring)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tier-adm-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tier-adm-'));
   try {
     const volatileType = {
       domain: 'event' as const,
@@ -590,7 +590,7 @@ test('committing an ephemeral-declared type into a persisting profile throws at 
         deterministic_justification: 'loss_tolerant' as const,
       },
     };
-    const engine = new LocalOfflineEngine({ homeDir: home, registry: threadpassRegistry().register(volatileType) });
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: mnesicRegistry().register(volatileType) });
     const now = new Date().toISOString();
     assert.throws(
       () => engine.executeTransaction('proj_adm', {
@@ -622,9 +622,9 @@ test('committing an ephemeral-declared type into a persisting profile throws at 
 
 
 test('sync import fails closed when a packaged type is locally declared durability:ephemeral (gap-3c volatility)', () => {
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tier-vol-src-'));
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tier-vol-dst-'));
-  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tier-vol-out-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tier-vol-src-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tier-vol-dst-'));
+  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tier-vol-out-'));
   try {
     const unauditedType = {
       domain: 'event' as const,
@@ -645,7 +645,7 @@ test('sync import fails closed when a packaged type is locally declared durabili
         deterministic_justification: 'loss_tolerant' as const,
       },
     };
-    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: threadpassRegistry().register(unauditedType) });
+    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: mnesicRegistry().register(unauditedType) });
     const now = new Date().toISOString();
     engineA.executeTransaction('proj_vol', {
       space_id: 'thr_vol',
@@ -668,7 +668,7 @@ test('sync import fails closed when a packaged type is locally declared durabili
       }],
     });
     const pkg = exportSyncPackage(engineA, 'proj_vol', 'thr_vol', path.join(transfer, 'pkg'));
-    const svcB = new ThreadPassService({ homeDir: homeB, registry: threadpassRegistry().register(auditedVolatileType) });
+    const svcB = new MnesicService({ homeDir: homeB, registry: mnesicRegistry().register(auditedVolatileType) });
     pinTrustedDeviceKey(homeB, {
       device_id: engineA.identity.device_id,
       namespace_id: 'proj_vol',
@@ -687,7 +687,7 @@ test('sync import fails closed when a packaged type is locally declared durabili
 
 
 test('certified transactions cannot silently depend on low-evidence records (xiaob review r1-f1)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-depev-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-depev-'));
   try {
     // low-evidence journal type: attestation:none+async_buffered is legal to commit post-(c) — grade degraded
     const lowType = {
@@ -717,7 +717,7 @@ test('certified transactions cannot silently depend on low-evidence records (xia
         durability: 'certified_durable' as const,
       },
     };
-    const engine = new LocalOfflineEngine({ homeDir: home, registry: threadpassRegistry().register(lowType).register(certType) });
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: mnesicRegistry().register(lowType).register(certType) });
     const now = new Date().toISOString();
     const mkJournal = (id: string, type: string, preds: string[]) => ({
       schema_version: SCHEMA_VERSION,
@@ -794,8 +794,8 @@ test('certified transactions cannot silently depend on low-evidence records (xia
 
 
 test('sync export succeeds when the output directory pre-exists empty (xiaob review r2-f1)', () => {
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-expempty-'));
-  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-expempty-out-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-expempty-'));
+  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-expempty-out-'));
   try {
     const engineA = new LocalOfflineEngine({ homeDir: homeA });
     const now = new Date().toISOString();
@@ -830,7 +830,7 @@ test('sync export succeeds when the output directory pre-exists empty (xiaob rev
 });
 
 test('malformed target_evidence_grade vocabulary values are rejected on any transaction (xiaob review r2-f2)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-gradevocab-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-gradevocab-'));
   try {
     const engine = new LocalOfflineEngine({ homeDir: home });
     const now = new Date().toISOString();
@@ -865,7 +865,7 @@ test('malformed target_evidence_grade vocabulary values are rejected on any tran
 });
 
 test('fsck surfaces low-evidence notes and over-delivery capability divergences (xiaoc rev-r3 coverage)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-fsckdiv-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-fsckdiv-'));
   try {
     const weakType = {
       domain: 'event' as const,
@@ -881,7 +881,7 @@ test('fsck surfaces low-evidence notes and over-delivery capability divergences 
         deterministic_justification: 'loss_tolerant' as const,
       },
     };
-    const svc = new ThreadPassService({ homeDir: home, registry: threadpassRegistry().register(weakType) });
+    const svc = new MnesicService({ homeDir: home, registry: mnesicRegistry().register(weakType) });
     const now = new Date().toISOString();
     svc.engine.executeTransaction('proj_fd', {
       space_id: 'thr_fd',
@@ -1017,7 +1017,7 @@ test('mirror succeeds for attestation:none types through the L9 annotation path 
   // package carries the structural annotation. The post-commit error-annotation machinery
   // itself (s2-r1) is unchanged but no longer covered here — no deterministic in-process
   // failure injection point remains after the whitelist pre-filters broken transactions.
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-mirror-l9-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-mirror-l9-'));
   try {
     const hotType = {
       domain: 'event' as const,
@@ -1033,7 +1033,7 @@ test('mirror succeeds for attestation:none types through the L9 annotation path 
         deterministic_justification: 'loss_tolerant' as const,
       },
     };
-    const svc = new ThreadPassService({ homeDir: homeA, registry: threadpassRegistry().register(hotType) });
+    const svc = new MnesicService({ homeDir: homeA, registry: mnesicRegistry().register(hotType) });
     setSpaceProfile(homeA, 'proj_mirror', 'thr_mirror', 'online-consensus');
     const now = new Date().toISOString();
     const result = svc.engine.executeTransaction('proj_mirror', {
@@ -1097,7 +1097,7 @@ const deleteCommittedObject = (home: string, proj: string, thr: string, sha: str
 };
 
 test('epoch_batch record grading is coverage-driven in fsck and dependency resolution (L1)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-epochcov-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-epochcov-'));
   try {
     const epochType = {
       domain: 'event' as const,
@@ -1111,7 +1111,7 @@ test('epoch_batch record grading is coverage-driven in fsck and dependency resol
         durability: 'certified_durable' as const,
       },
     };
-    const svc = new ThreadPassService({ homeDir: home, registry: threadpassRegistry().register(epochType) });
+    const svc = new MnesicService({ homeDir: home, registry: mnesicRegistry().register(epochType) });
     const now = new Date().toISOString();
     const anchor = (id: string, parents: string[] = []) => ({
       anchor_id: id, space_id: 'thr_ep', lineage_id: 'strm_main', parents,
@@ -1188,7 +1188,7 @@ test('epoch_batch record grading is coverage-driven in fsck and dependency resol
 });
 
 test('anchor aggregate grading: weakest-ingredient rule enforced on certified dependencies (L4)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-l4anchor-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-l4anchor-'));
   try {
     const lowType = {
       domain: 'event' as const,
@@ -1216,7 +1216,7 @@ test('anchor aggregate grading: weakest-ingredient rule enforced on certified de
         durability: 'certified_durable' as const,
       },
     };
-    const engine = new LocalOfflineEngine({ homeDir: home, registry: threadpassRegistry().register(lowType).register(certType) });
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: mnesicRegistry().register(lowType).register(certType) });
     const now = new Date().toISOString();
     const wm = { schema_version: SCHEMA_VERSION, workspace_id: 'ws_none', workspace_kind: 'none', vcs: 'none', dirty_files: [], untracked_files: [], status_hash: 'none', completeness: 'complete', blind_spots: [] };
     const mkAnchor = (id: string, parents: string[]) => ({
@@ -1288,9 +1288,9 @@ test('anchor aggregate grading: weakest-ingredient rule enforced on certified de
 });
 
 test('annotated unattested observations import legally but stay pinned at unknown even under stronger local registration (L9)', () => {
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-l9-src-'));
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-l9-dst-'));
-  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-l9-out-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-l9-src-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-l9-dst-'));
+  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-l9-out-'));
   try {
     const noneType = {
       domain: 'event' as const,
@@ -1306,7 +1306,7 @@ test('annotated unattested observations import legally but stay pinned at unknow
         deterministic_justification: 'loss_tolerant' as const,
       },
     };
-    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: threadpassRegistry().register(noneType) });
+    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: mnesicRegistry().register(noneType) });
     const now = new Date().toISOString();
     engineA.executeTransaction('proj_l9', {
       space_id: 'thr_l9',
@@ -1340,7 +1340,7 @@ test('annotated unattested observations import legally but stay pinned at unknow
         durability: 'certified_durable' as const,
       },
     };
-    const svcB = new ThreadPassService({ homeDir: homeB, registry: threadpassRegistry().register(strongType) });
+    const svcB = new MnesicService({ homeDir: homeB, registry: mnesicRegistry().register(strongType) });
     pinTrustedDeviceKey(homeB, {
       device_id: engineA.identity.device_id,
       namespace_id: 'proj_l9',
@@ -1357,7 +1357,7 @@ test('annotated unattested observations import legally but stay pinned at unknow
     assert.ok(note.reasons.some((r: string) => r.includes('unattested observation')), JSON.stringify(note.reasons));
 
     // negative control: stripping the annotation from the package makes the crossing illegal again
-    const transfer2 = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-l9-strip-'));
+    const transfer2 = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-l9-strip-'));
     try {
       fs.cpSync(pkg.package_dir, path.join(transfer2, 'pkg'), { recursive: true });
       // stripping the manifest annotation turns the records back into un-annotated crossings
@@ -1365,9 +1365,9 @@ test('annotated unattested observations import legally but stay pinned at unknow
       const m2 = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
       delete m2.unattested_observation_records;
       fs.writeFileSync(manifestPath, JSON.stringify(m2));
-      const homeD = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-l9-d-'));
+      const homeD = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-l9-d-'));
       try {
-        const svcD = new ThreadPassService({ homeDir: homeD, registry: threadpassRegistry().register(noneType) });
+        const svcD = new MnesicService({ homeDir: homeD, registry: mnesicRegistry().register(noneType) });
         pinTrustedDeviceKey(homeD, {
           device_id: engineA.identity.device_id,
           namespace_id: 'proj_l9',
@@ -1406,9 +1406,9 @@ test('escrow operations pass the commit-time certificate contract as their legal
       durability: 'certified_durable' as const,
     },
   };
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-escrow-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-escrow-'));
   try {
-    const engine = new LocalOfflineEngine({ homeDir: home, registry: threadpassRegistry().register(escrowType) });
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: mnesicRegistry().register(escrowType) });
     const now = new Date().toISOString();
     const wm = { schema_version: SCHEMA_VERSION, workspace_id: 'ws_none', workspace_kind: 'none', vcs: 'none', dirty_files: [], untracked_files: [], status_hash: 'none', completeness: 'complete', blind_spots: [] };
     const mkTxn = (data: Record<string, unknown>, jid: string) => ({
@@ -1451,9 +1451,9 @@ test('escrow operations pass the commit-time certificate contract as their legal
 });
 
 test('pin ledger persists durably with idempotent re-import merge (xiaob 10r-r1 ordering fix)', () => {
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-pin-src-'));
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-pin-dst-'));
-  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-pin-out-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-pin-src-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-pin-dst-'));
+  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-pin-out-'));
   try {
     const noneType = {
       domain: 'event' as const,
@@ -1469,7 +1469,7 @@ test('pin ledger persists durably with idempotent re-import merge (xiaob 10r-r1 
         deterministic_justification: 'loss_tolerant' as const,
       },
     };
-    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: threadpassRegistry().register(noneType) });
+    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: mnesicRegistry().register(noneType) });
     const now = new Date().toISOString();
     engineA.executeTransaction('proj_pin', {
       space_id: 'thr_pin',
@@ -1492,7 +1492,7 @@ test('pin ledger persists durably with idempotent re-import merge (xiaob 10r-r1 
       }],
     });
     const pkg = exportSyncPackage(engineA, 'proj_pin', 'thr_pin', path.join(transfer, 'pkg'));
-    const svcB = new ThreadPassService({ homeDir: homeB, registry: threadpassRegistry().register(noneType) });
+    const svcB = new MnesicService({ homeDir: homeB, registry: mnesicRegistry().register(noneType) });
     pinTrustedDeviceKey(homeB, {
       device_id: engineA.identity.device_id,
       namespace_id: 'proj_pin',
@@ -1523,9 +1523,9 @@ test('pins propagate on re-export: a pinned record crosses later boundaries anno
   // evidence-laundering probe: before the fix, device B (strong registration) re-exporting a
   // pinned record produced NO annotation — the pin vanished in transit and downstream graded
   // the record at full strength, exactly the upgrade the pin exists to forbid.
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-prop-a-'));
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-prop-b-'));
-  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-prop-out-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-prop-a-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-prop-b-'));
+  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-prop-out-'));
   try {
     const noneTiers = {
       attestation: 'none' as const,
@@ -1547,7 +1547,7 @@ test('pins propagate on re-export: a pinned record crosses later boundaries anno
       policy: { policy: 'monotonic' as const, latency: 'sync' as const },
       tiers,
     });
-    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: threadpassRegistry().register(mkType(noneTiers)) });
+    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: mnesicRegistry().register(mkType(noneTiers)) });
     const now = new Date().toISOString();
     engineA.executeTransaction('proj_prop', {
       space_id: 'thr_prop',
@@ -1571,7 +1571,7 @@ test('pins propagate on re-export: a pinned record crosses later boundaries anno
     });
     const pkg1 = exportSyncPackage(engineA, 'proj_prop', 'thr_prop', path.join(transfer, 'pkg1'));
     // device B imports with STRONG registration — the pin ledger captures evt_prop_1
-    const svcB = new ThreadPassService({ homeDir: homeB, registry: threadpassRegistry().register(mkType(strongTiers)) });
+    const svcB = new MnesicService({ homeDir: homeB, registry: mnesicRegistry().register(mkType(strongTiers)) });
     pinTrustedDeviceKey(homeB, {
       device_id: engineA.identity.device_id,
       namespace_id: 'proj_prop',
@@ -1595,9 +1595,9 @@ test('pins propagate on re-export: a pinned record crosses later boundaries anno
 });
 
 test('import rejects annotation hash mismatch: in-transit tampering of an annotated unattested record fails closed (10r r4)', () => {
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tamp-a-'));
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tamp-b-'));
-  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-tamp-out-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tamp-a-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tamp-b-'));
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-tamp-out-'));
   try {
     const noneTiers = {
       attestation: 'none' as const,
@@ -1614,7 +1614,7 @@ test('import rejects annotation hash mismatch: in-transit tampering of an annota
       policy: { policy: 'monotonic' as const, latency: 'sync' as const },
       tiers: noneTiers,
     };
-    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: threadpassRegistry().register(type) });
+    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: mnesicRegistry().register(type) });
     const now = new Date().toISOString();
     engineA.executeTransaction('proj_tamp', {
       space_id: 'thr_tamp',
@@ -1647,7 +1647,7 @@ test('import rejects annotation hash mismatch: in-transit tampering of an annota
     const idx = lines.findIndex((l) => l.includes('evt_tamp_1'));
     lines[idx] = lines[idx].replace('honest', 'forged');
     fs.writeFileSync(shardPath, lines.join('\n'));
-    const svcB = new ThreadPassService({ homeDir: homeB, registry: threadpassRegistry().register(type) });
+    const svcB = new MnesicService({ homeDir: homeB, registry: mnesicRegistry().register(type) });
     pinTrustedDeviceKey(homeB, {
       device_id: engineA.identity.device_id,
       namespace_id: 'proj_tamp',
@@ -1667,7 +1667,7 @@ test('import rejects annotation hash mismatch: in-transit tampering of an annota
 });
 
 test('hot-path production wiring: record, checkpoint-commit, grading lift, and crash-honest session resume (xiaob deterministic/hot-path implementation)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-hotpath-prod-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-hotpath-prod-'));
   try {
     const epochType = {
       domain: 'event' as const,
@@ -1681,7 +1681,7 @@ test('hot-path production wiring: record, checkpoint-commit, grading lift, and c
         durability: 'certified_durable' as const,
       },
     };
-    const svc = new ThreadPassService({ homeDir: home, registry: threadpassRegistry().register(epochType) });
+    const svc = new MnesicService({ homeDir: home, registry: mnesicRegistry().register(epochType) });
     const now = new Date().toISOString();
     const wsMan = { schema_version: SCHEMA_VERSION, workspace_id: 'ws_none', workspace_kind: 'none', vcs: 'none', dirty_files: [], untracked_files: [], status_hash: 'none', completeness: 'complete', blind_spots: [] };
     svc.engine.executeTransaction('proj_hp', {
@@ -1735,7 +1735,7 @@ test('hot-path production wiring: record, checkpoint-commit, grading lift, and c
 
     // crash honesty: a fresh session resumes after the committed waterline; re-recording
     // at or below it is a sequencing fault, regeneration above it is legal
-    const svc2 = new ThreadPassService({ homeDir: home, registry: threadpassRegistry().register(epochType) });
+    const svc2 = new MnesicService({ homeDir: home, registry: mnesicRegistry().register(epochType) });
     const reopened = svc2.openHotPathSession({ projectId: 'proj_hp', threadId: 'thr_hp', resourceScope: 'wavevm:epoch_note' });
     assert.equal(reopened.resumed_from_tick, 3);
     assert.equal(reopened.certificate_count, 2);
@@ -1752,8 +1752,8 @@ test('hot-path production wiring: record, checkpoint-commit, grading lift, and c
 test('deterministic-tier divergent heads resolve by HLC winner instead of NULL blanking (deterministic implementation)', () => {
   // two-device divergence: copy the thread dir after the root commit, commit divergent
   // branches on both copies, merge back — same-device CAS rightly forbids divergence.
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-det-a-'));
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-det-b-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-det-a-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-det-b-'));
   try {
     const detTiers: DegradationTiers = {
       attestation: 'none',
@@ -1770,7 +1770,7 @@ test('deterministic-tier divergent heads resolve by HLC winner instead of NULL b
       policy: { policy: 'monotonic' as const, latency: 'sync' as const },
       tiers: detTiers,
     };
-    const registry = () => threadpassRegistry().register(type);
+    const registry = () => mnesicRegistry().register(type);
     const now = new Date().toISOString();
     const mkAnchor = (id: string, parents: string[]) => ({
       anchor_id: id, space_id: 'thr_det', lineage_id: 'strm_main', parents,
@@ -1842,7 +1842,7 @@ test('deterministic-tier divergent heads resolve by HLC winner instead of NULL b
         if (!fs.existsSync(dst)) fs.copyFileSync(path.join(journalB, f), dst);
       }
     }
-    const svc = new ThreadPassService({ homeDir: homeA, registry: registry() });
+    const svc = new MnesicService({ homeDir: homeA, registry: registry() });
     const fsck = svc.runFsck('proj_det', 'thr_det', { rebuildSqlite: true });
     assert.notEqual(fsck.stream_health['strm_main'], 'divergent_heads',
       `deterministic-tier divergence must resolve by rule, got ${fsck.stream_health['strm_main']}`);
@@ -1864,8 +1864,8 @@ test('deterministic-tier divergent heads resolve by HLC winner instead of NULL b
 });
 
 test('non-deterministic lineage with mixed types keeps honest divergent_heads blanking', () => {
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-mix-a-'));
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-mix-b-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-mix-a-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-mix-b-'));
   try {
     const detTiers: DegradationTiers = {
       attestation: 'none',
@@ -1883,7 +1883,7 @@ test('non-deterministic lineage with mixed types keeps honest divergent_heads bl
       domain: 'event' as const, type, namespace: 'wavevm', contract_version: 'wavevm.test.1',
       policy: { policy: 'monotonic' as const, latency: 'sync' as const }, tiers,
     });
-    const registry = () => threadpassRegistry()
+    const registry = () => mnesicRegistry()
       .register(mkType('wavevm:mix_det', detTiers))
       .register(mkType('wavevm:mix_rcpt', receiptTiers));
     const now = new Date().toISOString();
@@ -1955,7 +1955,7 @@ test('non-deterministic lineage with mixed types keeps honest divergent_heads bl
         if (!fs.existsSync(dst)) fs.copyFileSync(path.join(journalB, f), dst);
       }
     }
-    const svc = new ThreadPassService({ homeDir: homeA, registry: registry() });
+    const svc = new MnesicService({ homeDir: homeA, registry: registry() });
     const fsck = svc.runFsck('proj_mix', 'thr_mix', { rebuildSqlite: true });
     assert.equal(fsck.stream_health['strm_main'], 'divergent_heads',
       'mixed-type lineage must keep honest divergent_heads blanking — the rule never arbitrates types that did not opt in');
@@ -1974,14 +1974,14 @@ test('scan-time coverage credit requires cert-bound manifest — forged embedded
   // Rewriting the embedded manifest (cert object untouched) let forged content inherit
   // scan-time trust — fsck deep-verification catches it only when explicitly run, while the
   // trust effect was already issued at scan time. Fix: digest binding inside shardAuthentic.
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-scanbind-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-scanbind-'));
   try {
     const epochType = {
       domain: 'event' as const, type: 'wavevm:sb_note', namespace: 'wavevm', contract_version: 'wavevm.test.1',
       policy: { policy: 'monotonic' as const, latency: 'sync' as const },
       tiers: { attestation: 'epoch_batch' as const, conflict_evidence: 'preserve_receipt' as const, durability: 'certified_durable' as const },
     };
-    const svc = new ThreadPassService({ homeDir: home, registry: threadpassRegistry().register(epochType) });
+    const svc = new MnesicService({ homeDir: home, registry: mnesicRegistry().register(epochType) });
     const now = new Date().toISOString();
     const wsMan = { schema_version: SCHEMA_VERSION, workspace_id: 'ws_none', workspace_kind: 'none', vcs: 'none', dirty_files: [], untracked_files: [], status_hash: 'none', completeness: 'complete', blind_spots: [] };
     svc.engine.executeTransaction('proj_sb', {
@@ -2041,14 +2041,14 @@ test('waterline resume scan requires cert-bound manifest — forged embedded man
   // hot-path CALL SITE regression (someone deletes the binding call or reverts to bare hash
   // matching) is invisible to it — and the call site is the very shape of the defended hole.
   // Twin probe: same fixture shape as scanbind, observed at the waterline surface directly.
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-wlbind-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-wlbind-'));
   try {
     const epochType = {
       domain: 'event' as const, type: 'wavevm:wl_note', namespace: 'wavevm', contract_version: 'wavevm.test.1',
       policy: { policy: 'monotonic' as const, latency: 'sync' as const },
       tiers: { attestation: 'epoch_batch' as const, conflict_evidence: 'preserve_receipt' as const, durability: 'certified_durable' as const },
     };
-    const svc = new ThreadPassService({ homeDir: home, registry: threadpassRegistry().register(epochType) });
+    const svc = new MnesicService({ homeDir: home, registry: mnesicRegistry().register(epochType) });
     const now = new Date().toISOString();
     const wsMan = { schema_version: SCHEMA_VERSION, workspace_id: 'ws_none', workspace_kind: 'none', vcs: 'none', dirty_files: [], untracked_files: [], status_hash: 'none', completeness: 'complete', blind_spots: [] };
     svc.engine.executeTransaction('proj_wl', {
@@ -2099,14 +2099,14 @@ test('waterline resume scan requires cert-bound manifest — forged embedded man
 });
 
 test('coverage laundering across scope/domain/tick identity earns zero credit (xiaob 5r r5 f1)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-launder-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-launder-'));
   try {
     const epochType = {
       domain: 'event' as const, type: 'wavevm:ld_note', namespace: 'wavevm', contract_version: 'wavevm.test.1',
       policy: { policy: 'monotonic' as const, latency: 'sync' as const },
       tiers: { attestation: 'epoch_batch' as const, conflict_evidence: 'preserve_receipt' as const, durability: 'certified_durable' as const },
     };
-    const svc = new ThreadPassService({ homeDir: home, registry: threadpassRegistry().register(epochType) });
+    const svc = new MnesicService({ homeDir: home, registry: mnesicRegistry().register(epochType) });
     const now = new Date().toISOString();
     const anchor = (id: string, parents: string[] = []) => ({
       anchor_id: id, space_id: 'thr_ld', lineage_id: 'strm_main', parents,
@@ -2158,9 +2158,9 @@ test('coverage laundering across scope/domain/tick identity earns zero credit (x
 });
 
 test('epoch certificate with dangling proof blob ref is refused at admission (xiaoc 5r r2)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-escq-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-escq-'));
   try {
-    const engine = new LocalOfflineEngine({ homeDir: home, registry: threadpassRegistry() });
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: mnesicRegistry() });
     const now = new Date().toISOString();
     const mkAnchor = (id: string, parents: string[]) => ({
       anchor_id: id, space_id: 'thr_escq', lineage_id: 'strm_main', parents,
@@ -2207,14 +2207,14 @@ test('orphan bytes outside pinned ranges earn zero coverage credit — appended 
   // exactly nothing, because the line's byte span lies outside the claiming transaction's
   // pinned range. Pre-fix shape equivalent: appended forgery broke the whole-file hash;
   // the containment check is what restores that property for shared segments.
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-orphanzero-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-orphanzero-'));
   try {
     const epochType = {
       domain: 'event' as const, type: 'wavevm:oz_note', namespace: 'wavevm', contract_version: 'wavevm.test.1',
       policy: { policy: 'monotonic' as const, latency: 'sync' as const },
       tiers: { attestation: 'epoch_batch' as const, conflict_evidence: 'preserve_receipt' as const, durability: 'certified_durable' as const },
     };
-    const svc = new ThreadPassService({ homeDir: home, registry: threadpassRegistry().register(epochType) });
+    const svc = new MnesicService({ homeDir: home, registry: mnesicRegistry().register(epochType) });
     const now = new Date().toISOString();
     const wsMan = { schema_version: SCHEMA_VERSION, workspace_id: 'ws_none', workspace_kind: 'none', vcs: 'none', dirty_files: [], untracked_files: [], status_hash: 'none', completeness: 'complete', blind_spots: [] };
     svc.engine.executeTransaction('proj_oz', {
@@ -2285,7 +2285,7 @@ test('evidence index consumes only pin-verified bytes — forged segment lines c
   // after the coverage scan and apply. An attacker appending a forged event line outside every
   // pinned range fabricates a 'committed' record that resolves full-grade, letting a certified
   // transaction silently depend on nonexistent history without the mandatory annotation.
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-evidx-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-evidx-'));
   try {
     const strongEventType = {
       domain: 'event' as const, type: 'wavevm:strong_fact', namespace: 'wavevm', contract_version: 'wavevm.test.1',
@@ -2297,7 +2297,7 @@ test('evidence index consumes only pin-verified bytes — forged segment lines c
       policy: { policy: 'certified' as const, latency: 'sync' as const, arbiter: 'owner_lease' as const },
       tiers: { attestation: 'per_record' as const, conflict_evidence: 'preserve_receipt' as const, durability: 'certified_durable' as const },
     };
-    const engine = new LocalOfflineEngine({ homeDir: home, registry: threadpassRegistry().register(strongEventType).register(certType) });
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: mnesicRegistry().register(strongEventType).register(certType) });
     const now = new Date().toISOString();
     const wsMan = { schema_version: SCHEMA_VERSION, workspace_id: 'ws_none', workspace_kind: 'none', vcs: 'none', dirty_files: [], untracked_files: [], status_hash: 'none', completeness: 'complete', blind_spots: [] };
     const mkJournal = (id: string, type: string) => ({
@@ -2368,17 +2368,17 @@ test('sync import segment merge wedges permanent divergence on garbage suffix (x
   // unpinned by design (orphan-tolerant), so a malicious sync source can extend the victim
   // writer's segment with garbage: it merges cleanly, then every honest future growth
   // diverges at those offsets — import permanently fails for the whole space (sync wedge).
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-wedgeA-'));
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-wedgeB-'));
-  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-wedge-xfer-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-wedgeA-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-wedgeB-'));
+  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-wedge-xfer-'));
   try {
     const evType = {
       domain: 'event' as const, type: 'wavevm:wedge_note', namespace: 'wavevm', contract_version: 'wavevm.test.1',
       policy: { policy: 'monotonic' as const, latency: 'sync' as const },
       tiers: { attestation: 'per_record' as const, conflict_evidence: 'preserve_receipt' as const, durability: 'certified_durable' as const },
     };
-    const registry = threadpassRegistry().register(evType);
-    const svcA = new ThreadPassService({ homeDir: homeA, registry });
+    const registry = mnesicRegistry().register(evType);
+    const svcA = new MnesicService({ homeDir: homeA, registry });
     const now = new Date().toISOString();
     const wsMan = { schema_version: SCHEMA_VERSION, workspace_id: 'ws_none', workspace_kind: 'none', vcs: 'none', dirty_files: [], untracked_files: [], status_hash: 'none', completeness: 'complete', blind_spots: [] };
     const mkTxn = (anchorId: string, parent: string | null, evtId: string, seq: number) => ({
@@ -2398,7 +2398,7 @@ test('sync import segment merge wedges permanent divergence on garbage suffix (x
     svcA.engine.executeTransaction('proj_wedge', mkTxn('anc_wedge_1', null, 'evt_wedge_1', 1) as never);
     const pkg1 = exportSyncPackage(svcA.engine, 'proj_wedge', 'thr_wedge', path.join(transfer, 'pkg1'));
 
-    const svcB = new ThreadPassService({ homeDir: homeB, registry });
+    const svcB = new MnesicService({ homeDir: homeB, registry });
     pinTrustedDeviceKey(homeB, {
       device_id: svcA.engine.identity.device_id, namespace_id: 'proj_wedge',
       public_key_spki_b64: svcA.engine.identity.public_key_spki_b64, status: 'active',
@@ -2457,9 +2457,9 @@ test('sync import segment merge wedges permanent divergence on garbage suffix (x
 });
 
 test('escrow quota admission: grantless dispatch is refused (xiaob 5r r1 f1)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-escq-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-escq-'));
   try {
-    const engine = new LocalOfflineEngine({ homeDir: home, registry: threadpassRegistry() });
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: mnesicRegistry() });
     const now = new Date().toISOString();
     const mkAnchor = (id: string, parents: string[]) => ({
       anchor_id: id, space_id: 'thr_escq', lineage_id: 'strm_main', parents,
@@ -2519,9 +2519,9 @@ test('escrow quota admission: grantless dispatch is refused (xiaob 5r r1 f1)', (
 });
 
 test('escrow quota admission: nested grant with phantom parent is refused (xiaob 5r r1 f2)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-escq-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-escq-'));
   try {
-    const engine = new LocalOfflineEngine({ homeDir: home, registry: threadpassRegistry() });
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: mnesicRegistry() });
     const now = new Date().toISOString();
     const mkAnchor = (id: string, parents: string[]) => ({
       anchor_id: id, space_id: 'thr_escq', lineage_id: 'strm_main', parents,
@@ -2571,9 +2571,9 @@ test('escrow quota admission: nested grant with phantom parent is refused (xiaob
 });
 
 test('escrow quota admission enforcement: over-quota dispatch is refused at commit, not just flagged post-hoc (5r r1)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-escq-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-escq-'));
   try {
-    const engine = new LocalOfflineEngine({ homeDir: home, registry: threadpassRegistry() });
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: mnesicRegistry() });
     const now = new Date().toISOString();
     const mkAnchor = (id: string, parents: string[]) => ({
       anchor_id: id, space_id: 'thr_escq', lineage_id: 'strm_main', parents,
@@ -2624,7 +2624,7 @@ test('escrow quota admission enforcement: over-quota dispatch is refused at comm
 });
 
 test('watermark poisoning: foreign or appended certificate lines cannot jump the resume waterline (xiaoc 5r-r5 probe)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-wmp-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-wmp-'));
   try {
     const epochType = {
       domain: 'event' as const,
@@ -2638,7 +2638,7 @@ test('watermark poisoning: foreign or appended certificate lines cannot jump the
         durability: 'certified_durable' as const,
       },
     };
-    const svc = new ThreadPassService({ homeDir: home, registry: threadpassRegistry().register(epochType) });
+    const svc = new MnesicService({ homeDir: home, registry: mnesicRegistry().register(epochType) });
     const now = new Date().toISOString();
     const wsMan = { schema_version: SCHEMA_VERSION, workspace_id: 'ws_none', workspace_kind: 'none', vcs: 'none', dirty_files: [], untracked_files: [], status_hash: 'none', completeness: 'complete', blind_spots: [] };
     svc.engine.executeTransaction('proj_hp', {
@@ -2681,7 +2681,7 @@ test('watermark poisoning: foreign or appended certificate lines cannot jump the
     fs.appendFileSync(shardPath, forged + '\n');
 
     // the waterline must NOT jump: binding chain rejects the forgery on every layer
-    const svc2 = new ThreadPassService({ homeDir: home, registry: threadpassRegistry().register(epochType) });
+    const svc2 = new MnesicService({ homeDir: home, registry: mnesicRegistry().register(epochType) });
     const reopened = svc2.openHotPathSession({ projectId: 'proj_hp', threadId: 'thr_hp', resourceScope: 'wavevm:epoch_note' });
     assert.equal(reopened.resumed_from_tick, 1, `watermark must stay at the legitimate checkpoint, got ${reopened.resumed_from_tick}`);
     assert.equal(reopened.certificate_count, 1, 'forged certificate must not count');
@@ -2709,11 +2709,11 @@ test('cross-device positive path: legitimate epoch coverage uplift propagates th
       durability: 'certified_durable' as const,
     },
   };
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-xa-'));
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-xb-'));
-  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-xfer-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-xa-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-xb-'));
+  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-xfer-'));
   try {
-    const svcA = new ThreadPassService({ homeDir: homeA, registry: threadpassRegistry().register(epochType) });
+    const svcA = new MnesicService({ homeDir: homeA, registry: mnesicRegistry().register(epochType) });
     const now = new Date().toISOString();
     const wsMan = { schema_version: SCHEMA_VERSION, workspace_id: 'ws_none', workspace_kind: 'none', vcs: 'none', dirty_files: [], untracked_files: [], status_hash: 'none', completeness: 'complete', blind_spots: [] };
     svcA.engine.executeTransaction('proj_x', {
@@ -2744,7 +2744,7 @@ test('cross-device positive path: legitimate epoch coverage uplift propagates th
       public_key_spki_b64: svcA.engine.identity.public_key_spki_b64,
       status: 'active',
     });
-    const svcB = new ThreadPassService({ homeDir: homeB, registry: threadpassRegistry().register(epochType) });
+    const svcB = new MnesicService({ homeDir: homeB, registry: mnesicRegistry().register(epochType) });
     const report = svcB.importSyncPackage('proj_x', 'thr_x', pkg.package_dir);
     assert.equal(report.status, 'imported_verified');
     const fsckB = svcB.runFsck('proj_x', 'thr_x', { rebuildSqlite: false });
@@ -2771,7 +2771,7 @@ test('wholesale-forged committed artifacts earn zero scan-time coverage credit �
   // certificate line that claims coverage for arbitrary victim record ids, laundering
   // scan-time trust effects (evidence grades) with zero cryptographic authority. The probe
   // hand-crafts exactly such a foreign fixture with no honest commit at all.
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-scanforgery-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-scanforgery-'));
   try {
     const spaceRoot = path.join(home, 'namespaces', 'proj_wf', 'spaces', 'thr_wf');
     const committedRoot = path.join(spaceRoot, 'history', 'committed');
@@ -2854,17 +2854,17 @@ test('delta-skipped certificates must not wedge segment replication — union ve
   // xiaob round-2's verification consulted package certs only: zero verified ranges forever,
   // honest bytes permanently barred. Probe shape: import pre-pin, pin, re-import with the
   // cert delta-skipped — the segment bytes must arrive.
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-deltaA-'));
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-deltaB-'));
-  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-delta-xfer-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-deltaA-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-deltaB-'));
+  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-delta-xfer-'));
   try {
     const evType = {
       domain: 'event' as const, type: 'wavevm:delta_note', namespace: 'wavevm', contract_version: 'wavevm.test.1',
       policy: { policy: 'monotonic' as const, latency: 'sync' as const },
       tiers: { attestation: 'per_record' as const, conflict_evidence: 'preserve_receipt' as const, durability: 'certified_durable' as const },
     };
-    const registry = threadpassRegistry().register(evType);
-    const svcA = new ThreadPassService({ homeDir: homeA, registry });
+    const registry = mnesicRegistry().register(evType);
+    const svcA = new MnesicService({ homeDir: homeA, registry });
     const now = new Date().toISOString();
     const wsMan = { schema_version: SCHEMA_VERSION, workspace_id: 'ws_none', workspace_kind: 'none', vcs: 'none', dirty_files: [], untracked_files: [], status_hash: 'none', completeness: 'complete', blind_spots: [] };
     const committed = svcA.engine.executeTransaction('proj_delta', {
@@ -2884,7 +2884,7 @@ test('delta-skipped certificates must not wedge segment replication — union ve
     const pkg1 = exportSyncPackage(svcA.engine, 'proj_delta', 'thr_delta', path.join(transfer, 'pkg1'));
 
     // B imports BEFORE pinning: certs land, segment bytes correctly rejected (zero verified ranges)
-    const svcB = new ThreadPassService({ homeDir: homeB, registry });
+    const svcB = new MnesicService({ homeDir: homeB, registry });
     const rep1 = svcB.importSyncPackage('proj_delta', 'thr_delta', pkg1.package_dir);
     assert.notEqual(rep1.status, 'import_invalid', 'baseline import must succeed');
     const layoutB = svcB.engine.getLayout('proj_delta', 'thr_delta');
@@ -2933,15 +2933,15 @@ test('sync trust evidence federation split wedges fleet expansion — auth chain
   // the entire chain locally — and no retransmission can heal it because C never had the chain.
   const ns = 'proj_trustw';
   const sp = 'thr_trustw';
-  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-twa-'));
-  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-twb-'));
-  const homeC = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-twc-'));
-  const homeD = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-twd-'));
-  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-twx-'));
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-twa-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-twb-'));
+  const homeC = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-twc-'));
+  const homeD = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-twd-'));
+  const transfer = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-twx-'));
   try {
-    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: threadpassRegistry() });
-    const engineC = new LocalOfflineEngine({ homeDir: homeC, registry: threadpassRegistry() });
-    const engineD = new LocalOfflineEngine({ homeDir: homeD, registry: threadpassRegistry() });
+    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: mnesicRegistry() });
+    const engineC = new LocalOfflineEngine({ homeDir: homeC, registry: mnesicRegistry() });
+    const engineD = new LocalOfflineEngine({ homeDir: homeD, registry: mnesicRegistry() });
     const now = new Date().toISOString();
     const wsMan = { schema_version: SCHEMA_VERSION, workspace_id: 'ws_none', workspace_kind: 'none', vcs: 'none', dirty_files: [], untracked_files: [], status_hash: 'none', completeness: 'complete', blind_spots: [] };
     engineA.executeTransaction(ns, {
@@ -2953,7 +2953,7 @@ test('sync trust evidence federation split wedges fleet expansion — auth chain
           schema_version: SCHEMA_VERSION, kind: 'event', event_id: 'evt_tw1', lineage_id: 'strm_main', seq: 1,
           commit_txn_id: 'pending', trust_tier: 'untrusted_observation',
           provenance: { capture_origin: 'test', verification_method: 'test', source_event_ref: 'test', adapter_version: 'test' },
-          created_at: now, payload: { type: 'threadpass:human_message', text: 'trust wedge fixture' },
+          created_at: now, payload: { type: 'mnesic:human_message', text: 'trust wedge fixture' },
         }],
         controls: [],
       }],
@@ -2979,10 +2979,10 @@ test('sync trust evidence federation split wedges fleet expansion — auth chain
       device_id: engineA.identity.device_id, namespace_id: ns, space_id: sp,
       public_key_spki_b64: engineA.identity.public_key_spki_b64, status: 'active',
     });
-    const rootAuth = readTrustEvidence(homeA).find((e) => (e as { schema_version?: string; parent_authorization_ref?: string }).schema_version === 'threadpass.trust-admin-auth.1' && !(e as { parent_authorization_ref?: string }).parent_authorization_ref);
+    const rootAuth = readTrustEvidence(homeA).find((e) => (e as { schema_version?: string; parent_authorization_ref?: string }).schema_version === 'mnesic.trust-admin-auth.1' && !(e as { parent_authorization_ref?: string }).parent_authorization_ref);
     assert.ok(rootAuth, 'fixture sanity: genesis root authorization must exist on A');
     const pinnedRootRefs = [canonicalObjectHash(rootAuth as never)];
-    const engineB = new LocalOfflineEngine({ homeDir: homeB, registry: threadpassRegistry() });
+    const engineB = new LocalOfflineEngine({ homeDir: homeB, registry: mnesicRegistry() });
     const rep1 = importSyncPackage(engineB, ns, sp, pkg1.package_dir, { trustedRootAuthorizationRefs: pinnedRootRefs });
     assert.notEqual(rep1.status, 'import_invalid', `generation-1 import must succeed: ${rep1.errors.join('; ')}`);
     const keysAfterGen1 = loadTrustedDeviceKeys(homeB).keys;

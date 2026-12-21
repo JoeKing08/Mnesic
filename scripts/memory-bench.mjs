@@ -48,14 +48,14 @@ const entries = fixture.memories.map((m) => ({
   tags: m.tags ?? [],
 }));
 
-// semantic channel measurement (P3): when THP_MEMORY_EMBED_URL is configured the bench
+// semantic channel measurement (P3): when MNS_MEMORY_EMBED_URL is configured the bench
 // measures the production semantic path end-to-end — same batch embedding + content-hash
 // cache the MCP path uses, so numbers reflect what deployment recall would be
 let semanticByText = null;
-if (process.env.THP_MEMORY_EMBED_URL) {
-  const model = process.env.THP_MEMORY_EMBED_MODEL ?? 'text-embedding-3-small';
+if (process.env.MNS_MEMORY_EMBED_URL) {
+  const model = process.env.MNS_MEMORY_EMBED_MODEL ?? 'text-embedding-3-small';
   const entryTexts = entries.map((e) => `${e.content ?? ''} ${e.tags.join(' ')} ${e.category}`);
-  const cacheHome = process.env.BENCH_CACHE_HOME ?? fs.mkdtempSync(path.join(os.tmpdir(), 'thp-bench-embed-'));
+  const cacheHome = process.env.BENCH_CACHE_HOME ?? fs.mkdtempSync(path.join(os.tmpdir(), 'mns-bench-embed-'));
   const cache = loadEmbedCache(cacheHome, model);
   const hashOf = (t) => sha256Hex(t);
   const queries = fixture.questions.map((q) => q.query);

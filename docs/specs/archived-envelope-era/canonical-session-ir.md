@@ -1,22 +1,22 @@
 # 规范中间会话表示（Canonical Session IR）规范
 
-归属层级：`ThreadPass Application Shell`（`src/apps/threadpass/types.ts`、`src/apps/threadpass/registry.ts`、`src/apps/threadpass/shell/ir.ts`、`src/apps/threadpass/shell/workspace.ts`）。
-适用范围：定义 ThreadPass 通过 `RecordTypeRegistry` 注册的会话三层记录（`event` / `invocation` / `control`）、多片 JSON 输入重组、三态工作区状态清单、去重指纹与未知块保真规则。
+归属层级：`Mnesic Application Shell`（`src/apps/mnesic/types.ts`、`src/apps/mnesic/registry.ts`、`src/apps/mnesic/shell/ir.ts`、`src/apps/mnesic/shell/workspace.ts`）。
+适用范围：定义 Mnesic 通过 `RecordTypeRegistry` 注册的会话三层记录（`event` / `invocation` / `control`）、多片 JSON 输入重组、三态工作区状态清单、去重指纹与未知块保真规则。
 
 ## 1. 三层正交记录模型
 
-为解耦“发生了什么交互”与“单次模型调用实际看到了什么”，会话分片中的每条记录属于以下三类之一（`ThreadPassShardLine`）：
+为解耦“发生了什么交互”与“单次模型调用实际看到了什么”，会话分片中的每条记录属于以下三类之一（`MnesicShardLine`）：
 
-### 1.1 事件记录（`ThreadPassEventRecord`）
+### 1.1 事件记录（`MnesicEventRecord`）
 
-每条记录携带 `schema_version`、`kind: 'event'`、`event_id`、`lineage_id`、`seq`、`commit_txn_id`、`trust_tier`、`provenance`、`created_at` 与载荷 `ThreadPassEventPayload`：
+每条记录携带 `schema_version`、`kind: 'event'`、`event_id`、`lineage_id`、`seq`、`commit_txn_id`、`trust_tier`、`provenance`、`created_at` 与载荷 `MnesicEventPayload`：
 
 | 载荷 `type` | 归属 | 语义与脱敏字段 |
 | --- | --- | --- |
-| `threadpass:human_message` | `threadpass` | 用户消息（`text`、`attachments?`）；入库前对 `text` 脱敏 |
-| `threadpass:assistant_part` | `threadpass` | 模型输出片段（`part_type: 'thinking' \| 'text' \| 'tool_call'`、`text?`、`opaque_signature?`、`call_id?`、`tool_name?`、`args_json?`、`redacted?`）；对 `text` 与 `args_json` 脱敏 |
-| `threadpass:tool_result` | `threadpass` | 工具执行结果（`call_id`、`status`、`is_error`、`text?`、`blob_ref?`）；对 `text` 脱敏，超长或二进制转存 Blob |
-| `threadpass:coordinator_inject` | `threadpass` | 交棒/派发简报（`handoff_mode`、`continuity_level`、`envelope_hash`、`summary_text`、`conflict_manifest_ref?`）；对 `summary_text` 脱敏 |
+| `mnesic:human_message` | `mnesic` | 用户消息（`text`、`attachments?`）；入库前对 `text` 脱敏 |
+| `mnesic:assistant_part` | `mnesic` | 模型输出片段（`part_type: 'thinking' \| 'text' \| 'tool_call'`、`text?`、`opaque_signature?`、`call_id?`、`tool_name?`、`args_json?`、`redacted?`）；对 `text` 与 `args_json` 脱敏 |
+| `mnesic:tool_result` | `mnesic` | 工具执行结果（`call_id`、`status`、`is_error`、`text?`、`blob_ref?`）；对 `text` 脱敏，超长或二进制转存 Blob |
+| `mnesic:coordinator_inject` | `mnesic` | 交棒/派发简报（`handoff_mode`、`continuity_level`、`envelope_hash`、`summary_text`、`conflict_manifest_ref?`）；对 `summary_text` 脱敏 |
 | `core:cross_stream_message` | `core` | 跨谱系异步信箱消息（`message_id`、`from_lineage_id`、`from_anchor_id?`、`target_lineage_id`、`text?`、`blob_ref?`） |
 
 ### 1.2 调用记录（`InvocationRecord`）
@@ -27,22 +27,22 @@
 - `input_scope`（`exact` / `inferred` / `partial` / `unobservable`）与 `projection_fidelity`（`exact_observable_payload` / `structured_projection` / `reconstructed` / `unobservable`）；
 - `input_projection: InputProjectionSegment[]`，逐段标注 `source_event_id`、`projected_role`、`modality`、`order_index`、`transform`（`verbatim` / `trimmed` / `summarized` / `role_mapped` / `omitted`）及 `omitted_reason?`。
 
-### 1.3 控制记录（`ThreadPassControlRecord`）
+### 1.3 控制记录（`MnesicControlRecord`）
 
-在 Core 内置控制类型（`core:anchor`、`core:blob_manifest`、`core:input_dependency_manifest`、`core:provenance_ref`、`core:dispatch_recovery_capsule`、`core:notify_receipt`、`core:session_lifecycle`、`core:recovery_record`、`core:durability_evidence`、`core:unknown`）之外，ThreadPass 经 `THREADPASS_RECORD_TYPES` 注册应用专属控制载荷与 Journal 事件（策略表见 `THREADPASS_CONTROL_POLICIES` 与 `THREADPASS_JOURNAL_POLICIES`）。所有新写入记录在线格式上必须使用全限定 `namespace:type`：
+在 Core 内置控制类型（`core:anchor`、`core:blob_manifest`、`core:input_dependency_manifest`、`core:provenance_ref`、`core:dispatch_recovery_capsule`、`core:notify_receipt`、`core:session_lifecycle`、`core:recovery_record`、`core:durability_evidence`、`core:unknown`）之外，Mnesic 经 `MNESIC_RECORD_TYPES` 注册应用专属控制载荷与 Journal 事件（策略表见 `MNESIC_CONTROL_POLICIES` 与 `MNESIC_JOURNAL_POLICIES`）。所有新写入记录在线格式上必须使用全限定 `namespace:type`：
 
 | 控制载荷 `type` | 一致性策略 | 职责 |
 | --- | --- | --- |
-| `threadpass:workspace_manifest` | `monotonic` | 独立记录工作区状态快照并脱敏路径与远端凭据 |
-| `threadpass:host_binding` | `certified`（`owner_lease`） | 登记 `host_session_id` 到规范谱系的初始绑定（`binding_epoch = 0`） |
-| `threadpass:transcript_locator` | `monotonic` | 记录宿主原生转录文件路径、`session_beacon`、`account_scope`、机器指纹、上传 Blob 或云端引用并投影至 `transcript-index.json` |
-| `threadpass:host_window_migration` | `certified`（`human`，`requires_certificate: true`） | 经人工确认与仲裁证书推进活跃宿主窗口世代并隔离旧窗口 |
-| `threadpass:native_write_audit` | `monotonic` | 记录可选 `Native Resume` 原生写回的备份、前后哈希与校验审计 |
-| `threadpass:adopted_source_manifest` | `monotonic` | 记录野生收编外部来源集合及其不可变快照 Blob 引用 |
-| `threadpass:reconciliation_record` | `certified`（`human`） | 记录多源重协调的输入锚点、采纳/排除列表、冲突裁决与确认证书 |
-| `threadpass:baton_handoff` | `monotonic` | 记录跨设备接力接棒提示记录 |
+| `mnesic:workspace_manifest` | `monotonic` | 独立记录工作区状态快照并脱敏路径与远端凭据 |
+| `mnesic:host_binding` | `certified`（`owner_lease`） | 登记 `host_session_id` 到规范谱系的初始绑定（`binding_epoch = 0`） |
+| `mnesic:transcript_locator` | `monotonic` | 记录宿主原生转录文件路径、`session_beacon`、`account_scope`、机器指纹、上传 Blob 或云端引用并投影至 `transcript-index.json` |
+| `mnesic:host_window_migration` | `certified`（`human`，`requires_certificate: true`） | 经人工确认与仲裁证书推进活跃宿主窗口世代并隔离旧窗口 |
+| `mnesic:native_write_audit` | `monotonic` | 记录可选 `Native Resume` 原生写回的备份、前后哈希与校验审计 |
+| `mnesic:adopted_source_manifest` | `monotonic` | 记录野生收编外部来源集合及其不可变快照 Blob 引用 |
+| `mnesic:reconciliation_record` | `certified`（`human`） | 记录多源重协调的输入锚点、采纳/排除列表、冲突裁决与确认证书 |
+| `mnesic:baton_handoff` | `monotonic` | 记录跨设备接力接棒提示记录 |
 
-同时 `THREADPASS_RECORD_TYPES` 配套注册应用专属 Journal 事件：`threadpass:adoption_committed`（`provisional` + `human`）、`threadpass:reconciliation_committed`（`certified` + `human`）与 `threadpass:baton_handoff`（`monotonic`），确保 `Pure Core` 与默认 Profile 零 ThreadPass 业务词泄漏。
+同时 `MNESIC_RECORD_TYPES` 配套注册应用专属 Journal 事件：`mnesic:adoption_committed`（`provisional` + `human`）、`mnesic:reconciliation_committed`（`certified` + `human`）与 `mnesic:baton_handoff`（`monotonic`），确保 `Pure Core` 与默认 Profile 零 Mnesic 业务词泄漏。
 
 ## 2. 确定性事件 ID 与跨空间去重
 
@@ -58,7 +58,7 @@
   - 重组器强制校验单组上限（最多 64 片、总计不超过 4 MiB）、片号连续性与 `is_final` 终结完整性；缺片、重复冲突片或未终结组一律抛出 `IncompleteMultipartOutputError`（`fail-closed`）。
   - 直接粘贴、CLI 重复 `--file` 与 Web 多 `.md` 上传共用同一重组管道。
   - 跨片标量身份/定位字段（`source_label`、`session_beacon`、`host_session_id`、`transcript_file_path`、`transcript_path_origin`、`machine_hostname`、`machine_fingerprint`、`cloud_provider`、`remote_uri`、`base_anchor_id`、`host_window_epoch`、`mailbox_ack.batch_id`）必须一致，冲突时抛出 `IncompleteMultipartOutputError`；`host_window_epoch` 若出现则必须是非负整数。
-  - `remote_uri` 仅在明确知道云端/远端会话地址时填写，未知时保持 `null`；结构化收编/存档包可选附带 `"session_beacon"`（`thp-sid-<32hex>`）供回传辅助核对，写前统一校验与脱敏。
+  - `remote_uri` 仅在明确知道云端/远端会话地址时填写，未知时保持 `null`；结构化收编/存档包可选附带 `"session_beacon"`（`mns-sid-<32hex>`）供回传辅助核对，写前统一校验与脱敏。
   - 结构化列表字段以数组为规范形式，兼容单字符串/对象输入。
 - **结构化教训与坑点字段（`pitfalls_and_lessons`）**：结构化 `model_authored` 交接与存档包除 `decisions_made`、`files_and_artifacts`、`claimed_user_quotes`、`pending_tasks`、`blockers`、`open_questions`、`tool_errors` 外，还支持 `pitfalls_and_lessons`（兼容别名 `errors_and_pitfalls`），用于留存试错踩坑、已否决方案与根因教训，写入前统一走脱敏；该字段串行化写入 `[STRUCTURED_HANDOFF_STATE]` 的 `Pitfalls & Rejected Approaches` 小节，并登记在 `ADOPT_CONTINUATION_KEYS` 与 `TEMPLATE_PLACEHOLDER_TEXTS` 中，旧版包省略该字段时默认为空数组 `[]` 保持既有兼容性。
 - **原始对话兜底（`Evidence Recovery`）**：当输入不包含结构化交棒 JSON（例如直接粘贴原始聊天记录）时，回退到确定性文本切片与角色启发式解析，并诚实标注 `handoff_mode = 'evidence_based'`、`trust_tier = 'unverified_import'`。

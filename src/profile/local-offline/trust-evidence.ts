@@ -16,7 +16,7 @@ import {
 import { parseCertFilePayload } from './committed-cert.js';
 
 export interface DeviceTrustTransition {
-  schema_version: 'threadpass.device-trust.1';
+  schema_version: 'mnesic.device-trust.1';
   transition_id: string;
   trust_domain_id: string;
   subject_device_id: string;
@@ -35,7 +35,7 @@ export interface DeviceTrustTransition {
 }
 
 export interface DeviceTrustAdminAuthorization {
-  schema_version: 'threadpass.trust-admin-auth.1';
+  schema_version: 'mnesic.trust-admin-auth.1';
   authorization_id: string;
   trust_domain_id: string;
   grantee_device_id: string;
@@ -49,7 +49,7 @@ export interface DeviceTrustAdminAuthorization {
 }
 
 export function trustDomainId(namespaceId: string, spaceId: string): string {
-  return `td_${canonicalSha256({ schema_version: 'threadpass.trust-domain.1', namespace_id: namespaceId, space_id: spaceId })}`;
+  return `td_${canonicalSha256({ schema_version: 'mnesic.trust-domain.1', namespace_id: namespaceId, space_id: spaceId })}`;
 }
 
 function safeSegment(value: string): boolean {
@@ -88,7 +88,7 @@ function recordMirrorFailure(homeDir: string, detail: string): void {
       `${new Date().toISOString()} ${detail}\n`,
     );
   } catch { /* the log itself failing is the last mile — stderr is the floor */ }
-  process.stderr.write(`[thp] trust-evidence mirror failure: ${detail}\n`);
+  process.stderr.write(`[mns] trust-evidence mirror failure: ${detail}\n`);
 }
 
 /** Fan-out one evidence object into every space replication scan domain. */
@@ -143,7 +143,7 @@ function validDomain(domain: string, namespaceId: string, spaceId: string): bool
 }
 
 function validTransitionShape(t: DeviceTrustTransition, namespaceId: string, spaceId: string): boolean {
-  return t?.schema_version === 'threadpass.device-trust.1' &&
+  return t?.schema_version === 'mnesic.device-trust.1' &&
     validDomain(t.trust_domain_id, namespaceId, spaceId) &&
     safeSegment(t.transition_id) && safeSegment(t.subject_device_id) && safeSegment(t.issuer_device_id) &&
     typeof t.subject_public_key_spki_b64 === 'string' &&
@@ -153,7 +153,7 @@ function validTransitionShape(t: DeviceTrustTransition, namespaceId: string, spa
 }
 
 function validAuthorizationShape(a: DeviceTrustAdminAuthorization, namespaceId: string, spaceId: string): boolean {
-  return a?.schema_version === 'threadpass.trust-admin-auth.1' &&
+  return a?.schema_version === 'mnesic.trust-admin-auth.1' &&
     validDomain(a.trust_domain_id, namespaceId, spaceId) &&
     safeSegment(a.authorization_id) && safeSegment(a.grantee_device_id) && safeSegment(a.issuer_device_id) &&
     Array.isArray(a.allowed_operations) && a.allowed_operations.length > 0 &&
@@ -163,7 +163,7 @@ function validAuthorizationShape(a: DeviceTrustAdminAuthorization, namespaceId: 
 }
 
 interface TrustedAdminRootsRegistry {
-  schema_version: 'threadpass.trust-admin-roots.1';
+  schema_version: 'mnesic.trust-admin-roots.1';
   roots: Array<{ trust_domain_id: string; authorization_ref: string; pinned_at: string }>;
 }
 
@@ -173,12 +173,12 @@ function adminRootsPath(homeDir: string): string {
 
 export function loadTrustedAdminRoots(homeDir: string): TrustedAdminRootsRegistry {
   const file = adminRootsPath(homeDir);
-  if (!fs.existsSync(file)) return { schema_version: 'threadpass.trust-admin-roots.1', roots: [] };
+  if (!fs.existsSync(file)) return { schema_version: 'mnesic.trust-admin-roots.1', roots: [] };
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as TrustedAdminRootsRegistry;
-    return { schema_version: 'threadpass.trust-admin-roots.1', roots: Array.isArray(parsed.roots) ? parsed.roots : [] };
+    return { schema_version: 'mnesic.trust-admin-roots.1', roots: Array.isArray(parsed.roots) ? parsed.roots : [] };
   } catch {
-    return { schema_version: 'threadpass.trust-admin-roots.1', roots: [] };
+    return { schema_version: 'mnesic.trust-admin-roots.1', roots: [] };
   }
 }
 
@@ -197,14 +197,14 @@ export function ensureGenesisTrustAdminAuthorization(
   spaceId: string,
 ): DeviceTrustAdminAuthorization {
   const existing = readTrustEvidence(homeDir).find((e): e is DeviceTrustAdminAuthorization =>
-    (e as DeviceTrustAdminAuthorization).schema_version === 'threadpass.trust-admin-auth.1' &&
+    (e as DeviceTrustAdminAuthorization).schema_version === 'mnesic.trust-admin-auth.1' &&
     (e as DeviceTrustAdminAuthorization).trust_domain_id === trustDomainId(namespaceId, spaceId) &&
     (e as DeviceTrustAdminAuthorization).grantee_device_id === identity.device_id &&
     !(e as DeviceTrustAdminAuthorization).parent_authorization_ref,
   );
   if (existing) return existing;
   const unsigned: Omit<DeviceTrustAdminAuthorization, 'signature_b64'> = {
-    schema_version: 'threadpass.trust-admin-auth.1',
+    schema_version: 'mnesic.trust-admin-auth.1',
     authorization_id: newId('tauth', 8),
     trust_domain_id: trustDomainId(namespaceId, spaceId),
     grantee_device_id: identity.device_id,
@@ -239,7 +239,7 @@ export function issueTrustAdminAuthorization(params: {
     throw new Error('delegated trust-admin authorization extends beyond parent not_after');
   }
   const unsigned: Omit<DeviceTrustAdminAuthorization, 'signature_b64'> = {
-    schema_version: 'threadpass.trust-admin-auth.1',
+    schema_version: 'mnesic.trust-admin-auth.1',
     authorization_id: newId('tauth', 8),
     trust_domain_id: parent.trust_domain_id,
     grantee_device_id: params.granteeDeviceId,
@@ -274,13 +274,13 @@ export function issueTrustTransition(params: {
     throw new Error('trust-admin authorization does not cover issuer/operation');
   }
   const transitions = readTrustEvidence(params.homeDir).filter((e): e is DeviceTrustTransition =>
-    (e as DeviceTrustTransition).schema_version === 'threadpass.device-trust.1' &&
+    (e as DeviceTrustTransition).schema_version === 'mnesic.device-trust.1' &&
     (e as DeviceTrustTransition).trust_domain_id === auth.trust_domain_id &&
     (e as DeviceTrustTransition).subject_device_id === params.subjectDeviceId,
   );
   const epoch = Math.max(0, ...transitions.map((t) => t.trust_epoch)) + 1;
   const unsigned: Omit<DeviceTrustTransition, 'signature_b64'> = {
-    schema_version: 'threadpass.device-trust.1',
+    schema_version: 'mnesic.device-trust.1',
     transition_id: newId('trusttx', 8),
     trust_domain_id: auth.trust_domain_id,
     subject_device_id: params.subjectDeviceId,
@@ -422,23 +422,23 @@ export function admitTrustEvidence(
   // through the exact same pipeline (shape, issuer signature, chain narrowing, expiry), so
   // the security waterline is unchanged: an authorization that no longer validates (issuer
   // retired, expiry passed) correctly stops authorizing new transitions.
-  const packageAuths = evidence.filter((e): e is DeviceTrustAdminAuthorization => (e as DeviceTrustAdminAuthorization).schema_version === 'threadpass.trust-admin-auth.1');
+  const packageAuths = evidence.filter((e): e is DeviceTrustAdminAuthorization => (e as DeviceTrustAdminAuthorization).schema_version === 'mnesic.trust-admin-auth.1');
   const seenAuthHashes = new Set(packageAuths.map((a) => canonicalObjectHash(a)));
   const auths: DeviceTrustAdminAuthorization[] = [...packageAuths];
   for (const e of localEvidence) {
-    if ((e as DeviceTrustAdminAuthorization).schema_version !== 'threadpass.trust-admin-auth.1') continue;
+    if ((e as DeviceTrustAdminAuthorization).schema_version !== 'mnesic.trust-admin-auth.1') continue;
     const a = e as DeviceTrustAdminAuthorization;
     const h = canonicalObjectHash(a);
     if (!seenAuthHashes.has(h)) { auths.push(a); seenAuthHashes.add(h); }
   }
-  const transitions = evidence.filter((e): e is DeviceTrustTransition => (e as DeviceTrustTransition).schema_version === 'threadpass.device-trust.1');
+  const transitions = evidence.filter((e): e is DeviceTrustTransition => (e as DeviceTrustTransition).schema_version === 'mnesic.device-trust.1');
   const localTransitionIds = new Set(localEvidence.map((e) => (e as DeviceTrustTransition).transition_id).filter(Boolean));
   const localAuthorizationIds = new Set(localEvidence.map((e) => (e as DeviceTrustAdminAuthorization).authorization_id).filter(Boolean));
   const knownTransitionIds = new Set(localTransitionIds);
   const knownAuthorizationIds = new Set(localAuthorizationIds);
   const knownCanonicalTransitions = new Set(
     localEvidence
-      .filter((e) => (e as DeviceTrustTransition).schema_version === 'threadpass.device-trust.1')
+      .filter((e) => (e as DeviceTrustTransition).schema_version === 'mnesic.device-trust.1')
       .map((e) => canonicalJson(e)),
   );
   for (const t of transitions) knownTransitionIds.add(t.transition_id);
@@ -520,7 +520,7 @@ export function admitTrustEvidence(
         accepted.push(t.transition_id);
       } else {
         const conflictsWithLocal = localEvidence.some((e) =>
-          (e as DeviceTrustTransition).schema_version === 'threadpass.device-trust.1' &&
+          (e as DeviceTrustTransition).schema_version === 'mnesic.device-trust.1' &&
           (e as DeviceTrustTransition).subject_device_id === t.subject_device_id &&
           (e as DeviceTrustTransition).trust_epoch === t.trust_epoch &&
           canonicalJson(e) !== canonicalJson(t),

@@ -42,7 +42,7 @@ export function fileSha256OrMissing(filePath: string): string | null {
 }
 
 /**
- * Creates the preflight backup of the write target inside the ThreadPass-managed backup dir.
+ * Creates the preflight backup of the write target inside the Mnesic-managed backup dir.
  * Backup failure is a hard gate: no backup, no write.
  */
 export function createPreflightBackup(params: {
@@ -93,7 +93,7 @@ export function atomicWriteFile(targetPath: string, bytes: Buffer | string): voi
   let tmp = '';
   let fd: number | undefined;
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    tmp = path.join(dir, `.thp-native-write-${process.pid}-${crypto.randomBytes(12).toString('hex')}.tmp`);
+    tmp = path.join(dir, `.mns-native-write-${process.pid}-${crypto.randomBytes(12).toString('hex')}.tmp`);
     try {
       fd = fs.openSync(tmp, 'wx', 0o600);
       break;

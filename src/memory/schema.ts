@@ -260,7 +260,7 @@ function memControl<T extends MemControlPayload>(
     namespace: 'mem',
     contract_version: 'mem.record.1',
     policy: MEM_CONTROL_POLICIES[type],
-    // Same durability basis as core/threadpass control types — signed commit-intent proofs,
+    // Same durability basis as core/mnesic control types — signed commit-intent proofs,
     // synchronous=FULL sqlite, rename+fsync commit point (POSIX; Windows caveat per core audit).
     tiers: { ...HIGHEST_TIERS },
     validate,

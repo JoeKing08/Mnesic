@@ -1,4 +1,4 @@
-import { threadpassEngineOptions } from '../test/fixtures/harness/threadpass/registry.js';
+import { mnesicEngineOptions } from '../test/fixtures/harness/mnesic/registry.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +11,7 @@ import { CommitConflictError } from '../src/core/errors.js';
 import { LocalOfflineEngine, type TransactionSpec } from '../src/profile/local-offline/txn-engine.js';
 
 function tempHome(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-cert-batch-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-cert-batch-${label}-`));
 }
 
 function customEventType(calls: string[]): RecordTypeDefinition {
@@ -248,7 +248,7 @@ function reconciliationControlSpec(mutate?: (record: any) => void): TransactionS
             lineage_id: 'strm_main',
             commit_txn_id: 'pending',
             created_at: createdAt,
-            payload: { type: 'threadpass:reconciliation_record', record },
+            payload: { type: 'mnesic:reconciliation_record', record },
           },
         ],
       },
@@ -259,7 +259,7 @@ function reconciliationControlSpec(mutate?: (record: any) => void): TransactionS
 test('reconciliation arbitration certificates are verified against confirmed facts and proof', () => {
   const home = tempHome('reconcile-cert');
   try {
-    const engine = new LocalOfflineEngine(threadpassEngineOptions({ homeDir: home }));
+    const engine = new LocalOfflineEngine(mnesicEngineOptions({ homeDir: home }));
 
     assert.throws(
       () => engine.executeTransaction(

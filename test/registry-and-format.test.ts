@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { THREADPASS_RECORD_TYPES, threadpassRegistry } from '../test/fixtures/harness/threadpass/registry.js';
-import { ThreadPassService } from '../test/fixtures/harness/threadpass/shell/service.js';
+import { MNESIC_RECORD_TYPES, mnesicRegistry } from '../test/fixtures/harness/mnesic/registry.js';
+import { MnesicService } from '../test/fixtures/harness/mnesic/shell/service.js';
 import { UndeclaredOperationPolicyError } from '../src/core/consistency.js';
 import { coreRecordTypes } from '../src/core/core-types.js';
 import { RecordTypeRegistry } from '../src/core/registry.js';
@@ -20,20 +20,20 @@ import { pasmCellObservationType, wavevmPageStatusType } from './fixtures/hetero
 
 test('record registry rejects unregistered and duplicate types; apps extend the Core set', () => {
   const core = new RecordTypeRegistry(coreRecordTypes());
-  assert.throws(() => core.get('control', 'threadpass:transcript_locator'), UndeclaredOperationPolicyError);
-  assert.throws(() => core.get('event', 'threadpass:human_message'), UndeclaredOperationPolicyError);
+  assert.throws(() => core.get('control', 'mnesic:transcript_locator'), UndeclaredOperationPolicyError);
+  assert.throws(() => core.get('event', 'mnesic:human_message'), UndeclaredOperationPolicyError);
   assert.equal(core.get('journal', 'core:result_accepted').namespace, 'core');
   assert.throws(() => core.register(coreRecordTypes()[0]!), /already registered/);
 
-  const tp = threadpassRegistry();
-  assert.equal(tp.get('control', 'threadpass:transcript_locator').namespace, 'threadpass');
-  assert.equal(tp.get('control', 'threadpass:transcript_locator').namespace, 'threadpass');
-  for (const def of THREADPASS_RECORD_TYPES) {
+  const tp = mnesicRegistry();
+  assert.equal(tp.get('control', 'mnesic:transcript_locator').namespace, 'mnesic');
+  assert.equal(tp.get('control', 'mnesic:transcript_locator').namespace, 'mnesic');
+  for (const def of MNESIC_RECORD_TYPES) {
     assert.ok(def.validate, `${def.type} needs a structural validator`);
     if (def.policy.requires_certificate) assert.ok(def.verifyCertificate, `${def.type} needs a verifier`);
   }
   assert.throws(
-    () => tp.get('event', 'threadpass:human_message').validate?.({ type: 'threadpass:human_message', text: '' }),
+    () => tp.get('event', 'mnesic:human_message').validate?.({ type: 'mnesic:human_message', text: '' }),
     /human_message\.text/,
   );
 });
@@ -41,10 +41,10 @@ test('record registry rejects unregistered and duplicate types; apps extend the 
 test('record type identity includes namespace and ambiguous bare names fail closed', () => {
   const policy = { policy: 'monotonic', latency: 'sync' } as const;
   const registry = new RecordTypeRegistry([
-    { domain: 'event', type: 'threadpass:status', namespace: 'threadpass', contract_version: 'test.1', policy },
+    { domain: 'event', type: 'mnesic:status', namespace: 'mnesic', contract_version: 'test.1', policy },
     { domain: 'event', type: 'wavevm:status', namespace: 'wavevm', contract_version: 'test.1', policy },
   ]);
-  assert.equal(registry.get('event', 'threadpass:status').namespace, 'threadpass');
+  assert.equal(registry.get('event', 'mnesic:status').namespace, 'mnesic');
   assert.equal(registry.get('event', 'wavevm:status').namespace, 'wavevm');
   assert.equal(registry.get('event', 'status', 'wavevm').namespace, 'wavevm');
   assert.throws(() => registry.get('event', 'status'), /ambiguous across namespaces/);
@@ -64,7 +64,7 @@ test('registry rejects non-canonical type grammar and requires contract versions
 });
 
 test('projection store is space-scoped; writes need a space and a transaction', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-proj-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-proj-'));
   const store = new StateStore(path.join(dir, 's.sqlite'));
   try {
     store.projections('s1', 'tx1').put('app.p', 'k', { b: 1, a: 2 });
@@ -81,7 +81,7 @@ test('projection store is space-scoped; writes need a space and a transaction', 
 });
 
 test('storage root with a different format fingerprint is refused, not migrated', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-fmt-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-fmt-'));
   try {
     const ok = path.join(dir, 'ok.sqlite');
     new StateStore(ok).close();
@@ -106,8 +106,8 @@ test('storage root with a different format fingerprint is refused, not migrated'
 
 test('format fingerprint covers registered record semantics and new writes use qualified wire types', () => {
   const coreOnly = recordRegistryFormatFingerprint(new RecordTypeRegistry(coreRecordTypes()));
-  const withThreadPass = recordRegistryFormatFingerprint(threadpassRegistry());
-  assert.notEqual(coreOnly, withThreadPass);
+  const withMnesic = recordRegistryFormatFingerprint(mnesicRegistry());
+  assert.notEqual(coreOnly, withMnesic);
   const extended = new RecordTypeRegistry([
     ...coreRecordTypes(),
     { domain: 'event', type: 'wavevm:status', namespace: 'wavevm', contract_version: 'test.1', policy: { policy: 'monotonic', latency: 'sync' } },
@@ -116,9 +116,9 @@ test('format fingerprint covers registered record semantics and new writes use q
   const changedContract = new RecordTypeRegistry(extended.list().map((def) => def.type === 'wavevm:status' ? { ...def, contract_version: 'test.2' } : def));
   assert.notEqual(recordRegistryFormatFingerprint(extended), recordRegistryFormatFingerprint(changedContract));
 
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-qualified-wire-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-qualified-wire-'));
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     svc.initThread({ projectId: 'proj_wire', threadId: 'thr_wire' });
     const layout = svc.engine.getLayout('proj_wire', 'thr_wire');
     const journalText = fs
@@ -152,12 +152,12 @@ test('format fingerprint covers registered record semantics and new writes use q
   }
 });
 
-test('heterogeneous ThreadPass/WaveVM/PASM-style records coexist through the same Core engine', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-wavevm-hetero-'));
+test('heterogeneous Mnesic/WaveVM/PASM-style records coexist through the same Core engine', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-wavevm-hetero-'));
   try {
     const wavevmType = wavevmPageStatusType;
     const pasmType = pasmCellObservationType;
-    const registry = threadpassRegistry().register(wavevmType).register(pasmType);
+    const registry = mnesicRegistry().register(wavevmType).register(pasmType);
     const engine = new LocalOfflineEngine({ homeDir: home, registry });
     const now = new Date().toISOString();
     assert.throws(() => engine.executeTransaction('wavevm_pages', {

@@ -253,7 +253,7 @@
  },
  {
   "probe_id": "p030",
-  "query": "告诉我ThreadPass的情况",
+  "query": "告诉我Mnesic的情况",
   "must_hit": [
    "m0011"
   ],

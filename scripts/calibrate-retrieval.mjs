@@ -16,7 +16,7 @@
  *      shape distribution is a valid number measuring the wrong object)
  *
  * Output: test/fixtures/retrieval-calibration.json (the artifact the runtime ships)
- * plus a disclosure report on stdout. Requires THP_MEMORY_EMBED_URL for the semantic
+ * plus a disclosure report on stdout. Requires MNS_MEMORY_EMBED_URL for the semantic
  * sections; lexical-only calibration degrades gracefully with null semantic stats.
  *
  * Usage: node scripts/calibrate-retrieval.mjs [--write] [--verbose]
@@ -47,11 +47,11 @@ const entries = corpus.map((m) => ({
 const nowMs = Date.parse(entries[0]?.recorded_at ?? new Date().toISOString()) + 30 * 24 * 3600 * 1000;
 
 // ─── embedding channel (same wiring as memory-bench) ────────────────────────────────
-const model = process.env.THP_MEMORY_EMBED_MODEL ?? 'Xenova/multilingual-e5-small';
+const model = process.env.MNS_MEMORY_EMBED_MODEL ?? 'Xenova/multilingual-e5-small';
 let vecOf = null;
 let cosine = null;
-if (process.env.THP_MEMORY_EMBED_URL) {
-  const cacheHome = process.env.BENCH_CACHE_HOME ?? path.join(os.tmpdir(), 'thp-calib-embed-cache');
+if (process.env.MNS_MEMORY_EMBED_URL) {
+  const cacheHome = process.env.BENCH_CACHE_HOME ?? path.join(os.tmpdir(), 'mns-calib-embed-cache');
   const cache = loadEmbedCache(cacheHome, model);
   const hashOf = (t) => sha256Hex(t);
   const entryTexts = entries.map((e) => `${e.content ?? ''} ${e.tags.join(' ')} ${e.category}`);

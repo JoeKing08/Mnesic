@@ -4,7 +4,7 @@ import { canonicalSha256, sha256Hex } from '../../../../../src/core/canonical.js
 import type { DurabilityEvidence } from '../../../../../src/core/types.js';
 import { loadTrustedDeviceKeys, verifyCanonicalObjectSignature } from '../../../../../src/profile/local-offline/crypto-keys.js';
 
-export const DISASTER_EVIDENCE_VERSION = 'threadpass.disaster-evidence.1';
+export const DISASTER_EVIDENCE_VERSION = 'mnesic.disaster-evidence.1';
 
 export type DisasterRecoveryState =
   | 'local_committed'
@@ -211,7 +211,7 @@ export function materializeReplicaDirectoryPackage(params: {
     }
   };
   walk(params.sourceDir);
-  if (entries.length === 0) throw new Error('replica directory contains no canonical ThreadPass artifacts');
+  if (entries.length === 0) throw new Error('replica directory contains no canonical Mnesic artifacts');
   entries.sort((a, b) => a.path.localeCompare(b.path));
   fs.mkdirSync(params.outDir, { recursive: true });
   for (const entry of entries) {
@@ -235,7 +235,7 @@ export function materializeReplicaDirectoryPackage(params: {
   }
   trustEvidenceRefs.sort();
   const manifest = {
-    schema_version: 'threadpass.syncpkg.1',
+    schema_version: 'mnesic.syncpkg.1',
     package_id: `dirverify_${canonicalSha256(entries).slice(0, 16)}`,
     namespace_id: params.namespaceId,
     space_id: params.spaceId,

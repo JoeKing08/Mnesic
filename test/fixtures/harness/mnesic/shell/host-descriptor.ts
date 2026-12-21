@@ -1,5 +1,5 @@
 export interface HostDescriptor {
-  descriptor_version: 'threadpass.hostdesc.1';
+  descriptor_version: 'mnesic.hostdesc.1';
   descriptor_id: string;
   identity: {
     host_kind: 'cli' | 'desktop_ide' | 'web_chat' | 'cloud_sandbox' | 'other';
@@ -111,7 +111,7 @@ export function validateHostDescriptor(input: unknown): { valid: true; descripto
   const fail = (reason: string) => reasons.push(reason);
   if (!isPlainObject(input)) return { valid: false, reasons: ['descriptor must be an object'] };
   const d = input as Partial<HostDescriptor>;
-  if (d.descriptor_version !== 'threadpass.hostdesc.1') fail('unsupported descriptor_version');
+  if (d.descriptor_version !== 'mnesic.hostdesc.1') fail('unsupported descriptor_version');
   if (typeof d.descriptor_id !== 'string' || !d.descriptor_id.trim()) fail('descriptor_id required');
   if (!isPlainObject(d.identity)) fail('identity required');
   else {

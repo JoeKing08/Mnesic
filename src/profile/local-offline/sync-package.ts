@@ -10,7 +10,7 @@ import type { LocalOfflineEngine } from './txn-engine.js';
 import { admitTrustEvidence, trustAuthorizationPath, trustDomainId, trustTransitionPath, type DeviceTrustAdminAuthorization, type DeviceTrustTransition } from './trust-evidence.js';
 
 export interface SyncPackageManifest {
-  schema_version: 'threadpass.syncpkg.1';
+  schema_version: 'mnesic.syncpkg.1';
   package_id: string;
   namespace_id: string;
   space_id: string;
@@ -122,7 +122,7 @@ function listFiles(root: string): string[] {
 function validateManifestShape(manifest: unknown): manifest is SyncPackageManifest {
   if (!manifest || typeof manifest !== 'object') return false;
   const m = manifest as SyncPackageManifest;
-  return m.schema_version === 'threadpass.syncpkg.1' &&
+  return m.schema_version === 'mnesic.syncpkg.1' &&
     typeof m.package_id === 'string' && typeof m.namespace_id === 'string' && typeof m.space_id === 'string' &&
     typeof m.created_by_device_id === 'string' && typeof m.created_at === 'string' &&
     typeof m.source_format_fingerprint === 'string' && Array.isArray(m.artifact_entries) &&
@@ -292,7 +292,7 @@ export function exportSyncPackage(
   if (fs.existsSync(finalDir) && fs.readdirSync(finalDir).length > 0) {
     throw new Error(`sync export output directory already exists and is non-empty: ${finalDir}`);
   }
-  const stagingDir = path.join(path.dirname(finalDir), `.threadpass-sync-staging-${packageId}`);
+  const stagingDir = path.join(path.dirname(finalDir), `.mnesic-sync-staging-${packageId}`);
   fs.rmSync(stagingDir, { recursive: true, force: true });
   fs.mkdirSync(stagingDir, { recursive: true });
   const entries: SyncPackageManifest['artifact_entries'] = [];
@@ -336,9 +336,9 @@ export function exportSyncPackage(
         const src = path.join(engine.homeDir, ...rel.split('/'));
         const obj = readJsonFile<DeviceTrustTransition | DeviceTrustAdminAuthorization>(src);
         if (obj?.trust_domain_id !== expectedDomain) continue;
-        const expectedPath = obj.schema_version === 'threadpass.device-trust.1'
+        const expectedPath = obj.schema_version === 'mnesic.device-trust.1'
           ? trustTransitionPath(obj as DeviceTrustTransition)
-          : obj.schema_version === 'threadpass.trust-admin-auth.1'
+          : obj.schema_version === 'mnesic.trust-admin-auth.1'
             ? trustAuthorizationPath(obj as DeviceTrustAdminAuthorization)
             : '';
         if (!expectedPath || expectedPath !== rel) continue;
@@ -347,7 +347,7 @@ export function exportSyncPackage(
         entries.push({ path: rel, sha256: sha256Hex(bytes), byte_length: bytes.length, kind: 'trust_evidence' });
         const ref = (obj as DeviceTrustTransition | undefined)?.transition_id ?? (obj as DeviceTrustAdminAuthorization | undefined)?.authorization_id;
         if (ref) trustRefs.push(ref);
-        if ((obj as { schema_version?: string; parent_authorization_ref?: string } | null)?.schema_version === 'threadpass.trust-admin-auth.1' &&
+        if ((obj as { schema_version?: string; parent_authorization_ref?: string } | null)?.schema_version === 'mnesic.trust-admin-auth.1' &&
           !(obj as { parent_authorization_ref?: string }).parent_authorization_ref) {
           authRefs.push(canonicalObjectHash(obj as never));
         }
@@ -358,7 +358,7 @@ export function exportSyncPackage(
     entries.sort((a, b) => a.path.localeCompare(b.path));
     const included = [...new Set(entries.filter((e) => e.txn_id && e.kind !== 'trust_evidence').map((e) => e.txn_id!))].sort();
     const manifest: SyncPackageManifest = {
-      schema_version: 'threadpass.syncpkg.1',
+      schema_version: 'mnesic.syncpkg.1',
       package_id: packageId,
       namespace_id: namespaceId,
       space_id: spaceId,
@@ -908,9 +908,9 @@ function importSyncPackageInner(
   for (const entry of manifest.artifact_entries.filter((e) => e.kind === 'trust_evidence')) {
     const obj = readJsonFile<DeviceTrustTransition | DeviceTrustAdminAuthorization>(path.join(packageDir, ...entry.path.split('/')));
     const ref = (obj as DeviceTrustTransition | undefined)?.transition_id ?? (obj as DeviceTrustAdminAuthorization | undefined)?.authorization_id;
-    const expectedPath = obj?.schema_version === 'threadpass.device-trust.1'
+    const expectedPath = obj?.schema_version === 'mnesic.device-trust.1'
       ? trustTransitionPath(obj as DeviceTrustTransition)
-      : obj?.schema_version === 'threadpass.trust-admin-auth.1'
+      : obj?.schema_version === 'mnesic.trust-admin-auth.1'
         ? trustAuthorizationPath(obj as DeviceTrustAdminAuthorization)
         : '';
     if (!obj || !ref || !manifest.trust_evidence_refs.includes(ref) || !expectedPath || expectedPath !== entry.path) {

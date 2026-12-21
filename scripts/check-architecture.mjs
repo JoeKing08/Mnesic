@@ -176,7 +176,7 @@ for (const file of walk(coreDir)) {
     'unmanaged_external', 'foreign_canonical', 'task_brief', 'expected_artifacts',
     'target_workspace_id', 'continuity_level',
     'reconciliation_record', 'adopted_source_manifest', 'baton_handoff',
-    'human_confirmed', 'pack_envelope_id', 'webauthn', 'threadpass',
+    'human_confirmed', 'pack_envelope_id', 'webauthn', 'mnesic',
   ]) {
     if (text.toLowerCase().includes(term)) {
       fail(`${relFile} references application vocabulary '${term}' (Pure Core must stay business-agnostic)`);
@@ -211,7 +211,7 @@ for (const file of walk(profileDir)) {
     }
   }
   for (const spec of importSpecifiers(text)) {
-    if (spec.includes('/apps/') || spec.includes('apps/threadpass')) {
+    if (spec.includes('/apps/') || spec.includes('apps/mnesic')) {
       fail(`${relFile} imports application layer ${spec}`);
     }
     if (spec.startsWith('.')) {

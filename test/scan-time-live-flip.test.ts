@@ -21,7 +21,7 @@ import { initDelegate, loadDelegation } from '../src/memory/delegate-init.js';
 import { pinTrustedDeviceKey } from '../src/profile/local-offline/crypto-keys.js';
 
 function homeOf(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-liveflip-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-liveflip-${label}-`));
 }
 
 test('scan-time live flip: compromise-window write flips owner_delegated → revoked_untrusted when backdated revocation evidence arrives — zero rewriting', async () => {

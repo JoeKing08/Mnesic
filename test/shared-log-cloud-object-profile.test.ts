@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ThreadPassService } from '../test/fixtures/harness/threadpass/shell/service.js';
+import { MnesicService } from '../test/fixtures/harness/mnesic/shell/service.js';
 import { projectJournalState } from '../src/core/state-machine.js';
 import type { TransactionFinalizationCertificate, TransactionManifest } from '../src/core/types.js';
 import { loadTrustedDeviceKeys } from '../src/profile/local-offline/crypto-keys.js';
@@ -12,10 +12,10 @@ import { SHARED_LOG_CLOUD_OBJECT_PACELC, SharedLogCloudObjectProfile, type Cloud
 import { readCommittedCert } from '../src/profile/local-offline/committed-cert.js';
 
 function tempHome(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-cloudprof-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-cloudprof-${label}-`));
 }
 
-function bundleForTxn(svc: ThreadPassService, home: string, txnId: string): CloudTransactionBundle {
+function bundleForTxn(svc: MnesicService, home: string, txnId: string): CloudTransactionBundle {
   const layout = svc.engine.getLayout('proj_cloud', 'thr_cloud');
   const certPayload = readCommittedCert(layout.txnsCommittedDir, txnId);
   if (!certPayload) throw new Error(`missing cert for ${txnId}`);
@@ -28,8 +28,8 @@ function bundleForTxn(svc: ThreadPassService, home: string, txnId: string): Clou
   return { manifest, certificate, objects, trustedKeys: loadTrustedDeviceKeys(home).keys };
 }
 
-function realBundle(home: string): { bundle: CloudTransactionBundle; cleanup: () => void; svc: ThreadPassService; txnId: string; mainStreamId: string } {
-  const svc = new ThreadPassService({ homeDir: home });
+function realBundle(home: string): { bundle: CloudTransactionBundle; cleanup: () => void; svc: MnesicService; txnId: string; mainStreamId: string } {
+  const svc = new MnesicService({ homeDir: home });
   const init = svc.initThread({ projectId: 'proj_cloud', threadId: 'thr_cloud', mainStreamId: 'strm_main' });
   return {
     bundle: bundleForTxn(svc, home, init.txn_id),
@@ -45,10 +45,10 @@ test('divergent continuations with independent-device fencing clocks must never 
   const homeA = tempHome('div-a');
   const homeB = tempHome('div-b');
   try {
-    const svcA = new ThreadPassService({ homeDir: homeA });
+    const svcA = new MnesicService({ homeDir: homeA });
     const init = svcA.initThread({ projectId: 'proj_cloud', threadId: 'thr_cloud', mainStreamId: 'strm_main' });
     fs.cpSync(homeA, homeB, { recursive: true });
-    const svcB = new ThreadPassService({ homeDir: homeB });
+    const svcB = new MnesicService({ homeDir: homeB });
     const obsA = svcA.observeLifecycle({ projectId: 'proj_cloud', threadId: 'thr_cloud', streamId: 'strm_main', state: 'active', source: 'probeA', evidence: { purpose: 'divergent A' } });
     const obsB = svcB.observeLifecycle({ projectId: 'proj_cloud', threadId: 'thr_cloud', streamId: 'strm_main', state: 'active', source: 'probeB', evidence: { purpose: 'divergent B' } });
     const bundleA = bundleForTxn(svcA, homeA, obsA.txn_id);

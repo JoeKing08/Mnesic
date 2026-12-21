@@ -37,7 +37,7 @@ test('distiller: extraction writes memory-worthy facts, skips duplicates, honest
   const { h, bank } = home('a');
   try {
     // disabled path: no endpoint configured → honest no-op
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     const off = await distillTranscript(bank, 'user: 我对花生过敏\nassistant: 已记住');
     assert.equal(off.extraction_status, 'disabled');
     assert.equal(off.written.length, 0);
@@ -50,7 +50,7 @@ test('distiller: extraction writes memory-worthy facts, skips duplicates, honest
         { content: '用户偏好中文交流', category: 'preference', importance: 500, tags: ['language'] },
       ]) } }],
     }));
-    process.env.THP_MEMORY_DISTILL_URL = url;
+    process.env.MNS_MEMORY_DISTILL_URL = url;
     const r1 = await distillTranscript(bank, 'user: 我对花生过敏很严重\nassistant: 记住了\nuser: 以后中文聊\nassistant: 好');
     assert.equal(r1.extraction_status, 'ok');
     assert.equal(r1.written.length, 2, `expected 2 writes (short candidate filtered), got ${JSON.stringify(r1)}`);
@@ -61,7 +61,7 @@ test('distiller: extraction writes memory-worthy facts, skips duplicates, honest
     assert.equal(r2.written.length <= 1, true);
     assert.ok(r2.skipped_duplicates.length >= 1, `duplicate must skip, got ${JSON.stringify(r2)}`);
     close();
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
   } finally {
     fs.rmSync(h, { recursive: true, force: true });
   }
@@ -98,7 +98,7 @@ test('isDuplicate threshold: distinct facts are not duplicates', () => {
 });
 
 test('delegate-init → distilled write caps at owner_delegated 800 below floor (verification-grade demotion, F2 close)', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-deleg-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-deleg-'));
   const { initDelegate, loadDelegation } = await import('../src/memory/delegate-init.js');
   initDelegate(home, { days: 90 });
   const delegation = loadDelegation(home);
@@ -119,7 +119,7 @@ test('delegate-init → distilled write caps at owner_delegated 800 below floor 
 });
 
 test('round-13: real delegate-init cert covers mem:projection — compression path scans owner_delegated end-to-end', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-projscope-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-projscope-'));
   try {
     const { initDelegate, loadDelegation } = await import('../src/memory/delegate-init.js');
     initDelegate(home, { days: 90 });
@@ -148,7 +148,7 @@ test('invariant 10: refinement of an existing fact UPDATES the same id instead o
         { content: '用户喜欢喝浓缩咖啡加奶不加糖', category: 'preference', importance: 500, tags: [] },
       ]) } }],
     }));
-    process.env.THP_MEMORY_DISTILL_URL = url;
+    process.env.MNS_MEMORY_DISTILL_URL = url;
     const r = await distillTranscript(bank, 'user: 其实我现在喜欢加奶的浓缩\nassistant: 记下了');
     assert.equal(r.updated.length, 1, `refinement routes to update, got ${JSON.stringify(r)}`);
     assert.equal(r.written.length, 0, 'no stale-twin created');
@@ -156,14 +156,14 @@ test('invariant 10: refinement of an existing fact UPDATES the same id instead o
     assert.equal(scan.length, 1, 'still one memory — same id superseded');
     assert.ok((scan[0].content ?? '').includes('加奶'), 'tip carries refined content');
     close();
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
   } finally {
     fs.rmSync(h, { recursive: true, force: true });
   }
 });
 
 test('r3 handoff: MCP-mediated writes sign delegated when cert present; operator path stays owner_self', async () => {
-  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-mcpdelg-'));
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-mcpdelg-'));
   try {
     const { initDelegate, loadDelegation } = await import('../src/memory/delegate-init.js');
     initDelegate(h, { days: 90 });
@@ -187,7 +187,7 @@ test('r3 handoff: MCP-mediated writes sign delegated when cert present; operator
 });
 
 test('YES/NO ceremony: exact uppercase YES upgrades to owner_self verbatim; all else fail-closed', async () => {
-  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-yesno-'));
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-yesno-'));
   try {
     const { initDelegate } = await import('../src/memory/delegate-init.js');
     initDelegate(h, { days: 90 });
@@ -225,7 +225,7 @@ test('round-20 CRITICAL: distilled importance capped below the critical floor; c
         { content: 'user prefers morning meetings for planning', category: 'preference', importance: 400, tags: [] },
       ]) } }],
     }));
-    process.env.THP_MEMORY_DISTILL_URL = url;
+    process.env.MNS_MEMORY_DISTILL_URL = url;
     const r = await distillTranscript(bank, 'user: morning meetings work best\nassistant: noted');
     assert.equal(r.extraction_status, 'ok');
     const entries = bank.scan({});
@@ -234,7 +234,7 @@ test('round-20 CRITICAL: distilled importance capped below the critical floor; c
     assert.ok(inflated!.importance <= 849, `distilled importance must cap below the critical floor, got ${inflated!.importance}`);
     assert.ok(inflated!.importance < 850, 'never rides the floor — criticality is ratified by ceremony, never inferred');
     close();
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
 
     // ceremony-governed dup: existing high-value memory must survive batch inference untouched
     const critical = bank.write({ content: 'user is severely allergic to peanuts carry epipen', category: 'health', importance: 950, tags: ['allergy'] });
@@ -243,7 +243,7 @@ test('round-20 CRITICAL: distilled importance capped below the critical floor; c
         { content: 'user is severely allergic to peanuts carry epipen — actually they are not anymore', category: 'health', importance: 1000, tags: [] },
       ]) } }],
     }));
-    process.env.THP_MEMORY_DISTILL_URL = url2;
+    process.env.MNS_MEMORY_DISTILL_URL = url2;
     const r2 = await distillTranscript(bank, 'user: peanuts fine now\nassistant: ok');
     assert.equal(r2.written.length + r2.updated.length, 0, 'ceremony-governed memory must not be batch-rewritten');
     assert.ok(r2.rejected.some((x) => x.reason.includes('ceremony-governed')), `rejection must be audit-visible, got ${JSON.stringify(r2)}`);
@@ -251,7 +251,7 @@ test('round-20 CRITICAL: distilled importance capped below the critical floor; c
     assert.equal(after!.content, 'user is severely allergic to peanuts carry epipen', 'content untouched');
     assert.equal(after!.importance, 950, 'importance untouched');
     close2();
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
 
     // low-value dup update: content refines but importance is inherited, never batch-overwritten
     const minor = bank.write({ content: 'user likes jasmine tea in the afternoon', category: 'preference', importance: 300, tags: [] });
@@ -260,10 +260,10 @@ test('round-20 CRITICAL: distilled importance capped below the critical floor; c
         { content: 'user likes jasmine tea in the afternoon, preferably hot brewed', category: 'preference', importance: 800, tags: [] },
       ]) } }],
     }));
-    process.env.THP_MEMORY_DISTILL_URL = url3;
+    process.env.MNS_MEMORY_DISTILL_URL = url3;
     const r3 = await distillTranscript(bank, 'user: jasmine tea, hot brewed\nassistant: ok');
     close3();
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     if (r3.updated.length > 0) {
       const refined = bank.read(minor.memory_id);
       assert.equal(refined!.importance, 300, 'batch inference must not re-rate existing memories');
@@ -278,18 +278,18 @@ test('P4: distiller extraction parses entities lowercase-canonical and writes th
   try {
     const { url, close } = await mockEndpoint(() => ({
       choices: [{ message: { content: JSON.stringify([
-        { content: 'user maintains the ThreadPass project with Alice', category: 'project', importance: 600, tags: [], entities: ['ThreadPass', 'Alice', ''] },
+        { content: 'user maintains the Mnesic project with Alice', category: 'project', importance: 600, tags: [], entities: ['Mnesic', 'Alice', ''] },
         { content: 'user likes simple interfaces very much', category: 'preference', importance: 400, tags: [] },
       ]) } }],
     }));
-    process.env.THP_MEMORY_DISTILL_URL = url;
-    const r = await distillTranscript(bank, 'user: me and alice work on threadpass\nassistant: noted');
+    process.env.MNS_MEMORY_DISTILL_URL = url;
+    const r = await distillTranscript(bank, 'user: me and alice work on mnesic\nassistant: noted');
     close();
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     assert.equal(r.extraction_status, 'ok');
     const entries = bank.scan({});
-    const proj = entries.find((e) => (e.content ?? '').includes('ThreadPass'));
-    assert.deepEqual(proj?.entities, ['threadpass', 'alice'], `entities must be lowercased canonical, empty strings dropped — got ${JSON.stringify(proj?.entities)}`);
+    const proj = entries.find((e) => (e.content ?? '').includes('Mnesic'));
+    assert.deepEqual(proj?.entities, ['mnesic', 'alice'], `entities must be lowercased canonical, empty strings dropped — got ${JSON.stringify(proj?.entities)}`);
     const plain = entries.find((e) => (e.content ?? '').includes('interfaces'));
     assert.equal(plain?.entities, undefined, 'absent entities stay absent — never fabricated');
   } finally {
@@ -323,10 +323,10 @@ test('P4c retrieval-augmented extraction: close/write valid-window maintenance e
         ]) } }],
       };
     });
-    process.env.THP_MEMORY_DISTILL_URL = url;
+    process.env.MNS_MEMORY_DISTILL_URL = url;
     const r = await distillTranscript(bank, 'user: 我搬家了现在住校外单间，宿舍那边已经退了\nassistant: 恭喜乔迁');
     close();
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
 
     // extraction prompt must carry existing memories as context (retrieval-augmented)
     assert.ok(capturedPrompt.includes(dorm.memory_id), 'prompt must include existing memory ids as context');
@@ -370,7 +370,7 @@ test('distiller must refuse batch close/update of human_authority memories regar
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'distill-s2r8-'));
   const engine = new LocalOfflineEngine({ homeDir: h, registry: memoryRegistry() });
   const bank = new MemoryBank(engine);
-  const { issueConfirmationProof } = await import('./fixtures/harness/threadpass/shell/trust.js');
+  const { issueConfirmationProof } = await import('./fixtures/harness/mnesic/shell/trust.js');
   const mem = bank.write({
     content: 'operator-confirmed moderate fact',
     importance: 700,
@@ -386,13 +386,13 @@ test('distiller must refuse batch close/update of human_authority memories regar
     const entry = bank.read(mem.memory_id);
     assert.equal(entry?.trust_tier, 'human_authority', 'fixture sanity: ceremony upgrades tier');
     assert.equal((entry?.importance ?? 0) < 850, true, 'fixture sanity: below the importance gate');
-    process.env.THP_MEMORY_DISTILL_URL = url;
+    process.env.MNS_MEMORY_DISTILL_URL = url;
     const result = await distillTranscript(bank, 'user: that fact is no longer true\nassistant: ok');
     const still = bank.read(mem.memory_id);
     assert.equal(result.closed.length + result.updated.length, 0, `batch inference modified a human_authority memory with zero ceremony — closed=${result.closed.length} updated=${result.updated.length}`);
     assert.equal(still?.valid_to ?? null, null, 'human_authority memory must not gain a validity end from batch inference');
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     close();
     fs.rmSync(h, { recursive: true, force: true });
   }
@@ -406,7 +406,7 @@ test('ceremony governance must be chain-sticky: a chain that once reached human_
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'distill-s2r9-'));
   const engine = new LocalOfflineEngine({ homeDir: h, registry: memoryRegistry() });
   const bank = new MemoryBank(engine);
-  const { issueConfirmationProof } = await import('./fixtures/harness/threadpass/shell/trust.js');
+  const { issueConfirmationProof } = await import('./fixtures/harness/mnesic/shell/trust.js');
   const mem = bank.write({
     content: 'ceremonied fact later downgraded',
     importance: 700,
@@ -426,11 +426,11 @@ test('ceremony governance must be chain-sticky: a chain that once reached human_
     ]) } }],
   }));
   try {
-    process.env.THP_MEMORY_DISTILL_URL = url;
+    process.env.MNS_MEMORY_DISTILL_URL = url;
     const result = await distillTranscript(bank, 'user: that fact is obsolete\nassistant: ok');
     assert.equal(result.closed.length + result.updated.length, 0, `batch inference touched a once-ceremonied chain — the wall is reversible: closed=${result.closed.length} updated=${result.updated.length}`);
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     close();
     fs.rmSync(h, { recursive: true, force: true });
   }
@@ -449,10 +449,10 @@ test('round-4 batch mutation gate: massacre-shaped extraction degrades all mutat
         victims.map((v) => ({ action: 'close', target_id: v.memory_id })),
       ) } }],
     }));
-    process.env.THP_MEMORY_DISTILL_URL = url;
+    process.env.MNS_MEMORY_DISTILL_URL = url;
     const r = await distillTranscript(bank, 'user: casual chat assistant: ok');
     close();
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
 
     assert.equal(r.closed.length, 0, `massacre batch must execute zero closes — got ${JSON.stringify(r.closed)}`);
     assert.ok(r.rejected.some((x) => x.reason.includes('batch mutation cap')), `batch gate must be audit-visible, got ${JSON.stringify(r.rejected)}`);

@@ -17,7 +17,7 @@
  *
  * Claude Code settings.json wiring example:
  *   "hooks": { "UserPromptSubmit": [{ "hooks": [{ "type": "command",
- *     "command": "node /path/to/dist/src/memory/inject-shim.js --home ~/.thp-memory" }] }] }
+ *     "command": "node /path/to/dist/src/memory/inject-shim.js --home ~/.mns-memory" }] }] }
  * (the shim reads the hook's JSON payload from stdin when no argv prompt is given)
  */
 
@@ -55,7 +55,7 @@ export async function injectForPromptAsync(homeDir: string, prompt: string): Pro
 const invokedDirectly = process.argv[1]?.replace(/\\/g, '/').includes('memory/inject-shim');
 if (invokedDirectly) {
   const homeIdx = process.argv.indexOf('--home');
-  const home = homeIdx >= 0 ? process.argv[homeIdx + 1] : path.join(os.homedir(), '.thp-memory');
+  const home = homeIdx >= 0 ? process.argv[homeIdx + 1] : path.join(os.homedir(), '.mns-memory');
   const rest = process.argv.slice(2).filter((_, i) => i + 2 !== homeIdx && i + 2 !== homeIdx + 1);
   const direct = rest.join(' ');
   const finish = (raw: string) => {

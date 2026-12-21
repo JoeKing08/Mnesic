@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'unsafe-inline'">
+<title>mns-console</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;color:#222;background:#fafafa}
+nav{display:flex;gap:2px;background:#263238;padding:0 12px}
+nav button{background:none;border:none;color:#b0bec5;padding:12px 16px;cursor:pointer;font-size:14px}
+nav button.active{color:#fff;border-bottom:2px solid #4fc3f7}
+main{padding:20px 24px}
+.page{display:none}
+.page.active{display:block}
+h1{font-size:18px;margin:0 0 12px}
+.card{background:#fff;border:1px solid #e0e0e0;border-radius:8px;padding:16px;margin-bottom:14px}
+button.act{background:#00695c;color:#fff;border:none;border-radius:6px;padding:8px 18px;cursor:pointer;font-size:14px}
+button.act.stop{background:#b71c1c}
+.status{font-size:13px;color:#555}
+pre{background:#263238;color:#e0f2f1;padding:10px;border-radius:6px;font-size:12px;overflow:auto;max-height:300px}
+.pill{display:inline-block;padding:2px 10px;border-radius:10px;font-size:12px}
+.pill.on{background:#c8e6c9;color:#1b5e20}
+.pill.off{background:#ffcdd2;color:#b71c1c}
+</style>
+</head>
+<body>
+<nav>
+  <button data-page="overview" class="active">总览</button>
+  <button data-page="init">初始化向导</button>
+  <button data-page="cluster">集群</button>
+  <button data-page="connect">宿主接入</button>
+  <button data-page="harvest">收割</button>
+  <button data-page="browse">记忆浏览</button>
+</nav>
+<main>
+  <section id="page-overview" class="page active">
+    <h1>记忆库总览</h1>
+    <div class="card">
+      <div>服务状态：<span id="svc-pill" class="pill off">未运行</span></div>
+      <div class="status" id="home-line" style="margin:8px 0"></div>
+      <button class="act" id="btn-start">启动记忆服务</button>
+      <button class="act stop" id="btn-stop" style="display:none">停止服务</button>
+      <div class="status" id="cap-url-line" style="display:none;margin-top:10px;word-break:break-all"></div>
+      <div id="crash-warning" style="display:none;margin-top:10px;color:#b71c1c;font-size:13px"></div>
+    </div>
+    <div class="card" id="bank-stats"><span class="status">服务未运行时仅显示静态信息</span></div>
+  </section>
+  <section id="page-init" class="page">
+    <h1>初始化向导</h1>
+    <div class="card" id="init-body"><span class="status">检查记忆库状态…</span></div>
+  </section>
+  <section id="page-cluster" class="page">
+    <h1>集群与信任</h1>
+    <div class="card"><span class="status">pin 文件导入 / trusted devices —— v1 施工中</span></div>
+  </section>
+  <section id="page-connect" class="page">
+    <h1>宿主接入教学</h1>
+    <div class="card"><span class="status">分宿主步骤页（ChatGPT / Grok / Gemini / harness）—— v1 施工中</span></div>
+  </section>
+  <section id="page-harvest" class="page">
+    <h1>收割仪式</h1>
+    <div class="card"><span class="status">harvest 协议 GUI 化（server 账本完成度进度条）—— v1 施工中</span></div>
+  </section>
+  <section id="page-browse" class="page">
+    <h1>记忆浏览</h1>
+    <div class="card"><span class="status">只读浏览面内嵌—— v1 施工中</span></div>
+  </section>
+</main>
+<script src="pages.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

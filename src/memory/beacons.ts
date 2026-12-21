@@ -2,7 +2,7 @@
  * beacons — stream-memory v0.3.1: session beacon issuance and validation.
  *
  * Rescued lineage (user-directed salvage): the envelope-era session_beacon design
- * (thp-sid-<32hex>, 128-bit CSPRNG, never derived from content) returns as the
+ * (mns-sid-<32hex>, 128-bit CSPRNG, never derived from content) returns as the
  * stream's session-attribution mechanism. xiaoc death/life register:
  *  DEAD: operator_verified upgrade path, model_reported/raw_text_pattern verification,
  *        AMBIGUOUS_CLONED anti-merge — the server issues and records the binding at
@@ -124,7 +124,7 @@ export function beaconForSession(homeDir: string, sessionBase: string, generatio
   const existing = readLedger(homeDir).find((r) => r.session_base === sessionBase && r.generation === generation);
   if (existing) return existing;
   const rec: BeaconRecord = {
-    beacon: `thp-sid-${crypto.randomBytes(16).toString('hex')}`,
+    beacon: `mns-sid-${crypto.randomBytes(16).toString('hex')}`,
     session_base: sessionBase,
     generation,
     issued_at: new Date().toISOString(),
@@ -137,7 +137,7 @@ export function beaconForSession(homeDir: string, sessionBase: string, generatio
 
 /** validation for the write interlock: the beacon must be one this server issued. */
 export function isLegalBeacon(homeDir: string, beacon: string): boolean {
-  if (!/^thp-sid-[0-9a-f]{32}$/.test(beacon)) return false;
+  if (!/^mns-sid-[0-9a-f]{32}$/.test(beacon)) return false;
   return readLedger(homeDir).some((r) => r.beacon === beacon);
 }
 

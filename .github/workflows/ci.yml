@@ -1,4 +1,4 @@
-name: ThreadPass Multi-Platform CI
+name: Mnesic Multi-Platform CI
 
 on:
   workflow_dispatch:

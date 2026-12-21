@@ -15,7 +15,7 @@ import type {
 import type { TrustTier, ConfirmationPurpose } from './core-vocabulary.js';
 import type { LocalDeviceIdentity } from '../../../../../src/profile/local-offline/crypto-keys.js';
 
-export const TRUST_ADAPTER_VERSION = 'threadpass-shell/0.1.0';
+export const TRUST_ADAPTER_VERSION = 'mnesic-shell/0.1.0';
 
 export type ReferenceOriginSummary = TrustTier | 'mixed_origin';
 
@@ -109,13 +109,13 @@ export function reconcileAuthorizationContent(
     return receiptRawText;
   }
   const selection = topics.length > 0 ? `topics:${JSON.stringify(topics)}` : 'all';
-  return `${receiptRawText}\n\n[threadpass-conflict-confirmations]\n${selection}`;
+  return `${receiptRawText}\n\n[mnesic-conflict-confirmations]\n${selection}`;
 }
 
 export function issueConfirmationProof(
   contentText: string,
   purpose: ConfirmationPurpose,
-  channel: 'local_cli' | 'thp_web',
+  channel: 'local_cli' | 'mns_web',
   credential: ConfirmationCredential | string,
   options: { ceremonyEvidenceSha256?: string } = {},
 ): ConfirmationProof {
@@ -324,7 +324,7 @@ export function renderNonInstructionFence(params: {
       '[escaped_marker]',
     )
     .replace(
-      /\[\s*THP_SESSION_BEACON\s*:\s*([^\]]+)\]/gi,
+      /\[\s*MNS_SESSION_BEACON\s*:\s*([^\]]+)\]/gi,
       (_m, id: string) => `[escaped_beacon_ref: ${id.trim()}]`,
     );
   return [

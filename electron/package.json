@@ -1,0 +1,15 @@
+{
+  "name": "mns-console",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mnesic console — Electron shell for zero-commandline memory-bank operation",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win msi"
+  },
+  "devDependencies": {
+    "electron": "^33.4.0",
+    "electron-builder": "^25.1.8"
+  }
+}

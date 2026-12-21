@@ -7,7 +7,7 @@
  * become a live bank.
  *
  * Layering debt (wave-4 closure, xiaoc verdict — EXPLICIT DEBT, not accepted-placement):
- * the design placed this consumer in `src/apps/threadpass/shell/` — that layer does not
+ * the design placed this consumer in `src/apps/mnesic/shell/` — that layer does not
  * exist yet. The first adjudication ("accepted-placement") was debt cosmetics: mixing up
  * the semantics layer being driven (memory, correctly resident) with where the DRIVER
  * belongs (apps shell). The circular-dependency argument was backwards — apps→memory is
@@ -396,7 +396,7 @@ export function runActivationScan(
       });
     }
     const manifest = {
-      schema_version: 'threadpass.syncpkg.1',
+      schema_version: 'mnesic.syncpkg.1',
       included_txn_ids: [unit.txnId],
       excluded: [],
       package_id: `synth-${unit.certDigest}`,

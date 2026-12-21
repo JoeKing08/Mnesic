@@ -10,7 +10,7 @@ import { memoryRegistry } from '../src/memory/schema.js';
 import { initDelegate, loadDelegation } from '../src/memory/delegate-init.js';
 
 function homeOf(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-pe-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-pe-${label}-`));
 }
 
 const CLI = path.join(process.cwd(), 'dist', 'src', 'memory', 'memory-sync.js');

@@ -16,7 +16,7 @@
  *                    This is the scaffolding hook: a host shim (or the client itself)
  *                    calls memory_inject on each user message and prepends the result.
  *
- * Usage: node dist/src/memory/mcp-server.js --home <thp-home-dir>
+ * Usage: node dist/src/memory/mcp-server.js --home <mns-home-dir>
  */
 
 import crypto from 'node:crypto';
@@ -45,7 +45,7 @@ interface JsonRpcRequest {
 }
 
 function defaultHome(): string {
-  return path.join(os.homedir(), '.thp-memory');
+  return path.join(os.homedir(), '.mns-memory');
 }
 
 export function openMemoryBank(homeDir: string): MemoryBank {
@@ -63,9 +63,9 @@ export interface MemoryContext {
 export function openMemoryContext(homeDir: string, scanSpaces?: readonly string[]): MemoryContext {
   const engine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
   const bank = new MemoryBank(engine);
-  // THP_MEMORY_BANKS=work,personal federates recall across banks; default is the
+  // MNS_MEMORY_BANKS=work,personal federates recall across banks; default is the
   // write bank alone — writing always targets one bank, reading may federate
-  const envSpaces = (process.env.THP_MEMORY_BANKS ?? '')
+  const envSpaces = (process.env.MNS_MEMORY_BANKS ?? '')
     .split(',')
     .map((sp) => sp.trim())
     .filter((sp) => sp.length > 0);
@@ -143,7 +143,7 @@ const TOOLS = [
         valid_to: { type: 'string', description: 'ISO-8601 end of validity; omit for open-ended' },
         allow_secrets: { type: 'boolean', description: 'explicit operator-informed opt-in to store content that matched secret patterns — the memory stores VERBATIM (lossless doctrine) with a permanent secret_pattern_warning annotation' },
         memory_id: { type: 'string', description: 'optional caller-generated id for idempotent writes — rewriting the same id with identical content is a no-op, with different content is refused' },
-        beacon: { type: 'string', description: 'session beacon (thp-sid-<32hex>) issued at your memory_turn check-in — REQUIRED for host writes (stream-memory write interlock: session-attributed writes must name their session). Attribution evidence, never trust elevation' },
+        beacon: { type: 'string', description: 'session beacon (mns-sid-<32hex>) issued at your memory_turn check-in — REQUIRED for host writes (stream-memory write interlock: session-attributed writes must name their session). Attribution evidence, never trust elevation' },
         targets: { description: 'multi-bank write targeting: array of bank ids (memory_banks lists them) or the string "*" for all accessible banks. Omit to inherit your check-in declaration; a multi-bank server with no declaration refuses — silent placement is silent loss. The same memory_id lands in every target: cross-bank shared identity is a feature (forget propagation routes by it), not a collision' },
         accept_cross_classification: { type: 'boolean', description: 'operator-grade opt-in for broadcasts spanning distinct classification tiers — multi-bank write IS propagation, replicating bytes across security domains at write time' },
       },
@@ -355,10 +355,10 @@ function textResult(text: string, isError = false): { content: Array<{ type: 'te
 
 /**
  * Optional embedding wiring (charter §11.4 route 1 in production shape): when
- * THP_MEMORY_EMBED_URL is set, inject/recall blend lexical retrieval with a semantic
+ * MNS_MEMORY_EMBED_URL is set, inject/recall blend lexical retrieval with a semantic
  * scorer backed by an OpenAI-compatible embeddings endpoint. Zero-dependency invariant
  * kept — this uses node fetch and activates only when explicitly configured.
- * Env: THP_MEMORY_EMBED_URL, THP_MEMORY_EMBED_KEY, THP_MEMORY_EMBED_MODEL (default text-embedding-3-small).
+ * Env: MNS_MEMORY_EMBED_URL, MNS_MEMORY_EMBED_KEY, MNS_MEMORY_EMBED_MODEL (default text-embedding-3-small).
  * The embedding of the input is fetched once per call; entry embeddings are fetched
  * per scan candidate in v1 (cache is a v1.1 item — honesty over speed).
  */
@@ -375,20 +375,20 @@ function cosine(a: readonly number[], b: readonly number[]): number {
 }
 
 export async function embedTexts(texts: string[]): Promise<number[][] | null> {
-  const url = process.env.THP_MEMORY_EMBED_URL;
+  const url = process.env.MNS_MEMORY_EMBED_URL;
   if (!url) return null;
   try {
     const res = await fetch(url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        ...(process.env.THP_MEMORY_EMBED_KEY ? { authorization: `Bearer ${process.env.THP_MEMORY_EMBED_KEY}` } : {}),
+        ...(process.env.MNS_MEMORY_EMBED_KEY ? { authorization: `Bearer ${process.env.MNS_MEMORY_EMBED_KEY}` } : {}),
       },
-      body: JSON.stringify({ model: process.env.THP_MEMORY_EMBED_MODEL ?? 'text-embedding-3-small', input: texts }),
+      body: JSON.stringify({ model: process.env.MNS_MEMORY_EMBED_MODEL ?? 'text-embedding-3-small', input: texts }),
       // prompt-path discipline (r5 self-scan): inject-shim runs inside UserPromptSubmit — a hung
       // embedding endpoint previously stalled EVERY user prompt indefinitely. Bounded wait,
       // honest lexical fallback on timeout — degraded recall never blocks the conversation.
-      signal: AbortSignal.timeout(Number(process.env.THP_MEMORY_EMBED_TIMEOUT_MS ?? 8000) || 8000),
+      signal: AbortSignal.timeout(Number(process.env.MNS_MEMORY_EMBED_TIMEOUT_MS ?? 8000) || 8000),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { data?: Array<{ embedding: number[] }> };
@@ -524,10 +524,10 @@ export async function rankWithOptionalSemantic(bank: MemoryBank, input: string, 
   // compress YES-ceremony was selling protection against a threat that could not happen.
   const entries = scanSpaces && scanSpaces.length > 0 && engine ? scanAcrossBanks(engine, scanSpaces, { view: 'projected' }) : bank.scan({ view: 'projected' });
   const undecryptableCount = entries.filter((e) => e.undecryptable).length;
-  if (!process.env.THP_MEMORY_EMBED_URL || entries.length === 0) {
+  if (!process.env.MNS_MEMORY_EMBED_URL || entries.length === 0) {
     return { ranked: rankForInput(entries, input, { topK }), retrieval_path: 'lexical_only', undecryptable_count: undecryptableCount };
   }
-  const model = process.env.THP_MEMORY_EMBED_MODEL ?? 'text-embedding-3-small';
+  const model = process.env.MNS_MEMORY_EMBED_MODEL ?? 'text-embedding-3-small';
   const entryTexts = entries.map((e) => `${e.content ?? ''} ${e.tags.join(' ')} ${e.category}`);
   const cache = homeDir ? loadEmbedCache(homeDir, model) : null;
   const hashOf = (t: string) => sha256Hex(t);
@@ -600,8 +600,8 @@ export async function rankWithOptionalSemantic(bank: MemoryBank, input: string, 
  * cost (the lazy path re-fetches), never correctness.
  */
 export function warmEmbedCache(homeDir: string | undefined, texts: readonly string[]): void {
-  if (!homeDir || !process.env.THP_MEMORY_EMBED_URL || texts.length === 0) return;
-  const model = process.env.THP_MEMORY_EMBED_MODEL ?? 'text-embedding-3-small';
+  if (!homeDir || !process.env.MNS_MEMORY_EMBED_URL || texts.length === 0) return;
+  const model = process.env.MNS_MEMORY_EMBED_MODEL ?? 'text-embedding-3-small';
   void (async () => {
     try {
       const cache = loadEmbedCache(homeDir, model);
@@ -629,8 +629,8 @@ import { beaconForSession, isLegalBeacon, beaconLookup, settledBeacon, settleBea
 const defaultStaging = new TurnStaging();
 // spec: rhythm=8 / idle=10min are defaults the OPERATOR may override — hardcoding them
 // would be a spec deviation (reverse-audit finding, fixed in place).
-const TURN_RHYTHM = Number(process.env.THP_MEMORY_TURN_RHYTHM ?? 8) || 8;  // count trigger: distill every N staged turns
-const IDLE_MS = Number(process.env.THP_MEMORY_IDLE_MS ?? 10 * 60_000) || 10 * 60_000;  // idle trigger: 10 minutes, spec-suggested
+const TURN_RHYTHM = Number(process.env.MNS_MEMORY_TURN_RHYTHM ?? 8) || 8;  // count trigger: distill every N staged turns
+const IDLE_MS = Number(process.env.MNS_MEMORY_IDLE_MS ?? 10 * 60_000) || 10 * 60_000;  // idle trigger: 10 minutes, spec-suggested
 
 /**
  * multi-bank v2 (user-crowned B+mechanical-backstop, xiaoc-signed): bank-space metadata.
@@ -815,11 +815,11 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
   }
   // stream-memory v0.3 §3+§6: the TTL sweep — time-dimension closure of the verbatim
   // stream. Crypto-shredding, never file deletion; undistilled entries immortal;
-  // every shred loud. THP_STREAM_TTL_DAYS <= 0 (or 'never') = permanent retention,
+  // every shred loud. MNS_STREAM_TTL_DAYS <= 0 (or 'never') = permanent retention,
   // honestly inert. Swept at handler birth AND hourly — a short-lived host process
   // still gets its startup pass, a long-lived daemon converges continuously.
   if (homeDir) {
-    const ttlEnv = process.env.THP_STREAM_TTL_DAYS ?? '30';
+    const ttlEnv = process.env.MNS_STREAM_TTL_DAYS ?? '30';
     const ttlDays = ttlEnv === 'never' ? 0 : Number(ttlEnv);
     const sweepHome = homeDir;
     const runSweep = () => {
@@ -948,7 +948,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
       //     the generation; beaconForSession is a pure function of base+gen).
       // Fallback: no stream entries (pre-stream legacy bucket) → staging digests,
       // and nothing is consume-marked because there is nothing to consume.
-      const STREAM_INPUT_CHAR_CAP = Number(process.env.THP_STREAM_DISTILL_CHAR_CAP ?? 24000) || 24000;
+      const STREAM_INPUT_CHAR_CAP = Number(process.env.MNS_STREAM_DISTILL_CHAR_CAP ?? 24000) || 24000;
       let transcript = staging.transcriptOf(bucket);
       let streamInputEntryIds: string[] = [];
       let streamInputBeacon = '';
@@ -1032,7 +1032,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
                 // It stays unconsumed+immortal (never a silent abortion); the residue
                 // is documented: raise the cap or use stream-consume ceremony. No
                 // retry cost accrues because the bucket settles without it.
-                lines.push(`[turn ${e.turn_seq}] OMITTED: input cap exhausted by earlier turns — this turn never entered distillation, stays immortal-undistilled in the stream (operator paths: raise THP_STREAM_DISTILL_CHAR_CAP or stream-consume ceremony)]`);
+                lines.push(`[turn ${e.turn_seq}] OMITTED: input cap exhausted by earlier turns — this turn never entered distillation, stays immortal-undistilled in the stream (operator paths: raise MNS_STREAM_DISTILL_CHAR_CAP or stream-consume ceremony)]`);
                 continue;
               }
               const cut = content.user_msg.slice(0, remaining);
@@ -1771,7 +1771,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
             // cost never correctness, and the live-set sweep is the sweeping net regardless.
             try {
               if (target?.content && homeDir) {
-                const model = process.env.THP_MEMORY_EMBED_MODEL ?? 'text-embedding-3-small';
+                const model = process.env.MNS_MEMORY_EMBED_MODEL ?? 'text-embedding-3-small';
                 const cache = loadEmbedCache(homeDir, model);
                 const key = sha256Hex(`${target.content} ${(target.tags ?? []).join(' ')} ${target.category}`);
                 if (cache.vectors[key]) {
@@ -1972,7 +1972,7 @@ ${fenced}`,
             // beacons, capped and configurable. The cap is the closure: payload must
             // never grow with bank age (ever-growing family micro-reincarnation).
             if (ing.bucket_turns === 1) {
-              const cap = Number(process.env.THP_STREAM_PROJECTION_CAP ?? 20) || 20;
+              const cap = Number(process.env.MNS_STREAM_PROJECTION_CAP ?? 20) || 20;
               // xiaoc S6 rigid obligation: scan cost must be index-shaped, never
               // ciphertext-linear — the check-in hot path is cost-closed by the
               // digest index; full segment lines load ONLY for the capped final few.
@@ -2323,7 +2323,7 @@ export async function dispatchRpc(
       result: {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {}, prompts: {} },
-        serverInfo: { name: 'thp-memory', version: '0.1.0' },
+        serverInfo: { name: 'mns-memory', version: '0.1.0' },
       },
     };
   }

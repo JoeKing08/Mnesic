@@ -17,9 +17,9 @@ npm run build
 ```json
 {
   "mcpServers": {
-    "thp-memory": {
+    "mns-memory": {
       "command": "node",
-      "args": ["<repo>/dist/src/memory/mcp-server.js", "--home", "~/.thp-memory"]
+      "args": ["<repo>/dist/src/memory/mcp-server.js", "--home", "~/.mns-memory"]
     }
   }
 }
@@ -38,7 +38,7 @@ npm run build
       "matcher": "",
       "hooks": [{
         "type": "command",
-        "command": "node <repo>/dist/src/memory/inject-shim.js --home ~/.thp-memory"
+        "command": "node <repo>/dist/src/memory/inject-shim.js --home ~/.mns-memory"
       }]
     }]
   }
@@ -58,7 +58,7 @@ npm run build
   "matcher": "",
   "hooks": [{
     "type": "command",
-    "command": "node <repo>/dist/src/memory/distill-shim.js --home ~/.thp-memory"
+    "command": "node <repo>/dist/src/memory/distill-shim.js --home ~/.mns-memory"
   }]
 }]
 ```
@@ -66,9 +66,9 @@ npm run build
 **成本门**：必须配置提炼端点（OpenAI 兼容 chat completions）才会启用——未配置时钩子诚实静默零副作用：
 
 ```bash
-export THP_MEMORY_DISTILL_URL=https://api.openai.com/v1/chat/completions   # 或任何兼容端点
-export THP_MEMORY_DISTILL_KEY=sk-...
-export THP_MEMORY_DISTILL_MODEL=gpt-4o-mini   # 默认，可换
+export MNS_MEMORY_DISTILL_URL=https://api.openai.com/v1/chat/completions   # 或任何兼容端点
+export MNS_MEMORY_DISTILL_KEY=sk-...
+export MNS_MEMORY_DISTILL_MODEL=gpt-4o-mini   # 默认，可换
 ```
 
 语义约束（纲领 §11.6）：提炼产物是**模型推断非用户陈述**——自动带 `distilled` 标签可机审；提炼前先查重（同一事实不会被记两遍）；只提炼持久价值事实（偏好/决定/修复/方向），不记寒暄瞬态。实证状态：真 Claude Code 全链验证（2026-12-09）——写入落地/成本门/去重三性质逐项锁定。
@@ -78,9 +78,9 @@ export THP_MEMORY_DISTILL_MODEL=gpt-4o-mini   # 默认，可换
 默认检索是零依赖词面+单字域桥+关键重要性地板。有 embedding endpoint 时启用语义融合（max(lexical, semantic)）：
 
 ```bash
-export THP_MEMORY_EMBED_URL=https://api.openai.com/v1/embeddings
-export THP_MEMORY_EMBED_KEY=sk-...
-export THP_MEMORY_EMBED_MODEL=text-embedding-3-small  # 默认
+export MNS_MEMORY_EMBED_URL=https://api.openai.com/v1/embeddings
+export MNS_MEMORY_EMBED_KEY=sk-...
+export MNS_MEMORY_EMBED_MODEL=text-embedding-3-small  # 默认
 ```
 
 endpoint 故障时自动降级词面检索且**注入块头部显式标注** `[memory recall path: lexical_fallback]`——回忆质量下降永远可见，绝不静默。
@@ -115,7 +115,7 @@ endpoint 故障时自动降级词面检索且**注入块头部显式标注** `[m
 distiller 提炼写入默认只在「约定级」低于用户直述（distilled tag）。跑一次 operator 仪式后升级为**验证级**——scan 时可证明地区分，提炼物天花板 800 永不能骑关键地板（850）：
 
 ```bash
-node <repo>/dist/src/memory/delegate-init.js --home ~/.thp-memory --days 90
+node <repo>/dist/src/memory/delegate-init.js --home ~/.mns-memory --days 90
 ```
 
 产出 `<home>/delegate/`（子身份私钥+证书，0600 ACL）。distill-shim 自动拾取，无需改任何配置。90 天到期后重跑即可续期；吊销 = 在 trusted-keys 里把该设备标记 revoked（前向单向）。**委托私钥不要出现在不做提炼的机器上**——物理隔离即语义隔离。
@@ -145,12 +145,12 @@ node <repo>/dist/src/memory/delegate-init.js --home ~/.thp-memory --days 90
 ### 每 agent 一库+联邦（多 agent 协作集群）
 
 ```
-agent-a: --home ~/thp-agent-a    THP_MEMORY_BANKS=shared,a
-agent-b: --home ~/thp-agent-b    THP_MEMORY_BANKS=shared,b
+agent-a: --home ~/mns-agent-a    MNS_MEMORY_BANKS=shared,a
+agent-b: --home ~/mns-agent-b    MNS_MEMORY_BANKS=shared,b
 shared:  公共库（any agent 可读，写入走各自 sub-delegation 身份）
 ```
 
-- `THP_MEMORY_BANKS` 召回跨库联扫（`scanAcrossBanks`），写入仍单库——归属清晰
+- `MNS_MEMORY_BANKS` 召回跨库联扫（`scanAcrossBanks`），写入仍单库——归属清晰
 - 每个 agent 的 distiller 持**各自** delegate-init 证书：scan 时不仅知道「这是推断非直述」，还知道「这是哪个 agent 的推断」（`delegate_device_id` 在 cert 里）
 - 公共库的写入约定：只有 operator 直述或仪式确认的事实落 shared，agent 私有推断落自家库——这是约定级纪律，验证级执行靠 tier 帽值（owner_delegated 800 骑不了地板，骑地板的事实必然来自 operator）
 
@@ -205,7 +205,7 @@ human_authority。请把你的安全想象严格限制在这个边界内：这�
 
 记忆库只覆盖接入之后的新记忆——接入前的历史需要**你显式触发一次回填仪式**（charter 路径四）。形态：AI 自己当执行者，不是工具替你翻文件。
 
-在挂好 MCP 的会话里对 AI 说："执行 thp-memory 的 backfill prompt"（或直接调 prompts/get backfill 展开）。仪式是六步原子 checklist，弱模型也能机械执行：列出它能触及的记忆通道→逐通道逐条 memory_write（tag backfill+通道名）→逐通道汇报。server 侧容错兜底：重复自动吸收、格式错误回灌、信任帽防爆。
+在挂好 MCP 的会话里对 AI 说："执行 mns-memory 的 backfill prompt"（或直接调 prompts/get backfill 展开）。仪式是六步原子 checklist，弱模型也能机械执行：列出它能触及的记忆通道→逐通道逐条 memory_write（tag backfill+通道名）→逐通道汇报。server 侧容错兜底：重复自动吸收、格式错误回灌、信任帽防爆。
 
 **回填后必做**：核对带 backfill 标签的条目（用 memory_recall 检索），重要的条目逐一过 YES/NO 确认升级（见上节）——回填内容是 owner_delegated 推断级（帽 800），只有经你确认才升 owner_self 够格骑地板。这是设计不是麻烦：AI 自述的记忆不等于你说过的话。
 

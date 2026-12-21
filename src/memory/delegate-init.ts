@@ -9,7 +9,7 @@
  * from owner writes — the owner-local verification-grade trust demotion (F2 fix).
  *
  * Usage:
- *   node dist/src/memory/delegate-init.js --home ~/.thp-memory [--days 90] [--ceiling owner_delegated] [--confirm-high-ceiling]
+ *   node dist/src/memory/delegate-init.js --home ~/.mns-memory [--days 90] [--ceiling owner_delegated] [--confirm-high-ceiling]
  */
 
 import crypto from 'node:crypto';
@@ -329,7 +329,7 @@ export function loadDelegation(homeDir: string): {
 const invokedDirectly = process.argv[1]?.replace(/\\/g, '/').includes('memory/delegate-init');
 if (invokedDirectly) {
   const homeIdx = process.argv.indexOf('--home');
-  const home = homeIdx >= 0 ? process.argv[homeIdx + 1] : path.join(process.env.HOME ?? process.env.USERPROFILE ?? '.', '.thp-memory');
+  const home = homeIdx >= 0 ? process.argv[homeIdx + 1] : path.join(process.env.HOME ?? process.env.USERPROFILE ?? '.', '.mns-memory');
   const daysIdx = process.argv.indexOf('--days');
   const neverExpires = process.argv.includes('--never-expires');
   const days = daysIdx >= 0 ? Number(process.argv[daysIdx + 1]) : 90;

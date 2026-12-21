@@ -17,7 +17,7 @@ device identity 已有（`loadOrCreateDeviceIdentity(homeDir)`——mcp-server/d
 
 ## §3 拓扑与 peer 集
 
-首版拓扑：**显式 peer 清单**（operator 配置文件 `~/.thp-memory/federation.json`：`[{home/root, device_id, transport}]`）。peer 集与 pin 注册表的关系：peer 清单是**传输层寻址**（去哪找到对方），pin 注册表是**信任层准入**（来的东西信不信）。两者正交——`trustedDevices` 从 pin 注册表机械派生（loadTrustedDeviceKeys active 集），不是第二个手工清单（手工清单双写=漂移源）。
+首版拓扑：**显式 peer 清单**（operator 配置文件 `~/.mns-memory/federation.json`：`[{home/root, device_id, transport}]`）。peer 集与 pin 注册表的关系：peer 清单是**传输层寻址**（去哪找到对方），pin 注册表是**信任层准入**（来的东西信不信）。两者正交——`trustedDevices` 从 pin 注册表机械派生（loadTrustedDeviceKeys active 集），不是第二个手工清单（手工清单双写=漂移源）。
 传输首版：**共享文件系统目录**（每台机器一个 egress 目录，peer 的 ingress 即对方的 egress——本地多机与 mounted-share 场景直接覆盖；ssh/网络传输是 transport 接口背后的后续适配器，首版不发明）。transport 抽象为一个函数面：`pull(egressDir) -> frames`, `push(frames, egressDir)`。
 
 ## §3.5 per-bank 作用域（v0.2 round-1 咬②——沉默不是选项）

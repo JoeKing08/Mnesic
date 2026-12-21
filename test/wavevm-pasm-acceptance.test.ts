@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { canonicalJson, canonicalSha256, sha256Hex } from '../src/core/canonical.js';
 import { buildCheckpointArtifact } from '../src/core/batch-attestation.js';
-import { threadpassRegistry } from '../test/fixtures/harness/threadpass/registry.js';
+import { mnesicRegistry } from '../test/fixtures/harness/mnesic/registry.js';
 import { LocalOfflineEngine } from '../src/profile/local-offline/txn-engine.js';
 import { SCHEMA_VERSION, type JournalEventRecord } from '../src/core/types.js';
 import {
@@ -28,7 +28,7 @@ import {
 function engineFor(home: string) {
   return new LocalOfflineEngine({
     homeDir: home,
-    registry: threadpassRegistry()
+    registry: mnesicRegistry()
       .register(wavevmPageStatusType)
       .register(pasmCellObservationType)
       .register(wavevmPageOwnerCertifiedType)
@@ -119,7 +119,7 @@ function pageOwnerEvent(input: { page_id: string; owner_node_id: string; epoch: 
 }
 
 test('wavevm acceptance: migration stays pending until certified commit resolves it', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-wavevm-migration-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-wavevm-migration-'));
   try {
     const engine = engineFor(home);
     const txSpec = spec([
@@ -163,7 +163,7 @@ test('wavevm acceptance: hot path checkpoint proof blob is part of recovery clos
   // xiaoc 5r-r2: dangling refs are rejected at write time — the missing-blob case is now
   // post-commit object loss: commit with the blob, delete the object, then fsck.
   for (const includeBlob of [false, true]) {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), `thp-wavevm-hotpath-${includeBlob}-`));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), `mns-wavevm-hotpath-${includeBlob}-`));
     try {
       const engine = engineFor(home);
       const txSpec = spec([{
@@ -193,7 +193,7 @@ test('wavevm acceptance: hot path checkpoint proof blob is part of recovery clos
 });
 
 test('pasm acceptance: chunk conditional writes apply in version order and conflicts surface explicitly', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-pasm-chunk-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-pasm-chunk-'));
   try {
     const engine = engineFor(home);
     engine.executeTransaction('pasm_chunks', spec([
@@ -216,7 +216,7 @@ test('pasm acceptance: chunk conditional writes apply in version order and confl
 });
 
 test('pasm acceptance: asset transfer requires certificate and projects certified ownership', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-pasm-asset-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-pasm-asset-'));
   try {
     const engine = engineFor(home);
     const data = { asset_id: 'asset_1', to_owner: 'player_a', epoch: 1 };
@@ -249,8 +249,8 @@ test('pasm acceptance: asset transfer requires certificate and projects certifie
   }
 });
 
-test('heterogeneous falsification: threadpass coexists with wavevm/pasm without core modification', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-hetero-coexist-'));
+test('heterogeneous falsification: mnesic coexists with wavevm/pasm without core modification', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-hetero-coexist-'));
   try {
     const engine = engineFor(home);
     const out = engine.executeTransaction('wavevm_pages', spec([
@@ -275,7 +275,7 @@ test('heterogeneous falsification: threadpass coexists with wavevm/pasm without 
 });
 
 test('wavevm acceptance: ownership transfer advances epochs and stale owner writes are fenced', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-wavevm-fencing-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-wavevm-fencing-'));
   try {
     const engine = engineFor(home);
     const tx1 = chainedSpec([pageOwnerEvent({ page_id: 'page_1', owner_node_id: 'node_a', epoch: 1 })], 1, null);
@@ -316,7 +316,7 @@ test('wavevm acceptance: ownership transfer advances epochs and stale owner writ
 });
 
 test('wavevm acceptance: same-epoch divergent certificates quarantine instead of silently picking a side', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-wavevm-conflict-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-wavevm-conflict-'));
   try {
     const engine = engineFor(home);
     // Simulates the post-partition merge view: two divergent epoch-1 certificates for the same page
@@ -344,7 +344,7 @@ test('wavevm acceptance: same-epoch divergent certificates quarantine instead of
 });
 
 test('wavevm acceptance: failover commit without certificate evidence is rejected', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-wavevm-failover-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-wavevm-failover-'));
   try {
     const engine = engineFor(home);
     const tx = chainedSpec([{ type: 'wavevm:page_status', page_id: 'page_f', state: 'dirty' }], 1, null);
@@ -363,7 +363,7 @@ test('wavevm acceptance: failover commit without certificate evidence is rejecte
 });
 
 test('pasm acceptance: cell tick projection never regresses under out-of-order replay', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-pasm-tick-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-pasm-tick-'));
   try {
     const engine = engineFor(home);
     const tx1 = chainedSpec([{ type: 'pasm:cell_observation', cell_id: 'cell_t', tick: 9 }], 1, null);
@@ -391,7 +391,7 @@ test('pasm acceptance: cell tick projection never regresses under out-of-order r
 });
 
 test('pasm acceptance: saga mid-crash stays pending and compensation preserves step history', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-pasm-saga-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-pasm-saga-'));
   try {
     const engine = engineFor(home);
     const tx1 = chainedSpec([
@@ -453,7 +453,7 @@ test('fsck deep-verifies batch proof blobs: faithful audit trail passes, forged 
 
   // positive: faithful blob passes deep verification through the live fsck path
   {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-fsck-proofblob-ok-'));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-fsck-proofblob-ok-'));
     try {
       const engine = engineFor(home);
       const txSpec = spec([{
@@ -477,7 +477,7 @@ test('fsck deep-verifies batch proof blobs: faithful audit trail passes, forged 
 
   // negative: forged merkle_nodes (tree does not recompute to the stored nodes) fail closed
   {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-fsck-proofblob-bad-'));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-fsck-proofblob-bad-'));
     try {
       const engine = engineFor(home);
       const blob = JSON.parse(Buffer.from(artifact.proof_blob_bytes).toString('utf8'));

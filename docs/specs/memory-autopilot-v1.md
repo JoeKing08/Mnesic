@@ -32,7 +32,7 @@ generation: 纲领蜕变 capstone——本文是**实现总结**不是纲领。�
 - **幂等去重**：同 session 同 `turn_seq` 重复摄入机械丢弃，永不铸孪生——锁：`S2-L6`
 - **缺口检测**：`turn_seq` 跳号在蒸馏输入内呈现为 GAP-HONESTY 标注——缺席永不静默——锁：`R2-L1`
 - **verbatim 存储**：`user_msg` 逐字落流水标 `verbatim:true`，digest-only 诚实降级标注——锁：`S2-L5`
-- **beacon 签发**：check-in 签发 `thp-sid-<32hex>`，同代际重发一致——锁：`S2-L4`
+- **beacon 签发**：check-in 签发 `mns-sid-<32hex>`，同代际重发一致——锁：`S2-L4`
 - **写联锁**：无 beacon 写入拒绝+教修复；伪造格式正确未签发 beacon 同等死；update 同谓词——锁：`S2-L1`、`S2-L3`；合法 beacon 通过且归因永不抬升信任——锁：`S2-L2`
 - **settled 拒绝**：distillation 完成的代际写入被拒+教重新 check-in——锁：`R9-L1`
 - **accept-and-defer**：distillation in-flight 期间写入接受落盘，straggler 由 re-arm 窗口消费——锁：`R11-L1`
@@ -46,7 +46,7 @@ generation: 纲领蜕变 capstone——本文是**实现总结**不是纲领。�
 
 ### 2.2 纪律层
 
-`thp-memory` SKILL.md 一份通吃全宿主（仓库 `skills/thp-memory/`），分发到各宿主指令通道。——推断：skill 内容约束力属宿主合作度，无 probe 形态，诚实承认。
+`mns-memory` SKILL.md 一份通吃全宿主（仓库 `skills/mns-memory/`），分发到各宿主指令通道。——推断：skill 内容约束力属宿主合作度，无 probe 形态，诚实承认。
 
 ### 2.3 宿主适配层
 

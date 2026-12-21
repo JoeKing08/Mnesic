@@ -27,11 +27,11 @@ test('wave-3: entity annotation live in rrf mode — gate machinery not dead cod
 });
 
 test('wave-3: hop-2 chain completion in rrf mode — anchor guarantee passes chained entries', () => {
-  // chain: query names 寒假 → bridge memory carries 寒假+threadpass → tail memory carries
-  // threadpass only. Pre-fix the tail never surfaced in rrf mode (expansion dead).
+  // chain: query names 寒假 → bridge memory carries 寒假+mnesic → tail memory carries
+  // mnesic only. Pre-fix the tail never surfaced in rrf mode (expansion dead).
   const entries = [
-    mem('bridge', '寒假期间的project进展', ['寒假', 'threadpass']),
-    mem('tail', '那个技术方案的存储层设计', ['threadpass']),
+    mem('bridge', '寒假期间的project进展', ['寒假', 'mnesic']),
+    mem('tail', '那个技术方案的存储层设计', ['mnesic']),
     mem('noise1', '完全无关的天气记录天天天晴', []),
     mem('noise2', '更多无关内容吃饭睡觉', []),
   ];

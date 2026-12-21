@@ -1,13 +1,13 @@
 # 会话生命周期、协调日志与灾难恢复规范
 
-归属层级：`Pure Core` 状态机与 `Local-Offline Profile` / ThreadPass 领域映射协同规范（`src/core/state-machine.ts`、`src/apps/threadpass/projections.ts`、`src/apps/threadpass/registry.ts`、`src/apps/threadpass/shell/service.ts`）。
+归属层级：`Pure Core` 状态机与 `Local-Offline Profile` / Mnesic 领域映射协同规范（`src/core/state-machine.ts`、`src/apps/mnesic/projections.ts`、`src/apps/mnesic/registry.ts`、`src/apps/mnesic/shell/service.ts`）。
 适用范围：定义协作空间协调权威（Main）指定、Coordinator Journal 状态机、Escrow 派发授权链与撤销、子流失联恢复与野生收编、活跃宿主窗口迁移及灾难恢复。
 
-类型记号约定：正文中的 `coordinator_designated`、`grant_issued`、`notify_receipt` 等简写分别对应线格式中的全限定 `core:` / `threadpass:` 类型；实现与跨文档接口必须以 Registry 的全限定名为准。
+类型记号约定：正文中的 `coordinator_designated`、`grant_issued`、`notify_receipt` 等简写分别对应线格式中的全限定 `core:` / `mnesic:` 类型；实现与跨文档接口必须以 Registry 的全限定名为准。
 
 ## 1. 逻辑主会话与协调权威指定
 
-- 在 Core 中，每个 `space_id` 拥有一条由 `coordinator_designated` Journal 事件锚定的 `coordinator_lineage_id`（ThreadPass 应用层称为 `main_stream_id` / 逻辑主会话 `thp` Main）。
+- 在 Core 中，每个 `space_id` 拥有一条由 `coordinator_designated` Journal 事件锚定的 `coordinator_lineage_id`（Mnesic 应用层称为 `main_stream_id` / 逻辑主会话 `mns` Main）。
 - 任何外部宿主客户端（IDE / CLI / Web）里的原生会话记录只是当前阶段的工作副本，不因包含最新字节而自动成为逻辑主会话；更换模型或窗口替换的是值班的“当前主 Agent”，底层延续的仍是同一条 `coordinator_lineage_id`。
 - **唯一性不变量**：同一 `space_id` 下若离线并发出现指向不同 `coordinator_lineage_id` 的多条 `coordinator_designated` 事件，`projectJournalState` 产出阻断冲突 `coordinator_designation_conflict`，交由显式裁决处理，不按时间戳静默覆盖。
 
@@ -79,7 +79,7 @@
 ## 6. 灾难恢复与独立副本诚实标注
 
 - 仅当已提交 Journal、历史分片、Manifest/终结证书与必需 `approved` Blob 已复制到独立故障域并通过校验时，状态方可标为 `disaster_redundant`；单机落盘诚实标为 `local_committed`。
-- 主数据库 `state.sqlite` 丢失或损坏时，执行 `thp fsck --rebuild` 从不可变归档重建全部投影与派生索引；若设备级 `confirmation-nonces.sqlite` 丢失，须对相关各 `space_id` 分别执行 `fsck --rebuild` 以回填全部已消费确认凭证。
+- 主数据库 `state.sqlite` 丢失或损坏时，执行 `mns fsck --rebuild` 从不可变归档重建全部投影与派生索引；若设备级 `confirmation-nonces.sqlite` 丢失，须对相关各 `space_id` 分别执行 `fsck --rebuild` 以回填全部已消费确认凭证。
 
 ## 7. 生命周期观测、恢复与复活对账的产品化流程
 
@@ -104,9 +104,9 @@ Core 的 `projectLifecycle` 只提供确定性状态判定；应用层必须把�
 
 应用层推荐流程：
 
-1. **观察（observe）**：`thp lifecycle observe <stream> --state suspected_unavailable --evidence <text|file>` 只追加观测，不改变谱系身份。
-2. **核对（triage）**：`thp lifecycle status <stream>` 展示极大前沿、证据、最近一次已提交锚点、宿主 locator 与是否仍有活跃窗口。
-3. **恢复（recover）**：用户显式执行 `thp recover <stream>` 时才基于最后已验证锚点或 dispatch capsule 创建 `recovery_lineage`。恢复事务必须同时写入：
+1. **观察（observe）**：`mns lifecycle observe <stream> --state suspected_unavailable --evidence <text|file>` 只追加观测，不改变谱系身份。
+2. **核对（triage）**：`mns lifecycle status <stream>` 展示极大前沿、证据、最近一次已提交锚点、宿主 locator 与是否仍有活跃窗口。
+3. **恢复（recover）**：用户显式执行 `mns recover <stream>` 时才基于最后已验证锚点或 dispatch capsule 创建 `recovery_lineage`。恢复事务必须同时写入：
    - 新谱系初始锚点与 `recovery_record`；
    - `recovery_of`、原谱系固定锚点、使用的 input dependencies；
    - Journal `recovery_recorded`；
@@ -126,7 +126,7 @@ Core 的 `projectLifecycle` 只提供确定性状态判定；应用层必须把�
 
 ## 8. `disaster_redundant` 证据模型
 
-`disaster_redundant` 不是调用方自填 checkbox，而是由副本证据推导出的状态。证据对象必须是不可变、可哈希、可独立校验的 artifact；若选择进入规范历史，应注册为通用 `core:durability_evidence` 控制记录（Profile 特定报告细节放入其 `profile_evidence` 子对象），不得以 ThreadPass 业务类型冒充通用灾备事实。无论采用控制记录还是独立审计 artifact，至少包含：
+`disaster_redundant` 不是调用方自填 checkbox，而是由副本证据推导出的状态。证据对象必须是不可变、可哈希、可独立校验的 artifact；若选择进入规范历史，应注册为通用 `core:durability_evidence` 控制记录（Profile 特定报告细节放入其 `profile_evidence` 子对象），不得以 Mnesic 业务类型冒充通用灾备事实。无论采用控制记录还是独立审计 artifact，至少包含：
 
 | 字段 | 要求 |
 | --- | --- |
@@ -159,7 +159,7 @@ Release Gate 的语义是 fail-closed 的写入闸：操作者要求灾备冗余
 
 声明灾难恢复能力前必须至少执行一次演练：
 
-1. 在干净 `THREADPASS_HOME` 或干净设备导入副本；
+1. 在干净 `MNESIC_HOME` 或干净设备导入副本；
 2. 不复制 `state.sqlite` / 私钥 / 本机 nonce DB；
 3. 钉入必要的源设备公钥后执行 `fsck --rebuild`；
 4. 验证锚点、Journal、投影、必需 Blob 与确认 nonce 回填结果；

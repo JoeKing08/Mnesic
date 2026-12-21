@@ -26,7 +26,7 @@ test('S1-L1 write then restart-recall: verbatim is byte-exact across store insta
   const home = freshHome();
   const s1 = new StreamStore(home);
   const entry = s1.append({
-    beacon: 'thp-sid-testbeacon01',
+    beacon: 'mns-sid-testbeacon01',
     turn_seq: 1,
     user_msg: '逐字测试：钴蓝色的狐狸在月明中跳跃 🦊',
     ai_reply: '逐字回复：收到，已记录。',
@@ -34,7 +34,7 @@ test('S1-L1 write then restart-recall: verbatim is byte-exact across store insta
   });
   // restart: a NEW store instance over the same home — no shared memory
   const s2 = new StreamStore(home);
-  const entries = s2.entriesOf('thp-sid-testbeacon01');
+  const entries = s2.entriesOf('mns-sid-testbeacon01');
   assert.equal(entries.length, 1);
   const back = s2.readVerbatim(entries[0]);
   assert.equal(back.user_msg, '逐字测试：钴蓝色的狐狸在月明中跳跃 🦊');
@@ -47,14 +47,14 @@ test('S1-L1 write then restart-recall: verbatim is byte-exact across store insta
 test('S1-L2 crypto-shredding: shredded key makes ciphertext permanently undecryptable — loudly', () => {
   const home = freshHome();
   const s = new StreamStore(home);
-  const entry = s.append({ beacon: 'thp-sid-shred01', turn_seq: 1, user_msg: 'ephemeral secret turn', verbatim: true });
+  const entry = s.append({ beacon: 'mns-sid-shred01', turn_seq: 1, user_msg: 'ephemeral secret turn', verbatim: true });
   // control: readable before shred
   assert.equal(s.readVerbatim(entry).user_msg, 'ephemeral secret turn');
   assert.equal(s.shredKey(entry.entry_id), true);
   // after shred: typed loud error, never silent empty
   assert.throws(() => s.readVerbatim(entry), (e) => e instanceof StreamKeyMissingError);
   // ciphertext bytes still exist in the segment (immutable history) — but they are noise
-  const entries = s.entriesOf('thp-sid-shred01');
+  const entries = s.entriesOf('mns-sid-shred01');
   assert.equal(entries.length, 1, 'segment line survives — destruction is key-shaped, not file-shaped');
   // idempotent second shred
   assert.equal(s.shredKey(entry.entry_id), false);
@@ -63,13 +63,13 @@ test('S1-L2 crypto-shredding: shredded key makes ciphertext permanently undecryp
 test('S1-L3 cross-process truth: a process that never saw the write reads verbatim from disk alone', () => {
   const home = freshHome();
   const s = new StreamStore(home);
-  const entry = s.append({ beacon: 'thp-sid-xproc1', turn_seq: 7, user_msg: 'cross-process sentinel xqz-4482', verbatim: true });
+  const entry = s.append({ beacon: 'mns-sid-xproc1', turn_seq: 7, user_msg: 'cross-process sentinel xqz-4482', verbatim: true });
   // independent reader process: node -e evaluating against compiled dist
   const distStore = path.resolve('dist/src/memory/stream-store.js').replace(/\\/g, '/');
   const script = `
     import('file:///${distStore}').then(({StreamStore}) => {
       const st = new StreamStore(${JSON.stringify(home.replace(/\\/g, '/'))});
-      const es = st.entriesOf('thp-sid-xproc1');
+      const es = st.entriesOf('mns-sid-xproc1');
       if (es.length !== 1) { console.error('entries:' + es.length); process.exit(2); }
       const v = st.readVerbatim(es[0]);
       console.log(v.user_msg);
@@ -83,18 +83,18 @@ test('S1-L3 cross-process truth: a process that never saw the write reads verbat
 test('S1-L4 verbatim:false degrade marker survives round-trip honestly', () => {
   const home = freshHome();
   const s = new StreamStore(home);
-  s.append({ beacon: 'thp-sid-degrade1', turn_seq: 1, user_msg: 'digest-only legacy content', verbatim: false });
-  const entries = new StreamStore(home).entriesOf('thp-sid-degrade1');
+  s.append({ beacon: 'mns-sid-degrade1', turn_seq: 1, user_msg: 'digest-only legacy content', verbatim: false });
+  const entries = new StreamStore(home).entriesOf('mns-sid-degrade1');
   assert.equal(entries[0].verbatim, false, 'degraded input must carry its dishonesty boundary explicitly');
 });
 
 test('S1-L5 per-entry consumption waterline: marking one never touches siblings', () => {
   const home = freshHome();
   const s = new StreamStore(home);
-  const a = s.append({ beacon: 'thp-sid-consume1', turn_seq: 1, user_msg: 'turn one', verbatim: true });
-  const b = s.append({ beacon: 'thp-sid-consume1', turn_seq: 2, user_msg: 'turn two', verbatim: true });
+  const a = s.append({ beacon: 'mns-sid-consume1', turn_seq: 1, user_msg: 'turn one', verbatim: true });
+  const b = s.append({ beacon: 'mns-sid-consume1', turn_seq: 2, user_msg: 'turn two', verbatim: true });
   assert.equal(s.markConsumed(a.entry_id, a.beacon), true);
-  const entries = s.entriesOf('thp-sid-consume1');
+  const entries = s.entriesOf('mns-sid-consume1');
   const ea = entries.find((e) => e.entry_id === a.entry_id)!;
   const eb = entries.find((e) => e.entry_id === b.entry_id)!;
   assert.ok(ea.consumed_at !== null, 'marked entry carries consumption timestamp — its TTL clock may start');
@@ -102,21 +102,21 @@ test('S1-L5 per-entry consumption waterline: marking one never touches siblings'
   // idempotent re-mark does not rewrite the timestamp
   const firstStamp = ea.consumed_at;
   s.markConsumed(a.entry_id, a.beacon);
-  const again = s.entriesOf('thp-sid-consume1').find((e) => e.entry_id === a.entry_id)!;
+  const again = s.entriesOf('mns-sid-consume1').find((e) => e.entry_id === a.entry_id)!;
   assert.equal(again.consumed_at, firstStamp);
 });
 
 test('S1-L6 scan aggregation: entries across beacons enumerate without cross-contamination', () => {
   const home = freshHome();
   const s = new StreamStore(home);
-  s.append({ beacon: 'thp-sid-alpha1', turn_seq: 1, user_msg: 'alpha turn', verbatim: true });
-  s.append({ beacon: 'thp-sid-beta1', turn_seq: 1, user_msg: 'beta turn', verbatim: true });
+  s.append({ beacon: 'mns-sid-alpha1', turn_seq: 1, user_msg: 'alpha turn', verbatim: true });
+  s.append({ beacon: 'mns-sid-beta1', turn_seq: 1, user_msg: 'beta turn', verbatim: true });
   const all = s.scanAll();
   assert.equal(all.length, 2);
   const beacons = new Set(all.map((e) => e.beacon));
-  assert.deepEqual([...beacons].sort(), ['thp-sid-alpha1', 'thp-sid-beta1']);
+  assert.deepEqual([...beacons].sort(), ['mns-sid-alpha1', 'mns-sid-beta1']);
   // beacon-attributed exact slice: alpha segment contains only alpha
-  const alpha = s.entriesOf('thp-sid-alpha1');
+  const alpha = s.entriesOf('mns-sid-alpha1');
   assert.equal(alpha.length, 1);
   assert.equal(s.readVerbatim(alpha[0]).user_msg, 'alpha turn');
 });
@@ -126,19 +126,19 @@ test('S1-L7 idempotency anchor: duplicate (beacon,turn_seq) returns first entry,
   // is the mechanical dedup key. A retry after network failure must not duplicate the turn.
   const home = freshHome();
   const s = new StreamStore(home);
-  const input = { beacon: 'thp-sid-idem1', turn_seq: 3, user_msg: 'retry-sensitive turn', verbatim: true };
+  const input = { beacon: 'mns-sid-idem1', turn_seq: 3, user_msg: 'retry-sensitive turn', verbatim: true };
   const first = s.append(input);
   const retry = s.append(input);
   assert.equal(retry.entry_id, first.entry_id, 'idempotent return of the original entry — no twin minted');
-  assert.equal(s.entriesOf('thp-sid-idem1').length, 1, 'segment carries exactly one line');
+  assert.equal(s.entriesOf('mns-sid-idem1').length, 1, 'segment carries exactly one line');
   // divergent content at the same (beacon,turn_seq) ALSO collapses to the first —
   // the server cannot arbitrate client truth; the first write wins honestly and loudly
   // in audit (the turn_seq collision itself is the anomaly evidence).
   const divergent = s.append({ ...input, user_msg: 'tampered retry content' });
   assert.equal(divergent.entry_id, first.entry_id);
-  assert.equal(s.readVerbatim(s.entriesOf('thp-sid-idem1')[0]).user_msg, 'retry-sensitive turn', 'first write wins — immutable');
+  assert.equal(s.readVerbatim(s.entriesOf('mns-sid-idem1')[0]).user_msg, 'retry-sensitive turn', 'first write wins — immutable');
   // a DIFFERENT turn_seq mints normally
   const next = s.append({ ...input, turn_seq: 4 });
   assert.notEqual(next.entry_id, first.entry_id);
-  assert.equal(s.entriesOf('thp-sid-idem1').length, 2);
+  assert.equal(s.entriesOf('mns-sid-idem1').length, 2);
 });

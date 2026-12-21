@@ -9,7 +9,7 @@ import { MemoryBank } from '../src/memory/bank.js';
 import { memoryRegistry } from '../src/memory/schema.js';
 
 function homeOf(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-attest-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-attest-${label}-`));
 }
 
 const CLI = path.join(process.cwd(), 'dist', 'src', 'memory', 'memory-sync.js');

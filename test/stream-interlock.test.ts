@@ -32,12 +32,12 @@ function setup(home: string): { handler: Handler; bank: MemoryBank; staging: Tur
 }
 
 function tempHome(tag: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-si-${tag}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-si-${tag}-`));
 }
 
 async function checkinBeacon(handler: Handler): Promise<string> {
   const r = await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'check-in' });
-  const m = /beacon: (thp-sid-[0-9a-f]{32})/.exec(r.content[0]?.text ?? '');
+  const m = /beacon: (mns-sid-[0-9a-f]{32})/.exec(r.content[0]?.text ?? '');
   assert.ok(m, `memory_turn must carry the issued beacon: ${(r.content[0]?.text ?? '').slice(0, 200)}`);
   return m[1]!;
 }
@@ -54,7 +54,7 @@ test('S2-L1: memory_write without beacon refused loudly, ledger untouched; forge
     // forged beacon: correct format but never issued — the ledger is authoritative
     const forged = await handler('memory_write', {
       content: 'forged attribution', category: 'fact', importance: 300,
-      beacon: 'thp-sid-' + 'f'.repeat(32),
+      beacon: 'mns-sid-' + 'f'.repeat(32),
     });
     assert.equal(forged.isError, true, 'well-formed but unissued beacon is forgery — refused');
     assert.equal(bank.scan({}).length, 0, 'forged write never reaches the ledger');
@@ -108,7 +108,7 @@ test('S2-L4: beacon issuance at check-in — stable per generation, re-issued id
     const { handler } = setup(home);
     const b1 = await checkinBeacon(handler);
     const r2 = await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'second turn' });
-    const m2 = /beacon: (thp-sid-[0-9a-f]{32})/.exec(r2.content[0]?.text ?? '');
+    const m2 = /beacon: (mns-sid-[0-9a-f]{32})/.exec(r2.content[0]?.text ?? '');
     assert.equal(m2?.[1], b1, 'same session generation re-issues the SAME beacon — permanent per session');
     // ledger agrees
     const rec = beaconForSession(home, 'stdio-local', 1);
@@ -171,7 +171,7 @@ test('S2-L7: cross-session projection — a new session check-in surfaces prior 
     for (const b of buckets.values()) b.last_seen = new Date(Date.now() - 11 * 60_000).toISOString();
     const r = await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'new session opening', user_msg: '第二节会话开场白' });
     const text = r.content[0]?.text ?? '';
-    const m2 = /beacon: (thp-sid-[0-9a-f]{32})/.exec(text);
+    const m2 = /beacon: (mns-sid-[0-9a-f]{32})/.exec(text);
     assert.ok(m2, 'session 2 gets its own beacon');
     assert.notEqual(m2![1], b1, 'new generation — new beacon');
     assert.match(text, /stream projection/, 'check-in carries the cross-session projection block');
@@ -297,7 +297,7 @@ test('S5-L3: consumption wiring — distillation completion starts per-entry TTL
   const home = tempHome('s5l3');
   try {
     const { handler } = setup(home);
-    process.env.THP_MEMORY_DISTILL_URL = '';  // disabled — distiller settles 'disabled' honest, still markDistilled
+    process.env.MNS_MEMORY_DISTILL_URL = '';  // disabled — distiller settles 'disabled' honest, still markDistilled
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'd1', user_msg: 'turn one verbatim' });
     await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'd2', user_msg: 'turn two verbatim' });
     await handler('memory_close', { final_reply_digest: 'done' });
@@ -308,10 +308,10 @@ test('S5-L3: consumption wiring — distillation completion starts per-entry TTL
     for (const e of entries) {
       assert.ok(e.consumed_at !== null, `entry turn ${e.turn_seq} must carry the consumption watermark after distillation completion — got null`);
     }
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
   }
 });
 
@@ -547,7 +547,7 @@ test('MIG-L1: distiller input rides stream verbatim — digest ceiling demoted t
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   const port = (sink.address() as { port: number }).port;
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
     const { handler } = setup(home);
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'digest-of-verbatim-turn', user_msg: 'VERBATIM-CANARY the user said this exact sentence' });
     await handler('memory_close', { final_reply_digest: 'done' });
@@ -556,7 +556,7 @@ test('MIG-L1: distiller input rides stream verbatim — digest ceiling demoted t
     assert.ok(capturedPrompt.includes('VERBATIM-CANARY'), 'the verbatim stream content rides the distiller input — migration real, not digest shadow');
     assert.ok(!capturedPrompt.includes('digest-of-verbatim-turn') || capturedPrompt.includes('VERBATIM-CANARY'), 'verbatim preferred even where digest differs');
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -578,9 +578,9 @@ test('MIG-L2 (round-1 green): single over-cap entry is TRUNCATED into the input 
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   const port = (sink.address() as { port: number }).port;
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
     // cap 400: turn 1 small fits whole; turn 2 is a single 3000-char entry — over cap alone
-    process.env.THP_STREAM_DISTILL_CHAR_CAP = '400';
+    process.env.MNS_STREAM_DISTILL_CHAR_CAP = '400';
     const { handler } = setup(home);
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'small', user_msg: 'small turn' });
     await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'big', user_msg: 'Y'.repeat(3000) });
@@ -596,8 +596,8 @@ test('MIG-L2 (round-1 green): single over-cap entry is TRUNCATED into the input 
     // round-1 green condition 2: consumption proceeds — TTL clock starts, no livelock immortality
     assert.ok(t2.consumed_at !== null, 'over-cap entry consume-marked after riding truncated input — livelock dead, TTL clock started');
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
-    delete process.env.THP_STREAM_DISTILL_CHAR_CAP;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
+    delete process.env.MNS_STREAM_DISTILL_CHAR_CAP;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -617,8 +617,8 @@ test('MIG-L2b: distilled products carry truncated-input provenance when the inpu
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   const port = (sink.address() as { port: number }).port;
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
-    process.env.THP_STREAM_DISTILL_CHAR_CAP = '400';
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.MNS_STREAM_DISTILL_CHAR_CAP = '400';
     const { handler, bank } = setup(home);
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'big', user_msg: 'Z'.repeat(3000) });
     await handler('memory_close', { final_reply_digest: 'done' });
@@ -634,8 +634,8 @@ test('MIG-L2b: distilled products carry truncated-input provenance when the inpu
     assert.ok(hit, 'distilled memory recallable');
     assert.ok((hit!.tags ?? []).includes('truncated-input'), `distilled product of a clipped input carries truncated-input provenance — loss traceable, never silent; got tags ${JSON.stringify(hit!.tags)}`);
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
-    delete process.env.THP_STREAM_DISTILL_CHAR_CAP;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
+    delete process.env.MNS_STREAM_DISTILL_CHAR_CAP;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -680,7 +680,7 @@ test('R2-L1 (round-2 green): turn_seq discontinuity surfaces as GAP-HONESTY insi
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   const port = (sink.address() as { port: number }).port;
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
     const { handler } = setup(home);
     // turns 1,2,4,5 — turn 3 never arrives (crash-before-append simulation)
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'd1', user_msg: 'turn one' });
@@ -693,7 +693,7 @@ test('R2-L1 (round-2 green): turn_seq discontinuity surfaces as GAP-HONESTY insi
     assert.ok(capturedPrompt.includes('GAP-HONESTY'), 'gap honesty line present in the distiller input');
     assert.ok(capturedPrompt.includes('turn(s) 3') || capturedPrompt.includes('turn(s) 3'.replace(' ', 's')), `the absent turn is named exactly — got: ${capturedPrompt.slice(0, 200)}`);
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -705,14 +705,14 @@ test('R2-L2 (round-2 self-attack green): beacon ledger cached — repeated inter
     const { beaconForSession, isLegalBeacon, invalidateBeaconCache } = await import('../src/memory/beacons.js');
     const b = beaconForSession(home, 'stdio-local', 1).beacon;
     assert.ok(isLegalBeacon(home, b), 'legal beacon validates');
-    assert.ok(!isLegalBeacon(home, 'thp-sid-' + '0'.repeat(32)), 'forged beacon rejected');
+    assert.ok(!isLegalBeacon(home, 'mns-sid-' + '0'.repeat(32)), 'forged beacon rejected');
     // cache correctness across issuance: a second generation minted after caching must validate
     const b2 = beaconForSession(home, 'stdio-local', 2).beacon;
     assert.ok(isLegalBeacon(home, b2), 'post-cache issuance validates — cache invalidation on append correct');
     // external-surgery visibility: append a foreign record directly, cache must see it via mtime
     const fs2 = await import('node:fs');
     const path2 = await import('node:path');
-    const foreign = { beacon: 'thp-sid-' + 'f'.repeat(32), session_base: 'external', generation: 1, issued_at: new Date().toISOString() };
+    const foreign = { beacon: 'mns-sid-' + 'f'.repeat(32), session_base: 'external', generation: 1, issued_at: new Date().toISOString() };
     fs2.appendFileSync(path2.join(home, 'stream-beacons.jsonl'), JSON.stringify(foreign) + '\n');
     // ensure mtime advances (filesystems with coarse granularity)
     await new Promise((r) => setTimeout(r, 30));
@@ -956,7 +956,7 @@ test('R5-L1 (round-5 green): out-of-order arrival — evidence first, key later,
     const identity = loadOrCreateDeviceIdentity(home);
     const fakeEntryId = 'se-outoforder01';
     const artifact = mintStreamForgetEvidence(home, identity, [
-      { entry_id: fakeEntryId, beacon: 'thp-sid-aaaaaaaabbbbbbbbccccccccddddee01', consumed_at: new Date(Date.now() - 40 * 24 * 3600_000).toISOString() },
+      { entry_id: fakeEntryId, beacon: 'mns-sid-aaaaaaaabbbbbbbbccccccccddddee01', consumed_at: new Date(Date.now() - 40 * 24 * 3600_000).toISOString() },
     ]);
     assert.ok(artifact, 'evidence minted');
     // step 2: first enforcement pass — executes on empty set (key absent), exactly the attack's premise
@@ -992,7 +992,7 @@ test('R6-L2 (round-6 green): revoked device death sentences NEVER execute — re
     loadOrCreateDeviceIdentity(homeB);
     const victimId = 'se-revoketest01';
     const artifact = mintStreamForgetEvidence(homeA, idA, [
-      { entry_id: victimId, beacon: 'thp-sid-aaaaaaaabbbbbbbbccccccccddddee02', consumed_at: new Date().toISOString() },
+      { entry_id: victimId, beacon: 'mns-sid-aaaaaaaabbbbbbbbccccccccddddee02', consumed_at: new Date().toISOString() },
     ]);
     assert.ok(artifact);
     // peer B pins A active — evidence admissible in peacetime
@@ -1045,8 +1045,8 @@ test('R8-L1 (round-8 green): unconsumed-first assembly — fresh turns never los
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   const port = (sink.address() as { port: number }).port;
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
-    process.env.THP_STREAM_DISTILL_CHAR_CAP = '500';
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.MNS_STREAM_DISTILL_CHAR_CAP = '500';
     const { handler } = setup(home);
     // turn 1: big already-consumed entry — plant it, then consume it via ceremony path
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'big-old', user_msg: 'O'.repeat(350) });
@@ -1068,8 +1068,8 @@ test('R8-L1 (round-8 green): unconsumed-first assembly — fresh turns never los
     const t2 = entries.find((x) => x.turn_seq === 2)!;
     assert.ok(t2.consumed_at !== null, 'fresh turn consumed after riding input');
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
-    delete process.env.THP_STREAM_DISTILL_CHAR_CAP;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
+    delete process.env.MNS_STREAM_DISTILL_CHAR_CAP;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -1109,7 +1109,7 @@ test('R9-L1 (round-9 green): settled beacon writes refused with repair teaching 
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   const port = (sink.address() as { port: number }).port;
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
     const { handler } = setup(home);
     // live write accepted first (grace: unsettled generation joins pending distillation)
     const checkin = await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'opening turn', user_msg: 'opening turn content' });
@@ -1133,7 +1133,7 @@ test('R9-L1 (round-9 green): settled beacon writes refused with repair teaching 
     assert.ok(!entries.some((e) => e.turn_seq > 0 && new StreamStore(home).readVerbatim(e).user_msg.includes('late arrival')),
       'no zombie content in the dead generation');
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -1156,8 +1156,8 @@ test('R11-L1 (round-10+11 composed green): mid-distillation writes accepted-and-
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   const port = (sink.address() as { port: number }).port;
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
-    process.env.THP_MEMORY_TURN_RHYTHM = '1'; // distillation fires after the first turn, mid-session
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.MNS_MEMORY_TURN_RHYTHM = '1'; // distillation fires after the first turn, mid-session
     const { handler } = setup(home);
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'opening', user_msg: 'opening content' });
     const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
@@ -1183,8 +1183,8 @@ test('R11-L1 (round-10+11 composed green): mid-distillation writes accepted-and-
     const post = await handler('memory_write', { content: 'post-settle arrival', importance: 300, beacon });
     assert.ok(String(typeof post === 'string' ? post : JSON.stringify(post)).includes('settled'), 'post-settlement write refused as settled');
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
-    delete process.env.THP_MEMORY_TURN_RHYTHM;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_TURN_RHYTHM;
     releaseDistill();
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
@@ -1207,7 +1207,7 @@ test('R12-L1 (round-12 green): close-origin final reply digest reaches the disti
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   const port = (sink.address() as { port: number }).port;
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
     const { handler } = setup(home);
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'q', user_msg: 'user question content' });
     await handler('memory_close', { final_reply_digest: 'FINAL-CANARY assistant closing summary' });
@@ -1215,7 +1215,7 @@ test('R12-L1 (round-12 green): close-origin final reply digest reaches the disti
     assert.ok(captured.includes('FINAL-CANARY'), 'close-origin final digest rides the distiller input — cross-face migration drops nothing');
     assert.ok(captured.includes('digest-grade never verbatim'), 'close content honestly annotated as digest-grade');
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -1237,8 +1237,8 @@ test('R13-L1 (round-13 green): parse_error counts per-entry; entries at the fail
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   const port = (sink.address() as { port: number }).port;
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
-    process.env.THP_MEMORY_TURN_RHYTHM = '1';
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.MNS_MEMORY_TURN_RHYTHM = '1';
     const { handler } = setup(home);
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'poison', user_msg: 'POISON-CANARY content' });
     // TURN_RHYTHM is a module-load constant (env inert inside the shared test process) —
@@ -1264,8 +1264,8 @@ test('R13-L1 (round-13 green): parse_error counts per-entry; entries at the fail
     assert.ok(refires.includes('PERMANENTLY-UNDISTILLABLE'), `poison excluded with honest annotation — got: ${refires.slice(0, 500)}`);
     assert.ok(!refires.includes('POISON-CANARY content'), 'poison content never rides the extraction input again');
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
-    delete process.env.THP_MEMORY_TURN_RHYTHM;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_TURN_RHYTHM;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -1286,7 +1286,7 @@ test('R15-L1 (round-15 green): graded attribution — innocent batchmates never 
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   const port = (sink.address() as { port: number }).port;
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
     const { handler } = setup(home);
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'p', user_msg: 'POISON-CANARY here' });
     await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'i', user_msg: 'INNOCENT-CANARY here' });
@@ -1312,7 +1312,7 @@ test('R15-L1 (round-15 green): graded attribution — innocent batchmates never 
     const poisonConvictions = lines.filter((l) => l.entry_id === poison.entry_id && l.kind !== 'suspect');
     assert.ok(poisonConvictions.length >= 1, `poison convicted by single-entry proof (got ${poisonConvictions.length})`);
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -1332,7 +1332,7 @@ test('R17-L1 (round-17 green): provenance ledger binds products to source entrie
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   const port = (sink.address() as { port: number }).port;
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
     const { handler } = setup(home);
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'q', user_msg: 'I really prefer dark mode everywhere' });
     await handler('memory_close', { final_reply_digest: 'done' });
@@ -1352,7 +1352,7 @@ test('R17-L1 (round-17 green): provenance ledger binds products to source entrie
     // reverse direction: what did this entry become — same line answers it
     assert.ok(binding!.memory_ids.length > 0, 'reverse direction answerable: the turns name their products (verbatim turns → memory)');
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -1368,7 +1368,7 @@ test('R19-L1 (round-19 green): restart-safe continuation — stragglers orphaned
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   const port = (sink.address() as { port: number }).port;
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${port}/v1/chat/completions`;
     // simulate the crash: entries exist on disk in an UNSETTLED generation, but the
     // process that knew about them is dead — no staging bucket anywhere remembers
     const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
@@ -1387,7 +1387,7 @@ test('R19-L1 (round-19 green): restart-safe continuation — stragglers orphaned
     const { settledBeacon: sb } = await import('../src/memory/beacons.js');
     assert.ok(sb(home, beacon) !== null, 'beacon settles once the stream is fully consumed');
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -1414,7 +1414,7 @@ test('DUMP-L1 (export agenda green): encrypted default + plaintext ceremony + de
     execSync(`node "${cli}" dump --home "${home}" --out "${out}"`, { stdio: 'pipe' });
     assert.ok(fs.existsSync(out) && fs.existsSync(out + '.key'), 'sealed export + sibling key exist');
     const sealed = JSON.parse(fs.readFileSync(out, 'utf8')) as { schema: string; iv_b64: string; payload_b64: string; tag_b64: string };
-    assert.strictEqual(sealed.schema, 'thp-memory-dump-sealed/v1', 'sealed schema versioned');
+    assert.strictEqual(sealed.schema, 'mns-memory-dump-sealed/v1', 'sealed schema versioned');
     // decrypt with the key and verify declaration + content + ordering
     const keyFile = JSON.parse(fs.readFileSync(out + '.key', 'utf8')) as { key_b64: string };
     const crypto2 = await import('node:crypto');
@@ -1549,7 +1549,7 @@ test('MB-L2 (deterministic distill ids): same seed yields same product ids in an
   });
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${(sink.address() as { port: number }).port}/extract`;
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${(sink.address() as { port: number }).port}/extract`;
     const { distillTranscript } = await import('../src/memory/distiller.js');
     const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() } as never);
     const bankA = new MemoryBank(engine, { spaceId: 'bank' });
@@ -1571,7 +1571,7 @@ test('MB-L2 (deterministic distill ids): same seed yields same product ids in an
     assert.equal(bankA.scan({}).filter((e) => e.memory_id === ra.written[0]).length, 1, 're-distillation never duplicates — deterministic id is the idempotency anchor');
     void rc;
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -1590,7 +1590,7 @@ test('MB-L3 (distill propagation green): session-target banks each hold the same
   });
   await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
   try {
-    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${(sink.address() as { port: number }).port}/extract`;
+    process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${(sink.address() as { port: number }).port}/extract`;
     const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() } as never);
     const bank = new MemoryBank(engine);
     const staging = new TurnStaging();
@@ -1616,7 +1616,7 @@ test('MB-L3 (distill propagation green): session-target banks each hold the same
     assert.ok(vaultHas, 'vault bank holds the same-id product — allocation error unmasked, union is no longer hiding an empty autonomous bank');
     assert.ok(productId!.startsWith('mem_d'), 'product carries deterministic identity');
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     sink.close();
     fs.rmSync(home, { recursive: true, force: true });
   }

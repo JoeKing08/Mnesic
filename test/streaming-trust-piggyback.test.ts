@@ -22,7 +22,7 @@ import { canonicalObjectHash } from '../src/profile/local-offline/crypto-keys.js
 
 
 function homeOf(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-piggy-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-piggy-${label}-`));
 }
 function spaceRoot(home: string): string {
   return path.join(home, 'namespaces', 'memory', 'spaces', 'bank');

@@ -7,7 +7,7 @@ import { LocalOfflineEngine } from '../dist/src/profile/local-offline/txn-engine
 import { MemoryBank } from '../dist/src/memory/bank.js';
 import { memoryRegistry } from '../dist/src/memory/schema.js';
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-writeprobe-'));
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-writeprobe-'));
 const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
 const bank = new MemoryBank(engine);
 

@@ -21,7 +21,7 @@ function sha256Hex(buf: Buffer): string {
 }
 
 function homeOf(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-rep-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-rep-${label}-`));
 }
 
 function writeBank(home: string, contents: string[]): void {

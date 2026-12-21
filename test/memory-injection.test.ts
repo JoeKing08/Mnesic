@@ -12,7 +12,7 @@ import { createMemoryMcpHandler, openMemoryBank } from '../src/memory/mcp-server
 import { injectForPromptAsync } from '../src/memory/inject-shim.js';
 
 function tempHome(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-memvert-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-memvert-${label}-`));
 }
 
 test('peanut test end-to-end over the real MemoryBank: write in one process shape, passive injection in a fresh one', () => {
@@ -435,7 +435,7 @@ test('round-17: memory_update governance — high-value memories require YES con
 });
 
 test('round-18 CRITICAL: birth-side ceremony bypass — self-awarded importance >= 850 refused without exact YES', async () => {
-  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-r18-'));
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-r18-'));
   try {
     const bank = openMemoryBank(h);
     const handler = createMemoryMcpHandler(bank, h);
@@ -499,11 +499,11 @@ test('P4 entity channel: canonical entity hit boosts recall, boundary discipline
     assert.ok(ranked3.some((r) => (r.matched_entities ?? []).includes('花生')), 'CJK entity substring hit');
 
     // update inheritance: entities preserved when unspecified, replaced when given
-    const u = bank.write({ content: 'x fact sample text', category: 'fact', importance: 300, entities: ['threadpass'] });
+    const u = bank.write({ content: 'x fact sample text', category: 'fact', importance: 300, entities: ['mnesic'] });
     bank.update(u.memory_id, { content: 'x fact sample text revised' });
-    assert.deepEqual(bank.read(u.memory_id)?.entities, ['threadpass'], 'update inherits entities');
-    bank.update(u.memory_id, { content: 'x fact sample text revised again', entities: ['alice', 'threadpass'] });
-    assert.deepEqual(bank.read(u.memory_id)?.entities, ['alice', 'threadpass'], 'update replaces entities when given');
+    assert.deepEqual(bank.read(u.memory_id)?.entities, ['mnesic'], 'update inherits entities');
+    bank.update(u.memory_id, { content: 'x fact sample text revised again', entities: ['alice', 'mnesic'] });
+    assert.deepEqual(bank.read(u.memory_id)?.entities, ['alice', 'mnesic'], 'update replaces entities when given');
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -513,16 +513,16 @@ test('P4b lateral expansion: activation spreads through the hit memory full enti
   const home = tempHome('hop2');
   try {
     const bank = openMemoryBank(home);
-    // chain shape mirroring the bench: query names 寒假, the bridge memory links 寒假↔threadpass,
-    // and the zero-overlap tail memory is only reachable through threadpass activation
-    const bridge = bank.write({ content: '用户计划寒假留校攻克记忆库召回质量', category: 'project', importance: 600, tags: [], entities: ['寒假', 'threadpass'] });
-    const tail = bank.write({ content: '本地离线记忆库采用不可变账本加密码学粉碎删除', category: 'project', importance: 600, tags: [], entities: ['threadpass'] });
+    // chain shape mirroring the bench: query names 寒假, the bridge memory links 寒假↔mnesic,
+    // and the zero-overlap tail memory is only reachable through mnesic activation
+    const bridge = bank.write({ content: '用户计划寒假留校攻克记忆库召回质量', category: 'project', importance: 600, tags: [], entities: ['寒假', 'mnesic'] });
+    const tail = bank.write({ content: '本地离线记忆库采用不可变账本加密码学粉碎删除', category: 'project', importance: 600, tags: [], entities: ['mnesic'] });
     bank.write({ content: ' unrelated filler about cooking recipes and vegetables', category: 'noise', importance: 300, tags: [] });
     const ranked = rankForInput(bank.scan({}), '寒假有什么安排');
     const tailHit = ranked.find((r) => r.entry.memory_id === tail.memory_id);
     assert.ok(tailHit, 'zero-overlap tail memory must surface through lateral entity activation');
     assert.equal(tailHit!.entity_hop, 2, 'tail must be annotated as second-hop evidence');
-    assert.deepEqual(tailHit!.matched_entities, ['threadpass'], 'the activating entity must be auditable');
+    assert.deepEqual(tailHit!.matched_entities, ['mnesic'], 'the activating entity must be auditable');
     const bridgeHit = ranked.find((r) => r.entry.memory_id === bridge.memory_id);
     assert.equal(bridgeHit!.entity_hop, 1, 'bridge is first-hop — query named its entity');
     // negative control: a memory sharing NO entity with any hit must not be hop-2 boosted

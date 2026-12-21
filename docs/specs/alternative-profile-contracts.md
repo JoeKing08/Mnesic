@@ -3,7 +3,7 @@
 
 
 归属层级：`Pluggable Profile` 规范；不得把任一 Profile 的物理假设上移到 `Pure Core`。
-适用范围：定义三类可选演进 Profile 的部署前提、端口实现映射、事务/仲裁/恢复语义、故障边界、互通与验收要求。默认 `Local-Offline Profile` 仍是一等基线；本文不要求 ThreadPass 用户启用在线服务。
+适用范围：定义三类可选演进 Profile 的部署前提、端口实现映射、事务/仲裁/恢复语义、故障边界、互通与验收要求。默认 `Local-Offline Profile` 仍是一等基线；本文不要求 Mnesic 用户启用在线服务。
 
 ## 1. 共同 Profile 契约
 
@@ -18,7 +18,7 @@
 | Registry | `contract_version`、验证、脱敏、证据提取、证书校验、required blob、投影钩子不被 Profile 特判绕过 |
 | PACELC | `monotonic/certified/provisional/escrow` 与 `sync/async_bounded` 的生命周期映射显式声明 |
 | 诚实状态 | 在线服务不可达、quorum 不足、租约连续性未知、副本未校验时不得呈现为 committed/durable |
-| 观测门禁 | Core DST、Profile Conformance、Fault Integration 三层测试全部通过，不能以 ThreadPass happy path 替代 |
+| 观测门禁 | Core DST、Profile Conformance、Fault Integration 三层测试全部通过，不能以 Mnesic happy path 替代 |
 
 Profile 可以改变物理 availability/latency/durability 权衡，但不能改变三关系图、授权守恒、因果生命周期、信箱回执或信任分级的语义。
 
@@ -141,7 +141,7 @@ Profile 可以改变物理 availability/latency/durability 权衡，但不能改
 
 1. **端口 conformance**：CAS/no-replace/lease/clock 语义与错误路径；
 2. **故障注入**：提交点前后崩溃、网络分区、quorum 不足、对象缺失、时钟休眠、旧 epoch 复活；
-3. **异构应用复用**：ThreadPass 与至少一个非 ThreadPass 靶标共享 Core DST/contract fixture；
+3. **异构应用复用**：Mnesic 与至少一个非 Mnesic 靶标共享 Core DST/contract fixture；
 4. **迁移演练**：从 `Local-Offline` 导出到目标 Profile 再返回，验证无丢失、无静默覆盖；
 5. **诚实降级报告**：CLI/Web/读接口能区分 active committed、provisional、stale read、local only、quorum unavailable 与 incomplete closure。
 

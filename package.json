@@ -1,7 +1,7 @@
 {
-  "name": "threadpass",
+  "name": "mnesic",
   "version": "0.1.0",
-  "description": "ThreadPass cross-host session continuity kernel and reference shell",
+  "description": "Mnesic cross-host session continuity kernel and reference shell",
   "type": "module",
   "engines": {
     "node": ">=22.18.0"

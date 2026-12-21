@@ -31,7 +31,7 @@ test('MCP e2e: official SDK client drives the memory server end-to-end (peanut f
     // beacon every host write must carry (signed v0.3 discipline, this is the real host flow)
     const turn = await client.callTool({ name: 'memory_turn', arguments: { turn_seq: 1, user_msg_digest: 'user reported a peanut allergy' } });
     const turnText = (turn.content as Array<{ type: string; text: string }>)[0]?.text ?? '';
-    const beacon = /beacon: (thp-sid-[0-9a-f]{32})/.exec(turnText)?.[1] ?? '';
+    const beacon = /beacon: (mns-sid-[0-9a-f]{32})/.exec(turnText)?.[1] ?? '';
     assert.ok(beacon, `check-in must issue the session beacon, got: ${turnText.slice(0, 200)}`);
     // session 1: write the allergy memory
     const wr = await client.callTool({ name: 'memory_write', arguments: {

@@ -1100,11 +1100,11 @@ function sanitizeInvocationRecord(invocation: InvocationRecord, scrub: (s: strin
   };
 }
 
-export function resolveThreadPassHome(explicitHome?: string): string {
+export function resolveMnesicHome(explicitHome?: string): string {
   return (
     explicitHome ??
-    process.env.THREADPASS_HOME ??
-    path.join(process.env.USERPROFILE || process.env.HOME || '.', '.threadpass')
+    process.env.MNESIC_HOME ??
+    path.join(process.env.USERPROFILE || process.env.HOME || '.', '.mnesic')
   );
 }
 
@@ -1634,7 +1634,7 @@ export class LocalOfflineEngine {
     this.registry = options.registry ?? new RecordTypeRegistry(coreRecordTypes());
     this.formatFingerprint = recordRegistryFormatFingerprint(this.registry);
     this.lineageIndexes = options.lineageIndexes ?? [];
-    this.homeDir = resolveThreadPassHome(options.homeDir);
+    this.homeDir = resolveMnesicHome(options.homeDir);
     this.clock = options.clock ?? new SystemClock();
     this.ensureDirAclCached(this.homeDir);
     this.identity = loadOrCreateDeviceIdentity(this.homeDir);
@@ -4232,7 +4232,7 @@ export class LocalOfflineEngine {
   }
 
   /**
-   * 4-step `thp fsck` verification and optional full SQLite rebuild from immutable committed files:
+   * 4-step `mns fsck` verification and optional full SQLite rebuild from immutable committed files:
    * 1) `commit_intent_proof` signature vs `trusted_device_keys`
    * 2) `.manifest.json` digest match
    * 3) Shards & `approved` blobs SHA-256 closure (marks missing `local_only`/`unscannable_binary` separately)

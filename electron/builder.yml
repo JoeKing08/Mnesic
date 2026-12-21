@@ -1,0 +1,22 @@
+appId: com.mnesic.console
+productName: mns-console
+directories:
+  output: dist-out
+win:
+  target:
+    - msi
+  artifactName: mns-console-${version}-setup.${ext}
+msi:
+  oneClick: false
+  perMachine: false
+  createDesktopShortcut: true
+  shortcutName: mns-console
+# upgrade discipline (xiaoc ratified): the installer NEVER touches the memory home —
+# ~/.mns-memory lives outside the install root by construction; there is no installer
+# step that references it, which is the strongest possible 'never touches' shape
+files:
+  - src/**/*
+  - package.json
+extraResources:
+  - from: mns-runtime
+    to: mns-runtime

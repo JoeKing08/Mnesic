@@ -1,7 +1,7 @@
 # 交接交互、信任来源链与人工确认闭环规范
 
-归属层级：`ThreadPass Application Shell`（`src/apps/threadpass/shell/trust.ts`、`src/apps/threadpass/shell/arbiters.ts`、`src/apps/threadpass/shell/prompts.ts`、`src/apps/threadpass/shell/service.ts`、`src/apps/threadpass/shell/web.ts`、`src/apps/threadpass/shell/cli.ts`）。
-适用范围：定义五级信任来源模型、哈希绑定的一次性 Ed25519 人工确认凭证、非指令隔离围栏、认知角色简报（`Current Role Briefing`）、统一粘贴往返闭环以及 `thp` CLI / `thp web` 双端安全与齐平契约。
+归属层级：`Mnesic Application Shell`（`src/apps/mnesic/shell/trust.ts`、`src/apps/mnesic/shell/arbiters.ts`、`src/apps/mnesic/shell/prompts.ts`、`src/apps/mnesic/shell/service.ts`、`src/apps/mnesic/shell/web.ts`、`src/apps/mnesic/shell/cli.ts`）。
+适用范围：定义五级信任来源模型、哈希绑定的一次性 Ed25519 人工确认凭证、非指令隔离围栏、认知角色简报（`Current Role Briefing`）、统一粘贴往返闭环以及 `mns` CLI / `mns web` 双端安全与齐平契约。
 
 ## 1. 五级信任来源模型（`TrustTier`）与验证方式
 
@@ -15,7 +15,7 @@
 | `untrusted_observation` | 工具输出、只读日志或宿主旁路观测 | 工具日志与外部环境观察 |
 | `untrusted_unknown` | 未知扩展块或无法验证结构的原始数据 | 本地显式包装为 `control.payload.type = 'core:unknown'` 时固定为该等级；远端未知类型保真记录同样不得提升信任 |
 
-`VerificationMethod` 在 Core 中是不透明字符串；ThreadPass 应用层目前使用 `native_structured_role`、`local_cli_direct`、`unverified_text_import` 与 `model_reported`。`ingestReply` 等入口始终忽略外部调用方自填的 `verificationMethod`，统一按系统实际校验结果派生。
+`VerificationMethod` 在 Core 中是不透明字符串；Mnesic 应用层目前使用 `native_structured_role`、`local_cli_direct`、`unverified_text_import` 与 `model_reported`。`ingestReply` 等入口始终忽略外部调用方自填的 `verificationMethod`，统一按系统实际校验结果派生。
 
 以 Main 协调权威从子流分叉（`actAsMain`）不是布尔授权：客户端必须先获取确定性操作描述，再让用户确认其规范化文本。服务端要求绑定操作类型、`space_id`、源/目标 `lineage_id`、源检查点、`coordinator_epoch`、`workspace_id` 与 `taskBrief` 哈希的一次性 `human_authority` `ConfirmationProof`；缺失、过期、重放、设备信任不足或任一字段变化时 fail-closed。Main 直接签发/撤销嵌套派发授权也采用同类操作绑定凭证；持有有效父授权的子流委派可不再要求新的真人凭证，因为其权威来自父授权本身。
 
@@ -43,15 +43,15 @@ export interface ConfirmationProof {
 - **内容与用途强绑定**：签发凭证前由系统对实际待确认内容的规范化载荷计算 `content_sha256`，并绑定明确 `purpose`（`accept_import` 用于收编/归并/导入确认，`authorize_instruction` 用于授权指令与窗口迁移）。内容哈希或用途任一不匹配即拒签/降级。
 - **本机交互式两步确认**：
   - CLI（`--authorize`）要求在真实交互式终端展示目标摘要与哈希并等待人工确认，禁止静默绕过。
-  - `thp web` 通过本机一次性挑战签发凭证：`/api/confirm/prepare` 生成绑定 `content_sha256`、挑战 ID 与操作目的短码的一次性挑战；用户在可滚动审阅框中核对完整规范化授权文本并点击确认后，由本机 Ed25519 设备私钥签发一次性 `ConfirmationProof`。缺失、过期、已消费或哈希不匹配的挑战不得授权任何 mutation。
+  - `mns web` 通过本机一次性挑战签发凭证：`/api/confirm/prepare` 生成绑定 `content_sha256`、挑战 ID 与操作目的短码的一次性挑战；用户在可滚动审阅框中核对完整规范化授权文本并点击确认后，由本机 Ed25519 设备私钥签发一次性 `ConfirmationProof`。缺失、过期、已消费或哈希不匹配的挑战不得授权任何 mutation。
 
-- **确认通道边界不得夸大**：`ConfirmationProof.channel` 是受信适配器写入的审计元数据，本身不是独立密码学防绕过证明。CLI TTY 的“人工输入 yes/code”与 `thp web` 的本机一次性哈希挑战均属于受信任本机通道能力（local trusted-channel capability），旨在防止自动化/未审阅误操作与跨内容复用；若已能读取本机设备私钥的进程内调用方，原则上也可绕过前端边界。强外部硬件证明仅在使用外部 authenticator 签名拓展时可选接入。
+- **确认通道边界不得夸大**：`ConfirmationProof.channel` 是受信适配器写入的审计元数据，本身不是独立密码学防绕过证明。CLI TTY 的“人工输入 yes/code”与 `mns web` 的本机一次性哈希挑战均属于受信任本机通道能力（local trusted-channel capability），旨在防止自动化/未审阅误操作与跨内容复用；若已能读取本机设备私钥的进程内调用方，原则上也可绕过前端边界。强外部硬件证明仅在使用外部 authenticator 签名拓展时可选接入。
 - **全局单次消费防重放**：提交事务时在 SQLite `BEGIN IMMEDIATE` 锁内同时写入空间级 `consumed_confirmation_nonces` 与设备级 `GlobalConfirmationNonceStore`（`<homeDir>/confirmation-nonces.sqlite`），任一重复 nonce 跨事务、跨空间或跨命名空间均原子阻断。
 - **冲突确认由系统派生**：`reconciliation_record` 中各冲突条目的 `human_confirmed` 字段不采信模型 JSON 自填的 `true`，仅当本机人工审阅流程显式确认该冲突主题并绑定有效 `ConfirmationProof` 时，才由系统置为 `true`。确认凭证的签名内容必须同时绑定回执原文与冲突确认选择（主题列表或 confirm-all 的确定性编码），使签名后任何对确认选择的篡改都因哈希失配被拒；确认语义默认为不确认任何冲突，仅显式指定主题或显式 confirm-all 才生效，不存在隐式的“整体确认即全部确认”。
 
 ### 2.2 `HumanArbiter`
 
-`src/apps/threadpass/shell/arbiters.ts` 实现 `ArbiterPort`：
+`src/apps/mnesic/shell/arbiters.ts` 实现 `ArbiterPort`：
 - 校验请求附带的 `ConfirmationProof` 存在、`content_sha256` 一致且通过 Ed25519 验签与受信任密钥检查；
 - 通过则签发 `ArbitrationCertificate`（绑定 `resource_id`、`epoch`、`fact_ids`、`outcome`、`content_sha256`、`proof_nonce`）；否则返回 `ConflictReceipt`。
 
@@ -63,7 +63,7 @@ export interface ConfirmationProof {
 
 ```xml
 <archived_reference_<8hex> source="..." origin="..." ref="...">
-...（正文内嵌套的同类标签与伪系统边界标记均转义为 [escaped_tag] / [escaped_marker]；正文内旧的 [THP_SESSION_BEACON: ...] 声明框转义为 [escaped_beacon_ref: ...]）...
+...（正文内嵌套的同类标签与伪系统边界标记均转义为 [escaped_tag] / [escaped_marker]；正文内旧的 [MNS_SESSION_BEACON: ...] 声明框转义为 [escaped_beacon_ref: ...]）...
 </archived_reference_<8hex>>
 ```
 
@@ -100,7 +100,7 @@ export interface ConfirmationProof {
    - 专属参数不跨模式静默忽略：例如迁移专属的 `target-harvested`、派发专属的灾备门禁、续聊专属的目标覆盖，出现在不适用模式中时必须明确拒绝并提示正确用法。
 3. **批量派发的原子性**：一次派发多个子任务在引擎内作为单一事务提交——全部 worker 共享同一因果父锚点，任一任务书无效或提交失败则整批零写入；Release Gate 对整批统一检查。逐份任务书的授权凭证必须绑定任务书完整字段（文本、工作区、权限边界、预期产物的规范化编码），防止签发后篡改权限边界。批量派发中的 `actAsMain` 仅作为服务层内部能力开放：每份 `actAsMain` 任务需绑定各自 epoch 偏移的独立操作确认，无法压缩进一次批量点击，因此 CLI 与 Web 的批量入口必须明确拒绝 `actAsMain` 并指引改用单次 `fork`。所有信封的 `.md` 附件导出均为提交后的派生步骤，导出失败须明确提示“提交已完成、仅导出失败”及定位信息，避免误重试造成重复。
 4. **安全确认不降级**：合并冲突确认、派发 Release Gate 与权限边界、迁移窗口确认不因入口聚合而弱化；壳层按实际操作情境触发对应确认。
-5. **Web 与 CLI 能力齐平**：子任务逐份配置（工作区、权限边界、预期产物、grant）在 Web（动态配置行）与 CLI（可重复参数组）完整对齐。Web 采用左导航、右操作布局：左侧提供项目 / 线程 / 会话流三级导航（一键切换，同时保留手工 ID 输入供脚本或跨机场景使用），右侧为「入 / 出」两张主卡片；CLI 提供对应的只读列表命令（`thp projects` / `thp threads` / `thp streams`），只读查询不触碰状态、无需确认。
+5. **Web 与 CLI 能力齐平**：子任务逐份配置（工作区、权限边界、预期产物、grant）在 Web（动态配置行）与 CLI（可重复参数组）完整对齐。Web 采用左导航、右操作布局：左侧提供项目 / 线程 / 会话流三级导航（一键切换，同时保留手工 ID 输入供脚本或跨机场景使用），右侧为「入 / 出」两张主卡片；CLI 提供对应的只读列表命令（`mns projects` / `mns threads` / `mns streams`），只读查询不触碰状态、无需确认。
 6. **纯壳层委托**：顶层入口仅路由到既有已审计原语，所有原子命令与 API 保持兼容；安全语义只在底层原语实现，不在壳层重复造轮子。
 7. **直接合并与合并后再派发（`relay` 两步编排）**：壳层支持把“批量导入外部文件（或选择已有流）→ 自动汇总合并 → 可选派发 N 个子任务”压缩为连贯的两步操作，逻辑上保持完整因果链，且不破坏顶层两入口心智：
    - **纯编排、不放宽守卫**：导入、合并提交、批量派发全部委托既有已审计原语，不跳过任何凭证绑定、Release Gate 或权限边界校验。
@@ -122,7 +122,7 @@ export interface ConfirmationProof {
 
 `reconcile pack`、`handoff pack` 与 `fork` 信封应向接手 AI 渲染按阶段压缩的谱系 DAG（`lineage_dag_locators` 段），而非仅有扁平定位符清单：
 1. **阶段合并规则**：同一流上连续、无分叉无合并且宿主窗口未切换的相邻锚点合并为一个阶段块（`anc_first..anc_last`）；分叉点、合并点、宿主窗口迁移或活跃 `session_beacon` 切换处必须切块，保证拓扑与会话窗口边界清晰。锚点所属窗口身份按优先级采信：`certified host_binding / host_window_migration` > `locator.session_beacon` > 历史兼容 `locator.host_session_id / session_file_id`。
-2. **每块必带信息**：`stage_id`（流+锚点范围）、父块拓扑、角色标签、`session=thp-sid-<32hex>` 裸会话身份（旧流兼容回退 `session_file_id`）、可达性标签（含机器名/指纹/云端 provider）、**证据位置**（verified 本地路径或上传 Blob 路径内联印出；模型未验证路径永不打印、仅保留警告）与一句话摘要。所有字段继续走内联转义防 Markdown 注入，严禁在 DAG 阶段块内输出 `[THP_SESSION_BEACON:` 声明框前缀或上游流 `locate_marker`。
+2. **每块必带信息**：`stage_id`（流+锚点范围）、父块拓扑、角色标签、`session=mns-sid-<32hex>` 裸会话身份（旧流兼容回退 `session_file_id`）、可达性标签（含机器名/指纹/云端 provider）、**证据位置**（verified 本地路径或上传 Blob 路径内联印出；模型未验证路径永不打印、仅保留警告）与一句话摘要。所有字段继续走内联转义防 Markdown 注入，严禁在 DAG 阶段块内输出 `[MNS_SESSION_BEACON:` 声明框前缀或上游流 `locate_marker`。
 3. **预算折叠是优先级选择而非滚动窗口**：内联块数有上限，超出部分按"当前目标流 > main 路径 > 含云端/上传线索 > 时间"排名保留，被折块折叠为一行并附精确指针；存储层（`lineage.json`/`transcript-index.json`/分片）永远完整，任何久远节点均可由 AI 按指针自行追查，裁剪只决定"什么零成本内联"，从不决定"什么可查"。
 4. **与扁平定位符清单的关系**：扁平清单继续保留——它是 superseded 位置追踪、同会话多路径记录与导出来源细节的唯一信封载体，与 DAG 视图互补而非重复。
 
@@ -132,31 +132,31 @@ export interface ConfirmationProof {
 
 1. **按因果链完整继承**：派发子流与子流续聊交棒（`fork` / `relay` / `handoff pack`）不仅携带目标流截至当前或指定 `source_anchor_id` 之前的全部已提交事件，还要沿着已提交锚点的跨流 `parents` 分叉边往上回溯祖先父流记忆，并沿着合并记录的 `input_sources` 递归展开合并来源记忆（若子流自己尚未单独记录合并裁决，续聊包也一并带出父流最近一份合并裁决，避免子流换窗口后忘掉已拍板结论）。同流截止严格按锚点父链回溯，绝不用全局事务先后顺序一刀切而把旁支分叉混进来（旁支内容只有通过显式合并或分叉修复才会并入）。全链路按流与事件去重；同一个锚点如果既能从因果分叉边走到、又能从合并输入边走到，优先按因果父流保留，只有纯合并来源的才标为合并输入证据。只要合并记录包含 `partial_items` 或 `excluded_items`，对应直接输入流的记忆块必须明确标注“仅作背景参考、未全量采信”，外层也单列选择性采信边界，防止下家把未采信内容当成既成决定。
 2. **三口统一取消固定滚动窗口**：`fork`、`handoff pack` 与 `reconcile pack` 一律取消“只保留最近 N 条事件”和“固定截断 N 字符”的硬限制；默认尽量把完整正文放进统一预算器，只有总预算不够时才按 `completeness-floor-and-host-budget.md` 的同一规则折叠或裁切。
-3. **新近优先、旧块先折**：事件按流内 `seq` 顺序分块进入预算器，绝不用墙上时间 `created_at` 颠倒同一条流内的真实先后顺序。当预算吃紧需要取舍时，先折纯合并输入证据（`priority = 5`；不同独立流之间没有统一因果时钟，`created_at` 只作为确定性排序参考，平局依次按时间字符串、事件 ID、流名、锚点与块号打破，既不代表真实因果先后，也不提升任何信任等级），再折因果祖先记忆与当前/目标流较早历史块（`priority = 4`），尽量保住当前流与各合并源的最新块（`priority = 3`）。任何被折叠的块都不是静默删除，必须留下精确事件起止范围、内容哈希与 `thp peek` / 会话文件指针。
+3. **新近优先、旧块先折**：事件按流内 `seq` 顺序分块进入预算器，绝不用墙上时间 `created_at` 颠倒同一条流内的真实先后顺序。当预算吃紧需要取舍时，先折纯合并输入证据（`priority = 5`；不同独立流之间没有统一因果时钟，`created_at` 只作为确定性排序参考，平局依次按时间字符串、事件 ID、流名、锚点与块号打破，既不代表真实因果先后，也不提升任何信任等级），再折因果祖先记忆与当前/目标流较早历史块（`priority = 4`），尽量保住当前流与各合并源的最新块（`priority = 3`）。任何被折叠的块都不是静默删除，必须留下精确事件起止范围、内容哈希与 `mns peek` / 会话文件指针。
 4. **来源透明与同批分叉共享快照**：信封必须分清哪些记忆来自目标/当前流、哪些来自因果父流、哪些来自各合并输入流；不把机械拼合写成 AI 综合裁决，并明确告知子流“同批兄弟分支的任务书和结果不会自动互相可见（需要分享请走任务书、信箱或后续合并）”。一次批量拆分多个子流时，共源兄弟分支共用预先收集好的同一份记忆闭包快照，不按分支个数重复扫盘。
-5. **定位符只是查档补充**：谱系 DAG、定位符表与 `thp peek` 用来查完整原档，不能当作默认省略正文的借口；遇到异机、云端、缺失或未经人工核实的日志路径时，必须如实标明不可直读或存在缺口，不假装已经交接到位。
+5. **定位符只是查档补充**：谱系 DAG、定位符表与 `mns peek` 用来查完整原档，不能当作默认省略正文的借口；遇到异机、云端、缺失或未经人工核实的日志路径时，必须如实标明不可直读或存在缺口，不假装已经交接到位。
 
-## 4.3 全提示词按需查忆与轻量检索规程（`thp peek` / `thp grep`）
+## 4.3 全提示词按需查忆与轻量检索规程（`mns peek` / `mns grep`）
 
 所有向外投喂上下文的交接与派发信封（`handoff pack`、`fork` / `relay` worker、`reconcile pack`）均应在 `priority = 2`（高于 `priority = 3..5` 事件记忆块，确保预算吃紧出现 `[FOLDED_FOR_BUDGET]` 时指南本身不被最先折叠）附带紧凑的 **`Memory Lookup & Transcript Search Guide`**；`checkpoint` 提示词附带 1 行简短查忆提示以便写总结前核对早期细节（`adopt-extract` 面向外部野生会话，不附完整查忆指南）。查忆阶梯与硬契约如下：
 
 1. **第 1 级（零工具成本优先读内联）**：先完整阅读信封内已附带的决策、`pitfalls_and_lessons`、未折叠事件块与谱系 DAG 摘要；内联足够时禁止盲目扫盘。
-2. **第 2 级（统一只读 CLI `thp peek` / `thp grep`）**：
-   - 遇 `[FOLDED_FOR_BUDGET]` 占位符时，直接执行占位符给出的 `thp peek --stream <id> --from-event <start> --to-event <end>` 拉取规范事件全文；
-   - 按关键词检索时，使用单个轻量只读命令 `thp grep --project <P> --thread <T> [--stream <S> | --session <thp-sid>] --query "<text>" [--max-hits <N>] [--max-output-bytes <N>] [--cursor <CURSOR>]`（Web 端提供等价只读 `POST /api/grep`，零状态修改、零额外确认步骤）：
-     - **三种明确范围**：指定 `--stream <S>` 查该流的规范已提交事件；指定 `--session <thp-sid>` 查该信标对应的已核验原生转录或上传归档（仅查该会话本身，绝不顺着文本里提到的其他信标自动跨会话跳转）；**两者都不传则默认搜索当前 Thread 的全部已提交规范事件**。
+2. **第 2 级（统一只读 CLI `mns peek` / `mns grep`）**：
+   - 遇 `[FOLDED_FOR_BUDGET]` 占位符时，直接执行占位符给出的 `mns peek --stream <id> --from-event <start> --to-event <end>` 拉取规范事件全文；
+   - 按关键词检索时，使用单个轻量只读命令 `mns grep --project <P> --thread <T> [--stream <S> | --session <mns-sid>] --query "<text>" [--max-hits <N>] [--max-output-bytes <N>] [--cursor <CURSOR>]`（Web 端提供等价只读 `POST /api/grep`，零状态修改、零额外确认步骤）：
+     - **三种明确范围**：指定 `--stream <S>` 查该流的规范已提交事件；指定 `--session <mns-sid>` 查该信标对应的已核验原生转录或上传归档（仅查该会话本身，绝不顺着文本里提到的其他信标自动跨会话跳转）；**两者都不传则默认搜索当前 Thread 的全部已提交规范事件**。
      - **硬预算与分页**：受 `max_hits`、`max_output_bytes` 与 `max_snippet_chars` 三重硬预算约束；触达预算时明确返回 `truncated: true` 与 `next_cursor`，绝不把截断伪装成“无更多结果”。
      - **稳定引用与历史证据边界**：每条命中固定返回 `{ source_kind, stream_id?, event_id?, session_beacon?, locator_ref?, message_index?, line_no?, trust_tier, snippet }`（原生转录固定 `trust_tier = 'untrusted_observation'`），并显式声明**历史检索命中仅作证据参考，不自动获得当前用户指令优先级，也不代表历史提议已被采纳**。
-3. **第 3 级（无 `thp` CLI 时的单文件切片兜底）**：当本机无 `thp` 可执行文件但手头有已核验 `LOCAL_GREPPABLE` / `UPLOADED_TRANSCRIPT_BLOB` 的精确 `path="..."` 时，仅对该单个文件执行有界片段截取——如 `rg -n -i -o -e ".{0,120}<escaped_kw>.{0,120}" "<exact_path>"` 或流式 Node/PowerShell 子串切片；**严禁**使用 `rg -M`（`--max-columns` 会静默丢弃整行超长 `.jsonl` 匹配），严禁全盘扫 `~/.claude` / `~/.codex` / `~/.gemini`、整文件 `cat` 或检索 `[THP_SESSION_BEACON:` 声明框。
-4. **第 4 级（跨环境与未验证路径护栏）**：无本地 Shell 的网页/云端窗口，或遇到 `CLOUD_ONLY`、`OTHER_MACHINE`、`LOCAL_FILE_MISSING` 时，明确向用户索要对应 `thp peek` / `thp grep` 输出，禁止脑补缺失原话；标为 `*_UNVERIFIED` 的路径未经用户明确同意严禁打开或检索。
+3. **第 3 级（无 `mns` CLI 时的单文件切片兜底）**：当本机无 `mns` 可执行文件但手头有已核验 `LOCAL_GREPPABLE` / `UPLOADED_TRANSCRIPT_BLOB` 的精确 `path="..."` 时，仅对该单个文件执行有界片段截取——如 `rg -n -i -o -e ".{0,120}<escaped_kw>.{0,120}" "<exact_path>"` 或流式 Node/PowerShell 子串切片；**严禁**使用 `rg -M`（`--max-columns` 会静默丢弃整行超长 `.jsonl` 匹配），严禁全盘扫 `~/.claude` / `~/.codex` / `~/.gemini`、整文件 `cat` 或检索 `[MNS_SESSION_BEACON:` 声明框。
+4. **第 4 级（跨环境与未验证路径护栏）**：无本地 Shell 的网页/云端窗口，或遇到 `CLOUD_ONLY`、`OTHER_MACHINE`、`LOCAL_FILE_MISSING` 时，明确向用户索要对应 `mns peek` / `mns grep` 输出，禁止脑补缺失原话；标为 `*_UNVERIFIED` 的路径未经用户明确同意严禁打开或检索。
 
-## 5. `thp web` 本机临时交互台安全与功能齐平契约
+## 5. `mns web` 本机临时交互台安全与功能齐平契约
 
-`src/apps/threadpass/shell/web.ts` 基于 Node 内置 `node:http` 与内嵌单页实现，零第三方运行时依赖，遵守以下安全边界与齐平要求：
+`src/apps/mnesic/shell/web.ts` 基于 Node 内置 `node:http` 与内嵌单页实现，零第三方运行时依赖，遵守以下安全边界与齐平要求：
 1. **仅监听本机回环**：强制绑定 `127.0.0.1` 随机空闲端口，禁止监听 `0.0.0.0`。
 2. **高熵 Token 与请求头校验**：每次启动生成 256-bit 随机会话 Token，强制校验 `Host` 与 `Origin` 防 CSRF 与 DNS Rebinding；前端渲染禁止使用 `innerHTML` 防 XSS。
 3. **按需唤起、用完即退**：随终端退出或显式关闭结束，不驻留后台守护进程，不持有独立状态权威。
 4. **本机一次性挑战确认边界（替代原 WebAuthn 后的明确安全模型）**：`/api/confirm/prepare`（`local_challenge` 模式；保留 `legacy_test` 兼容别名）签发短生命周期、一次性且强绑定 `(content_sha256, purpose)` 的确认挑战，并在页面展示完整规范化授权文本供审阅后签发本机 Ed25519 `ConfirmationProof`；过期挑战定期修剪、单次消费即失效，缺失/不匹配/已过期挑战一律 fail-closed。安全分工显式界定如下：
    - **本机人工审阅确认覆盖**：`init` / `adopt` / `ingest` / `reconcile` / `fork` / `decide` / `abdicate` / `migrate` / `native-resume write` 等本机单人工作流，用于防自动化误操作、防跨内容篡改与防跨空间重放；
    - **不提供外部硬件认证承诺**：本机一次性挑战不声称等价于硬件 Passkey/FIDO2 持有证明，无法对抗已获得本机设备私钥读权限的恶意本地进程；需要硬件级强身份认证的多人/高敏部署须在外部接入硬件签名器或独立 KMS 仲裁者。
-5. **全量功能齐平**：与 `thp` CLI 保持参数级齐平，完整覆盖 `init` / `status` / `adopt` / `save` / `reconcile`（含 `batch-pack` 与 `--heal-divergence`）/ `handoff` / `ingest` / `fork` / `decide` / `abdicate` / `mailbox` / `grant` / `lifecycle` / `recover` / `harvest` / `host` / `native-resume` / `disaster` / `migrate` / `profile` / `sync` / `peek` / `grep` / `gc` / `device` / `fsck` 及双向 `.md` 完整/分片导入导出；内联脚本中所有 DOM 引用必须可静态解析到已定义元素。Web 治理按钮（分叉修复打包、支线结案、切换主线）必须准确读取嵌套的 `status.thread` 字段，渲染结构化结果并刷新页面状态，禁止 DOM 标签错配或静默吞掉返回结果。
+5. **全量功能齐平**：与 `mns` CLI 保持参数级齐平，完整覆盖 `init` / `status` / `adopt` / `save` / `reconcile`（含 `batch-pack` 与 `--heal-divergence`）/ `handoff` / `ingest` / `fork` / `decide` / `abdicate` / `mailbox` / `grant` / `lifecycle` / `recover` / `harvest` / `host` / `native-resume` / `disaster` / `migrate` / `profile` / `sync` / `peek` / `grep` / `gc` / `device` / `fsck` 及双向 `.md` 完整/分片导入导出；内联脚本中所有 DOM 引用必须可静态解析到已定义元素。Web 治理按钮（分叉修复打包、支线结案、切换主线）必须准确读取嵌套的 `status.thread` 字段，渲染结构化结果并刷新页面状态，禁止 DOM 标签错配或静默吞掉返回结果。

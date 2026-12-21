@@ -1,12 +1,12 @@
-import type { ThreadPassEventRecord } from '../test/fixtures/harness/threadpass/types.js';
+import type { MnesicEventRecord } from '../test/fixtures/harness/mnesic/types.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
-import { getHostWindow, listTranscriptLocators, lookupHostBinding, projectHostWindowMigration, projectTranscriptLocator } from '../test/fixtures/harness/threadpass/projections.js';
-import { threadpassEngineOptions } from '../test/fixtures/harness/threadpass/registry.js';
+import { getHostWindow, listTranscriptLocators, lookupHostBinding, projectHostWindowMigration, projectTranscriptLocator } from '../test/fixtures/harness/mnesic/projections.js';
+import { mnesicEngineOptions } from '../test/fixtures/harness/mnesic/registry.js';
 import { canonicalSha256, deterministicEventId, newId, sha256Hex } from '../src/core/canonical.js';
 import type { ClockPort } from '../src/core/ports.js';
 import {
@@ -32,7 +32,7 @@ import {
   SlidingWindowRedactor,
   assertOutboundEgressSafe,
 } from '../src/profile/local-offline/redaction.js';
-import { redactRemoteUrlCredentials } from '../test/fixtures/harness/threadpass/redaction.js';
+import { redactRemoteUrlCredentials } from '../test/fixtures/harness/mnesic/redaction.js';
 import {
   FencingViolationError,
   CommitConflictError,
@@ -41,17 +41,17 @@ import {
   SimulatedCrashError,
   manifestDigestPayload,
 } from '../src/profile/local-offline/txn-engine.js';
-import { ThreadPassService, ForeignCanonicalDetectedError } from '../test/fixtures/harness/threadpass/shell/service.js';
-import { reconcileAuthorizationContent } from '../test/fixtures/harness/threadpass/shell/trust.js';
-import { captureWorkspaceManifest } from '../test/fixtures/harness/threadpass/shell/workspace.js';
+import { MnesicService, ForeignCanonicalDetectedError } from '../test/fixtures/harness/mnesic/shell/service.js';
+import { reconcileAuthorizationContent } from '../test/fixtures/harness/mnesic/shell/trust.js';
+import { captureWorkspaceManifest } from '../test/fixtures/harness/mnesic/shell/workspace.js';
 import { parseCertFilePayload, readCommittedCert, readCommittedManifest } from '../src/profile/local-offline/committed-cert.js';
 
 function makeTempHome(label: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `thp-test-${label}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `mns-test-${label}-`));
 }
 
 function mutateAndResignCommittedTxn(
-  svc: ThreadPassService,
+  svc: MnesicService,
   namespaceId: string,
   spaceId: string,
   txnId: string,
@@ -296,7 +296,7 @@ test('writeAllToFd retries partial fs.writeSync writes until the payload is comp
 test('Crash after fs.link(.finalized.json) before SQLite COMMIT rolls forward deterministically', () => {
   const home = makeTempHome('crash-link');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_c1', threadId: 'thr_c1' });
     const store = svc.engine.openStore('proj_c1', 'thr_c1');
     const headBefore = store.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -350,7 +350,7 @@ test('Crash after fs.link(.finalized.json) before SQLite COMMIT rolls forward de
                       adapter_version: '0.1.0',
                     },
                     created_at: new Date().toISOString(),
-                    payload: { type: 'threadpass:human_message', text: 'Crash test message' } as ThreadPassEventRecord['payload'],
+                    payload: { type: 'mnesic:human_message', text: 'Crash test message' } as MnesicEventRecord['payload'],
                   },
                 ],
               },
@@ -386,8 +386,8 @@ test('Stale paused process waking after recovery bumps fencing_epoch is blocked 
   const home = makeTempHome('stale-fence');
   const clock = new MockClock();
   try {
-    const engine = new LocalOfflineEngine(threadpassEngineOptions({ homeDir: home, clock }));
-    const svc = new ThreadPassService({ homeDir: home, clock });
+    const engine = new LocalOfflineEngine(mnesicEngineOptions({ homeDir: home, clock }));
+    const svc = new MnesicService({ homeDir: home, clock });
     const init = svc.initThread({ projectId: 'proj_f1', threadId: 'thr_f1' });
 
     const store = engine.openStore('proj_f1', 'thr_f1');
@@ -447,8 +447,8 @@ test('Lease handles boot_epoch reboot cleanup and suspend unknown arbitration vi
   const home = makeTempHome('lease-sleep');
   const clock = new MockClock();
   try {
-    const engine = new LocalOfflineEngine(threadpassEngineOptions({ homeDir: home, clock }));
-    const svc = new ThreadPassService({ homeDir: home, clock });
+    const engine = new LocalOfflineEngine(mnesicEngineOptions({ homeDir: home, clock }));
+    const svc = new MnesicService({ homeDir: home, clock });
     const init = svc.initThread({ projectId: 'proj_l1', threadId: 'thr_l1' });
     const store = engine.openStore('proj_l1', 'thr_l1');
     const head = store.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -518,7 +518,7 @@ test('Lease handles boot_epoch reboot cleanup and suspend unknown arbitration vi
 test('fsck rebuilds deleted SQLite, quarantines untrusted/incomplete/broken closure, and degrades local_only blobs', () => {
   const home = makeTempHome('fsck-full');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_k1', threadId: 'thr_k1' });
 
     const store = svc.engine.openStore('proj_k1', 'thr_k1');
@@ -661,13 +661,13 @@ test('revoked device keys verify only checkpoint-pinned historical transactions'
   const homeA = makeTempHome('key-revoke-a');
   const homeB = makeTempHome('key-revoke-b');
   try {
-    const svcA = new ThreadPassService({ homeDir: homeA });
+    const svcA = new MnesicService({ homeDir: homeA });
     svcA.initThread({ projectId: 'proj_keyrev', threadId: 'thr_keyrev', mainStreamId: 'strm_main' });
     const layoutA = svcA.engine.getLayout('proj_keyrev', 'thr_keyrev');
-    const layoutB = new LocalOfflineEngine(threadpassEngineOptions({ homeDir: homeB })).getLayout('proj_keyrev', 'thr_keyrev');
+    const layoutB = new LocalOfflineEngine(mnesicEngineOptions({ homeDir: homeB })).getLayout('proj_keyrev', 'thr_keyrev');
     fs.mkdirSync(path.dirname(layoutB.rootDir), { recursive: true });
     fs.cpSync(layoutA.rootDir, layoutB.rootDir, { recursive: true });
-    const svcB = new ThreadPassService({ homeDir: homeB });
+    const svcB = new MnesicService({ homeDir: homeB });
 
     const pinParams = {
       projectId: 'proj_keyrev',
@@ -768,7 +768,7 @@ test('SlidingWindowRedactor catches secrets spanning chunk boundaries & Outbound
 test('recoverPendingTransactions fails-closed on tampered .finalized.json before SQLite projection', () => {
   const home = makeTempHome('tampered-cert-rec');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_tc1', threadId: 'thr_tc1' });
     const store = svc.engine.openStore('proj_tc1', 'thr_tc1');
     const headBefore = store.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -849,7 +849,7 @@ test('runFsck detects offline divergent heads on same stream_id without silent w
   const homeA = makeTempHome('div-a');
   const homeB = makeTempHome('div-b');
   try {
-    const svcA = new ThreadPassService({ homeDir: homeA });
+    const svcA = new MnesicService({ homeDir: homeA });
     const init = svcA.initThread({
       projectId: 'proj_div',
       threadId: 'thr_div',
@@ -858,11 +858,11 @@ test('runFsck detects offline divergent heads on same stream_id without silent w
 
     // Copy thread directory from Device A to Device B & pin Device A+B keys on Device A
     const layoutA = svcA.engine.getLayout('proj_div', 'thr_div');
-    const layoutB = new LocalOfflineEngine(threadpassEngineOptions({ homeDir: homeB })).getLayout('proj_div', 'thr_div');
+    const layoutB = new LocalOfflineEngine(mnesicEngineOptions({ homeDir: homeB })).getLayout('proj_div', 'thr_div');
     fs.mkdirSync(path.dirname(layoutB.rootDir), { recursive: true });
     fs.cpSync(layoutA.rootDir, layoutB.rootDir, { recursive: true });
 
-    const svcB = new ThreadPassService({ homeDir: homeB });
+    const svcB = new MnesicService({ homeDir: homeB });
     {
       const pinParams = { projectId: 'proj_div', deviceId: svcB.engine.identity.device_id, publicKeySpkiB64: svcB.engine.identity.public_key_spki_b64 };
       const pinDesc = svcA.describeDevicePinOperation(pinParams);
@@ -973,7 +973,7 @@ test('runFsck detects offline divergent heads on same stream_id without silent w
 test('healDivergence pack shape honesty: external sources banned, vacuous on healthy targets (spec §2.6)', () => {
   const home = makeTempHome('heal-shape');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     svc.initThread({ projectId: 'proj_hs', threadId: 'thr_hs', mainStreamId: 'strm_main' });
     const a = svc.adoptExternal({ projectId: 'proj_hs', threadId: 'thr_hs', sourceLabel: 'ai_a', rawText: 'alpha' });
     // healthy target + healDivergence — vacuous declaration, fail closed
@@ -996,7 +996,7 @@ test('healDivergence pack shape honesty: external sources banned, vacuous on hea
 test('host_bindings survive fsck --rebuild and Profile Conformance ports work', () => {
   const home = makeTempHome('hb-ports');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_hb', threadId: 'thr_hb1' });
     svc.initThread({ projectId: 'proj_hb', threadId: 'thr_hb2' });
 
@@ -1053,8 +1053,8 @@ test('reserveTransaction refuses to steal an unknown lease of a live owner and c
   const home = makeTempHome('lease-steal-guard');
   const clock = new MockClock();
   try {
-    const engine = new LocalOfflineEngine(threadpassEngineOptions({ homeDir: home, clock }));
-    const svc = new ThreadPassService({ homeDir: home, clock });
+    const engine = new LocalOfflineEngine(mnesicEngineOptions({ homeDir: home, clock }));
+    const svc = new MnesicService({ homeDir: home, clock });
     const init = svc.initThread({ projectId: 'proj_ls', threadId: 'thr_ls' });
     const store = engine.openExistingStore('proj_ls', 'thr_ls');
     const head = store.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -1116,7 +1116,7 @@ test('reserveTransaction refuses to steal an unknown lease of a live owner and c
 test('transaction contract blocks shard escape into an unleased lineage', () => {
   const home = makeTempHome('lineage-contract-escape');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_lc', threadId: 'thr_lc' });
     const store = svc.engine.openStore('proj_lc', 'thr_lc');
     const head = store.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -1159,7 +1159,7 @@ test('transaction contract blocks shard escape into an unleased lineage', () => 
 test('transaction contract requires replacement anchors to include the CAS parent head', () => {
   const home = makeTempHome('cas-parent-contract');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_pc', threadId: 'thr_pc' });
     const store = svc.engine.openStore('proj_pc', 'thr_pc');
     const head = store.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -1201,7 +1201,7 @@ test('transaction contract requires replacement anchors to include the CAS paren
 test('fsck quarantines a signed but lineage-invalid committed shard instead of rebuilding it', () => {
   const home = makeTempHome('fsck-lineage-contract');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_fc', threadId: 'thr_fc' });
     const store = svc.engine.openStore('proj_fc', 'thr_fc');
     const head = store.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -1296,7 +1296,7 @@ test('fsck quarantines a signed but lineage-invalid committed shard instead of r
 test('sync whitelist rejects canonical-path escape and malformed artifacts without throwing', () => {
   const home = makeTempHome('sync-whitelist-admission');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_sw', threadId: 'thr_sw' });
     const store = svc.engine.openStore('proj_sw', 'thr_sw');
     const head = store.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -1377,7 +1377,7 @@ test('sync whitelist rejects canonical-path escape and malformed artifacts witho
 test('fsck quarantines malformed shard and journal JSONL instead of throwing', () => {
   const home = makeTempHome('fsck-malformed-jsonl');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_mj', threadId: 'thr_mj' });
     const store = svc.engine.openStore('proj_mj', 'thr_mj');
     const lineage = store.getLineage(init.main_stream_id)!;
@@ -1452,7 +1452,7 @@ test('fsck quarantines malformed shard and journal JSONL instead of throwing', (
 test('read and sync paths enforce required input dependency closure', () => {
   const home = makeTempHome('read-sync-input-closure');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_input_closure', threadId: 'thr_input_closure' });
     const missingSha = 'f'.repeat(64);
     // Write-time validation (spec §1.1) rejects dangling required dependencies up front —
@@ -1583,7 +1583,7 @@ test('read and sync paths enforce required input dependency closure', () => {
 test('read and sync paths enforce record-required snapshot blob closure', () => {
   const home = makeTempHome('read-sync-snapshot-closure');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_snap_closure', threadId: 'thr_snap_closure' });
     // xiaoc 5r-r2: dangling refs are rejected at write time now — the missing-blob scenario
     // is post-commit object loss, so commit with the blob staged and then delete the object.
@@ -1603,7 +1603,7 @@ test('read and sync paths enforce record-required snapshot blob closure', () => 
         controls: [{
           schema_version: SCHEMA_VERSION, kind: 'control', control_id: 'ctrl_missing_snapshot', lineage_id: init.main_stream_id,
           commit_txn_id: 'pending', created_at: new Date().toISOString(),
-          payload: { type: 'threadpass:adopted_source_manifest', manifest: {
+          payload: { type: 'mnesic:adopted_source_manifest', manifest: {
             adopted_manifest_id: 'adm_missing_snapshot',
             sources: [{ source_kind: 'foreign_canonical', source_namespace_id: 'foreign', source_space_id: 'foreign', source_lineage_id: 'foreign', source_anchor_id: 'foreign', ancestor_ids: [], snapshot_blob_ref: missingSha, manifest_sha256: missingSha, completeness: 'complete', trust_tier: 'untrusted_peer' }],
           } },
@@ -1625,7 +1625,7 @@ test('read and sync paths enforce record-required snapshot blob closure', () => 
 test('read and sync paths enforce causal anchor closure before activating child artifacts', () => {
   const home = makeTempHome('read-sync-anchor-closure');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_closure', threadId: 'thr_closure' });
     const child = svc.engine.executeTransaction('proj_closure', {
       space_id: 'thr_closure',
@@ -1707,7 +1707,7 @@ test('read and sync paths enforce causal anchor closure before activating child 
 test('fsck quarantines duplicate anchor identities instead of relying on insert-ignore rebuild order', () => {
   const home = makeTempHome('duplicate-anchor-fsck');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_dupanc', threadId: 'thr_dupanc' });
     const child = svc.engine.executeTransaction('proj_dupanc', {
       space_id: 'thr_dupanc',
@@ -1775,7 +1775,7 @@ test('fsck quarantines duplicate anchor identities instead of relying on insert-
 test('read and sync enforce journal predecessor closure before activating child transactions', () => {
   const home = makeTempHome('journal-closure-read-sync');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_jc', threadId: 'thr_jc' });
     const now = new Date().toISOString();
     const initialStore = svc.engine.openStore('proj_jc', 'thr_jc');
@@ -1875,7 +1875,7 @@ test('read and sync enforce journal predecessor closure before activating child 
 test('renamed committed transaction artifacts fail scope validation instead of replaying', () => {
   const home = makeTempHome('txn-scope-rename');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_scope', threadId: 'thr_scope' });
     const layout = svc.engine.getLayout('proj_scope', 'thr_scope');
     const originalTxn = fs
@@ -1905,7 +1905,7 @@ test('renamed committed transaction artifacts fail scope validation instead of r
 test('readCommittedLineageLines skips malformed proof files instead of throwing', () => {
   const home = makeTempHome('read-malformed-proof');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_rm', threadId: 'thr_rm' });
     const layout = svc.engine.getLayout('proj_rm', 'thr_rm');
     fs.writeFileSync(path.join(layout.txnsCommittedDir, 'txn_badjson.manifest.json'), '{not json');
@@ -1944,8 +1944,8 @@ test('runFsck detects offline Coordinator Journal divergence across synced devic
   const homeA = makeTempHome('jdiv-a');
   const homeB = makeTempHome('jdiv-b');
   try {
-    const svcA = new ThreadPassService({ homeDir: homeA });
-    const svcB = new ThreadPassService({ homeDir: homeB });
+    const svcA = new MnesicService({ homeDir: homeA });
+    const svcB = new MnesicService({ homeDir: homeB });
     svcA.initThread({ projectId: 'proj_jd', threadId: 'thr_jd', mainStreamId: 'strm_main' });
 
     const layA = svcA.engine.getLayout('proj_jd', 'thr_jd');
@@ -2049,7 +2049,7 @@ test('readCommittedStreamLines follows causal anchor.parents order even under ba
     wallIso: () => isoNow,
   };
   try {
-    const svc = new ThreadPassService({ homeDir: home, clock: skewedClock });
+    const svc = new MnesicService({ homeDir: home, clock: skewedClock });
     const init = svc.initThread({ projectId: 'proj_skew', threadId: 'thr_skew', mainStreamId: 'strm_main' });
     // Second commit has an EARLIER wall-clock timestamp than genesis!
     isoNow = '2026-11-27T11:59:00.000Z';
@@ -2063,7 +2063,7 @@ test('readCommittedStreamLines follows causal anchor.parents order even under ba
       .peekStream('proj_skew', 'thr_skew', init.main_stream_id)
       .filter((l) => l.kind === 'event');
     assert.equal(events.length, 2);
-    assert.ok(events[1].kind === 'event' && events[1].payload.type === 'threadpass:assistant_part');
+    assert.ok(events[1].kind === 'event' && events[1].payload.type === 'mnesic:assistant_part');
     assert.equal((events[1].payload as { text?: string }).text, 'second event with skewed earlier clock');
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
@@ -2073,7 +2073,7 @@ test('readCommittedStreamLines follows causal anchor.parents order even under ba
 test('Transcript locators cap inline prompt list at 12, export transcript-index.json, and survive fsck --rebuild', () => {
   const home = makeTempHome('tloc-rebuild');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_tloc', threadId: 'thr_tloc', mainStreamId: 'strm_main' });
 
     for (let i = 1; i <= 15; i++) {
@@ -2130,7 +2130,7 @@ test('Transcript locators cap inline prompt list at 12, export transcript-index.
 test('Cross-stream transcript locators isolate identical blobs/paths across distinct streams across fsck --rebuild', () => {
   const home = makeTempHome('tloc-cross-stream');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     svc.initThread({ projectId: 'proj_iso', threadId: 'thr_iso', mainStreamId: 'strm_main' });
 
     const sharedUpload = 'User: identical export\nAssistant: identical reply\n';
@@ -2193,7 +2193,7 @@ test('Cross-stream transcript locators isolate identical blobs/paths across dist
 test('commitIntentTransaction atomically blocks duplicate confirmation_proof nonce reuse inside SQLite lock', () => {
   const home = makeTempHome('atomic-nonce');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     svc.initThread({ projectId: 'proj_nonce', threadId: 'thr_nonce', mainStreamId: 'strm_main' });
 
     const text = 'assistant: authorize once atomically';
@@ -2203,7 +2203,7 @@ test('commitIntentTransaction atomically blocks duplicate confirmation_proof non
       const nowIso = new Date().toISOString();
       const evId = deterministicEventId(streamId, sha256Hex(`${streamId}|${text}`));
       const ancId = newId('anc', 8);
-      const ev: ThreadPassEventRecord = {
+      const ev: MnesicEventRecord = {
         schema_version: SCHEMA_VERSION,
         kind: 'event',
         event_id: evId,
@@ -2219,7 +2219,7 @@ test('commitIntentTransaction atomically blocks duplicate confirmation_proof non
           confirmation_proof: proof,
         },
         created_at: nowIso,
-        payload: { type: 'threadpass:human_message', text },
+        payload: { type: 'mnesic:human_message', text },
       };
       const anchor: LineageAnchor = {
         anchor_id: ancId,
@@ -2271,7 +2271,7 @@ test('commitIntentTransaction atomically blocks duplicate confirmation_proof non
 test('upsertTranscriptLocator preserves optional locator_json metadata on partial re-upsert', () => {
   const home = makeTempHome('locator-merge');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     svc.initThread({
       projectId: 'proj_loc',
       threadId: 'thr_loc',
@@ -2394,7 +2394,7 @@ test('upsertTranscriptLocator preserves optional locator_json metadata on partia
 test('Archived invocations carry resolved commit_txn_id and fsck --rebuild preserves mailbox committed_receipt regardless of txn_id order', () => {
   const home = makeTempHome('inv-txn-and-mbox-rebuild');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_mb', threadId: 'thr_mb', mainStreamId: 'strm_main' });
 
     // 1. Adopted/ingested invocations on disk MUST carry resolved txn_* id, never 'pending'
@@ -2404,7 +2404,7 @@ test('Archived invocations carry resolved commit_txn_id and fsck --rebuild prese
       streamId: 'strm_sender',
       sourceLabel: 'sender_ai',
       rawText: JSON.stringify({
-        threadpass_handoff: true,
+        mnesic_handoff: true,
         summary_text: 'Adopted stream with invocation',
         recent_turns: [
           { role: 'user', text: 'Do task A' },
@@ -2566,7 +2566,7 @@ test('Archived invocations carry resolved commit_txn_id and fsck --rebuild prese
         commit_txn_id: 'txn_zzz_send',
         trust_tier: 'human_authority',
         provenance: {
-          capture_origin: 'thp_mailbox',
+          capture_origin: 'mns_mailbox',
           verification_method: 'local_cli_direct',
           source_event_ref: msgId,
           adapter_version: '1.0.0',
@@ -2599,7 +2599,7 @@ test('Archived invocations carry resolved commit_txn_id and fsck --rebuild prese
 test('GPT P2-B fix: confirmation_proof nonce is globally single-use across threads/projects and survives deleted global/thread DB via fsck --rebuild', () => {
   const home = makeTempHome('global-nonce-strict');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     svc.initThread({ projectId: 'proj_a', threadId: 'thr_1', mainStreamId: 'strm_main' });
     svc.initThread({ projectId: 'proj_a', threadId: 'thr_2', mainStreamId: 'strm_main' });
     svc.initThread({ projectId: 'proj_b', threadId: 'thr_3', mainStreamId: 'strm_main' });
@@ -2634,7 +2634,7 @@ test('GPT P2-B fix: confirmation_proof nonce is globally single-use across threa
     const makeDirectTxn = (projId: string, thrId: string, streamId: string) => {
       const nowIso = new Date().toISOString();
       const evId = deterministicEventId(streamId, sha256Hex(`${projId}|${thrId}|${streamId}|${text}`));
-      const ev: ThreadPassEventRecord = {
+      const ev: MnesicEventRecord = {
         schema_version: SCHEMA_VERSION,
         kind: 'event',
         event_id: evId,
@@ -2650,7 +2650,7 @@ test('GPT P2-B fix: confirmation_proof nonce is globally single-use across threa
           confirmation_proof: proof,
         },
         created_at: nowIso,
-        payload: { type: 'threadpass:human_message', text },
+        payload: { type: 'mnesic:human_message', text },
       };
       const anchor: LineageAnchor = {
         anchor_id: newId('anc', 8),
@@ -2703,8 +2703,8 @@ test('device key pinning cannot overwrite key material or reactivate revoked key
   const home = makeTempHome('device-key-lifecycle-forward-only');
   const peerHome = makeTempHome('device-key-lifecycle-peer');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
-    const peer = new ThreadPassService({ homeDir: peerHome });
+    const svc = new MnesicService({ homeDir: home });
+    const peer = new MnesicService({ homeDir: peerHome });
     const params = {
       projectId: 'proj_key_lifecycle',
       deviceId: 'dev_peer_lifecycle',
@@ -2756,7 +2756,7 @@ test('device key pinning cannot overwrite key material or reactivate revoked key
 test('adoptInboxBatch is atomic — mid-batch failure leaves zero writes (xiaoA review stab2, spec 4.6)', () => {
   const home = makeTempHome('adopt-batch-atomic');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     svc.initThread({ projectId: 'proj_ab', threadId: 'thr_ab' });
     const ok = svc.adoptInboxBatch({
       projectId: 'proj_ab', threadId: 'thr_ab',
@@ -2802,7 +2802,7 @@ test('adoptInboxBatch is atomic — mid-batch failure leaves zero writes (xiaoA 
 test('same-transaction dependency targets rejected as vacuous causal claims (xaudit7 r2)', () => {
   const home = makeTempHome('same-txn-dep');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_std', threadId: 'thr_std' });
     // commit a first anchor so a second transaction has a head to build on
     const first = svc.engine.executeTransaction('proj_std', {
@@ -2904,7 +2904,7 @@ test('same-transaction dependency targets rejected as vacuous causal claims (xau
 test('cross-type causal cycle through event dependency rejected at write time (xaudit7 r1)', () => {
   const home = makeTempHome('cross-type-cycle');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_xtc', threadId: 'thr_xtc' });
     const mkAnchor = (anchorId: string, lineageId: string, parents: string[], headEventIds: string[]) => ({
       anchor_id: anchorId, space_id: 'thr_xtc', lineage_id: lineageId,
@@ -2941,7 +2941,7 @@ test('cross-type causal cycle through event dependency rejected at write time (x
                 source_event_ref: '1',
                 adapter_version: '0.1.0',
               },
-              payload: { type: 'threadpass:human_message', text: 'carrier event' } as never,
+              payload: { type: 'mnesic:human_message', text: 'carrier event' } as never,
               created_at: new Date().toISOString(),
             }],
           },
@@ -2969,7 +2969,7 @@ test('cross-type causal cycle through event dependency rejected at write time (x
 test('journal predecessor cycles rejected at write time — self-loop and mutual pair (xaudit6 r29)', () => {
   const home = makeTempHome('journal-cycles');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_jcyc', threadId: 'thr_jcyc' });
     const mkJournal = (id: string, preds: string[]) => ({
       schema_version: SCHEMA_VERSION,
@@ -3010,7 +3010,7 @@ test('journal predecessor cycles rejected at write time — self-loop and mutual
 test('anchor reference cycles: write path rejects self/mutual loops; injected signed cycles quarantined by fsck and excluded from reads/sync (xaudit6-cycle)', () => {
   const home = makeTempHome('anchor-cycles');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_cyc', threadId: 'thr_cyc' });
 
     // 1. write path: self-loop with CAS head satisfied must be rejected
@@ -3123,7 +3123,7 @@ test('anchor reference cycles: write path rejects self/mutual loops; injected si
 test('write-time causal existence: dangling parent and journal predecessor references are rejected (xaudit6 r28)', () => {
   const home = makeTempHome('dangling-refs');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_dgl', threadId: 'thr_dgl' });
     // dangling anchor parent: id exists neither committed nor staged — causality inversion waiting to happen
     assert.throws(
@@ -3166,7 +3166,7 @@ test('write-time causal existence: dangling parent and journal predecessor refer
 test('crash-finalized anchor is a valid parent for the next transaction without manual recover — recovery precedes write-time causal existence checks (GPT P2 regression)', () => {
   const home = makeTempHome('crash-p2-order');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_p2', threadId: 'thr_p2' });
     const store0 = svc.engine.openStore('proj_p2', 'thr_p2');
     const headBefore = store0.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -3207,7 +3207,7 @@ test('crash-finalized anchor is a valid parent for the next transaction without 
         adapter_version: '0.1.0',
       },
       created_at: new Date().toISOString(),
-      payload: { type: 'threadpass:human_message', text: `p2 msg ${seq}` } as ThreadPassEventRecord['payload'],
+      payload: { type: 'mnesic:human_message', text: `p2 msg ${seq}` } as MnesicEventRecord['payload'],
     });
     const runTxn = (anchor: ReturnType<typeof mkAnchor>, event: ReturnType<typeof mkEvent>, hooks?: Parameters<typeof svc.engine.executeTransaction>[2]) =>
       svc.engine.executeTransaction(
@@ -3259,7 +3259,7 @@ test('crash-finalized anchor is a valid parent for the next transaction without 
 test('input dependency graph: write-time causal existence covers all six ref types (spec §1.1, GPT P1 regression)', () => {
   const home = makeTempHome('dep-write-time');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_dwt', threadId: 'thr_dwt' });
     const store_head = svc.engine.openStore('proj_dwt', 'thr_dwt');
     const head = store_head.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -3314,7 +3314,7 @@ test('input dependency graph: write-time causal existence covers all six ref typ
 test('input dependency cycle across transactions: injected mutual dependency quarantined by fsck and excluded from reads (spec §1.1, GPT P1 regression)', () => {
   const home = makeTempHome('dep-cycle');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_dcyc', threadId: 'thr_dcyc' });
     const store_head0 = svc.engine.openStore('proj_dcyc', 'thr_dcyc');
     const head0 = store_head0.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -3368,7 +3368,7 @@ test('input dependency cycle across transactions: injected mutual dependency qua
       const shardPath = path.join(layout.rootDir, ...shard.relative_path.split('/'));
       mutateCommittedTxnShardRowsAny(layout.rootDir, shard as { relative_path: string; sha256: string; byte_offset?: number; byte_length?: number; range_sha256?: string }, txnId, (rows) => {
         rows.push(JSON.parse(JSON.stringify({
-          schema_version: (rows[0] as { schema_version?: string }).schema_version ?? 'threadpass/v1',
+          schema_version: (rows[0] as { schema_version?: string }).schema_version ?? 'mnesic/v1',
           kind: 'control',
           lineage_id: init.main_stream_id,
           commit_txn_id: txnId,
@@ -3450,7 +3450,7 @@ test('lifecycle projection quarantines dangling-predecessor and cyclic observati
 test('cross-space snapshot dependency references activate — closure validation scopes causal existence to same-space items consistently (xaudit7 r1 regression)', () => {
   const home = makeTempHome('xs-dep');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_xs', threadId: 'thr_xs' });
     const store_head = svc.engine.openStore('proj_xs', 'thr_xs');
     const head = store_head.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -3504,7 +3504,7 @@ test('cross-space snapshot dependency references activate — closure validation
 test('intra-transaction dependency cycles are causality inversion and rejected at write time (xaudit7 r2/r1-merged regression)', () => {
   const home = makeTempHome('intra-dep');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_intra', threadId: 'thr_intra' });
     const store_head = svc.engine.openStore('proj_intra', 'thr_intra');
     const head = store_head.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -3556,7 +3556,7 @@ test('intra-transaction dependency cycles are causality inversion and rejected a
 test('cross-type identity collisions are rejected at write time and quarantined by fsck (xaudit7 r3 regression)', () => {
   const home = makeTempHome('xtype-collide');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_xtc', threadId: 'thr_xtc' });
     const store_head = svc.engine.openStore('proj_xtc', 'thr_xtc');
     const head = store_head.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -3628,13 +3628,13 @@ test('packReconcile fail-closes on divergent_heads merge target (xaudit8 r3)', (
   const homeA = makeTempHome('divtgt-a');
   const homeB = makeTempHome('divtgt-b');
   try {
-    const svcA = new ThreadPassService({ homeDir: homeA });
+    const svcA = new MnesicService({ homeDir: homeA });
     svcA.initThread({ projectId: 'proj_dt', threadId: 'thr_dt', mainStreamId: 'strm_main' });
     const layoutA = svcA.engine.getLayout('proj_dt', 'thr_dt');
-    const layoutB = new LocalOfflineEngine(threadpassEngineOptions({ homeDir: homeB })).getLayout('proj_dt', 'thr_dt');
+    const layoutB = new LocalOfflineEngine(mnesicEngineOptions({ homeDir: homeB })).getLayout('proj_dt', 'thr_dt');
     fs.mkdirSync(path.dirname(layoutB.rootDir), { recursive: true });
     fs.cpSync(layoutA.rootDir, layoutB.rootDir, { recursive: true });
-    const svcB = new ThreadPassService({ homeDir: homeB });
+    const svcB = new MnesicService({ homeDir: homeB });
     {
       const pinParams = { projectId: 'proj_dt', deviceId: svcB.engine.identity.device_id, publicKeySpkiB64: svcB.engine.identity.public_key_spki_b64 };
       const pinDesc = svcA.describeDevicePinOperation(pinParams);
@@ -3666,7 +3666,7 @@ test('packReconcile fail-closes on divergent_heads merge target (xaudit8 r3)', (
 test('L9: recovery isolates wedged txns loudly instead of throwing or silently spinning (xiaob ledger-12)', () => {
   const home = makeTempHome('l9-wedge');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_l9', threadId: 'thr_l9' });
     const store = svc.engine.openStore('proj_l9', 'thr_l9');
     const headBefore = store.getLineage(init.main_stream_id)!.head_anchor_id!;
@@ -3719,7 +3719,7 @@ test('L9: recovery isolates wedged txns loudly instead of throwing or silently s
                       adapter_version: '0.1.0',
                     },
                     created_at: new Date().toISOString(),
-                    payload: { type: 'threadpass:human_message', text: 'wedge test' } as ThreadPassEventRecord['payload'],
+                    payload: { type: 'mnesic:human_message', text: 'wedge test' } as MnesicEventRecord['payload'],
                   },
                 ],
               },
@@ -3773,7 +3773,7 @@ test('L9: recovery isolates wedged txns loudly instead of throwing or silently s
 test('L10: retiring a device key auto-pins its locally certified txns — certification is a point-in-time fact (xiaob ledger-12)', () => {
   const home = makeTempHome('l10-retire');
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_l10', threadId: 'thr_l10', mainStreamId: 'strm_main' });
     const obs = svc.observeLifecycle({
       projectId: 'proj_l10', threadId: 'thr_l10', streamId: 'strm_main',
@@ -3806,7 +3806,7 @@ test('appendToSegment must throw on divergent bytes in a pinned range, not silen
   // forensic material fsck exists to preserve. Legitimate crash recovery needs only
   // torn-PREFIX tolerance: existing bytes that are a byte-for-byte prefix-consistent
   // subset of the incoming content.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thp-seg-probe-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-seg-probe-'));
   try {
     const file = path.join(dir, 'seg_probe_000001.jsonl');
     const content = Buffer.from('{"committed":"transaction","padding":"aaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\n');
@@ -3855,7 +3855,7 @@ test('lease liveness must distinguish pid reuse — a dead owner whose pid was r
   const home = makeTempHome('pidreuse');
   const child = spawn('sleep', ['30']);
   try {
-    const svc = new ThreadPassService({ homeDir: home });
+    const svc = new MnesicService({ homeDir: home });
     const init = svc.initThread({ projectId: 'proj_pr', threadId: 'thr_pr' });
     const engine = svc.engine as unknown as {
       clock: { bootEpoch(): string; clockDomainId(): string; monotonicNs(): bigint };
@@ -3930,7 +3930,7 @@ test('lease liveness must distinguish pid reuse — a dead owner whose pid was r
                   adapter_version: '0.1.0',
                 },
                 created_at: new Date().toISOString(),
-                payload: { type: 'threadpass:human_message', text: 'reclaim test' } as ThreadPassEventRecord['payload'],
+                payload: { type: 'mnesic:human_message', text: 'reclaim test' } as MnesicEventRecord['payload'],
               },
             ],
           },

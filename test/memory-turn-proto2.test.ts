@@ -103,7 +103,7 @@ test('P-N1e/P-N3e: edge-triggered distillation promotes with cap-500 clamp and d
       { content: 'user timezone is Asia-Shanghai confirmed preference', category: 'preference', importance: 999, tags: ['tz'] },
     ]) } }],
   }));
-  process.env.THP_MEMORY_DISTILL_URL = url;
+  process.env.MNS_MEMORY_DISTILL_URL = url;
   try {
     await call('memory_turn', { turn_seq: 1, user_msg_digest: 'user mentioned being in Shanghai timezone' });
     const closeOut = await call('memory_close', { final_reply_digest: 'acknowledged' });
@@ -117,7 +117,7 @@ test('P-N1e/P-N3e: edge-triggered distillation promotes with cap-500 clamp and d
     const tier = (promoted[0] as { trust_tier?: string }).trust_tier;
     assert.notEqual(tier, 'owner_self', 'nail-1: edge promotion must NEVER sign owner-self — provenance lie');
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     closeMock();
     srv.close();
   }
@@ -134,11 +134,11 @@ test('P-N2e nail-2 red-green lock: dup-update hitting importance>500 existing me
         { content: 'user strongly prefers dark mode in all applications', category: 'preference', importance: 400, tags: ['ui'] },
       ]) } }],
     }));
-    process.env.THP_MEMORY_DISTILL_URL = url;
+    process.env.MNS_MEMORY_DISTILL_URL = url;
     await call('memory_turn', { turn_seq: 1, user_msg_digest: 'user mentioned dark mode again' });
     await call('memory_close', { final_reply_digest: 'noted' });
     await new Promise((r) => setTimeout(r, 2500));
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     closeMock();
     const scan = ctx.bank.scan();
     const origNow = scan.filter((e) => e.memory_id === orig.memory_id && !e.superseded);
@@ -177,7 +177,7 @@ test('P-R1retry: transient distillation failure retries bounded — exhaustion i
   });
   await new Promise<void>((r) => badSrv.listen(0, '127.0.0.1', () => r()));
   const badPort = (badSrv.address() as { port: number }).port;
-  process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${badPort}/v1/chat/completions`;
+  process.env.MNS_MEMORY_DISTILL_URL = `http://127.0.0.1:${badPort}/v1/chat/completions`;
   try {
     await call('memory_turn', { turn_seq: 1, user_msg_digest: 'retry sentinel content here' });
     await call('memory_close', { final_reply_digest: 'done' });
@@ -200,7 +200,7 @@ test('P-R1retry: transient distillation failure retries bounded — exhaustion i
         { content: 'retry sentinel promotion landed after recovery', category: 'general', importance: 300, tags: ['retry'] },
       ]) } }],
     }));
-    process.env.THP_MEMORY_DISTILL_URL = goodUrl;
+    process.env.MNS_MEMORY_DISTILL_URL = goodUrl;
     await call('memory_turn', { turn_seq: 9, user_msg_digest: 'final refire after recovery' });
     await new Promise((r) => setTimeout(r, 2500));
     closeGood();
@@ -210,7 +210,7 @@ test('P-R1retry: transient distillation failure retries bounded — exhaustion i
     const recall = await call('memory_recall', { query: 'retry sentinel promotion recovery' });
     assert.ok(recall.includes('retry sentinel promotion landed'), `bounded retry must actually recover — transient failure absorbed, content reaches the bank: ${recall.slice(0, 250)}`);
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     badSrv.close();
     srv.close();
   }
@@ -258,7 +258,7 @@ test('P-ORIGIN: edge promotions carry origin annotation — host/session/marker 
       { content: 'origin annotation sentinel fact for audit', category: 'general', importance: 300, tags: [] },
     ]) } }],
   }));
-  process.env.THP_MEMORY_DISTILL_URL = url;
+  process.env.MNS_MEMORY_DISTILL_URL = url;
   try {
     await call('memory_turn', { turn_seq: 1, user_msg_digest: 'audit origin tagging behavior' });
     await call('memory_close', { final_reply_digest: 'done' });
@@ -270,7 +270,7 @@ test('P-ORIGIN: edge promotions carry origin annotation — host/session/marker 
     assert.ok(tags.includes('edge-distilled'), `edge-distilled marker required: ${JSON.stringify(tags)}`);
     assert.ok(tags.some((t) => t.startsWith('origin-edge-')), `host/session origin tag required: ${JSON.stringify(tags)}`);
   } finally {
-    delete process.env.THP_MEMORY_DISTILL_URL;
+    delete process.env.MNS_MEMORY_DISTILL_URL;
     closeMock();
     srv.close();
   }
