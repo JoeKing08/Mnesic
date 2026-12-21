@@ -122,7 +122,10 @@ function main() {
   }
   if (yellow > 0) {
     console.error(`spec-probe-lint: ${yellow} YELLOW — stale or unverifiable specs`);
-    process.exit(2);
+    // --ci mode: yellow is tolerated in CI (expiry is acceptable, unknowing expiry is
+    // not — but a yellow must never fail the gate, only red does). cross-platform by
+    // construction: shell-level exit-code branching died on pwsh runners (CI round-1).
+    process.exit(process.argv.includes('--ci') ? 0 : 2);
   }
   console.log('spec-probe-lint: green — citations alive, summaries fresh');
 }

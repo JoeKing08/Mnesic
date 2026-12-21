@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@v4
@@ -31,7 +33,7 @@ jobs:
           npm run check:same-effect-path
           npm run check:birth-cert
           npm run check:vendor-sync
-          node scripts/spec-probe-lint.mjs || test $? -ne 1
+          node scripts/spec-probe-lint.mjs --ci
 
       - name: Install devDependencies
         run: npm ci

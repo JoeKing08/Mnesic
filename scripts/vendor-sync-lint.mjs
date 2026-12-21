@@ -27,7 +27,10 @@ for (const [file, expected] of pins) {
     red++;
     continue;
   }
-  const actual = crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+  // line endings are platform noise (git CRLF normalization), not content drift —
+  // identity means LF-normalized content, the only cross-platform honest comparison
+  const normalized = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
+  const actual = crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
   if (actual !== expected) {
     console.error(`vendor-sync-lint: FAIL — ${file} drifted from its pin (copy-rot family: a copy whose freshness is unverified rots silently) — re-vendor from upstream or fix the pin`);
     red++;

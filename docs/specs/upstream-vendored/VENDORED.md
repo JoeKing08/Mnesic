@@ -13,5 +13,5 @@ without a cross-repo read dependency — 护林是开发者侧机制，用户拿
 
 ## Content pins (sha256)
 
-- `universal-distributed-kernel.md` → `ee1bd83f695ed925d71f5f9f306cf6df1f74ec11cb0d5251ed31c8932b1682f0`
-- `heterogeneous-application-targets.md` → `236389678e21fac38dc6a95ffac631e27bec9e33138d07dd04b7d6b8b3527889`
+- `universal-distributed-kernel.md` → `eb1b7cf0c427bbb1fe4fe25ec2dd1a5a0a98d215a3761bda470f4b62c62e16fc`
+- `heterogeneous-application-targets.md` → `bebe948008d816a542b6735a9a547744c1bdcfba7bef1fc220a0823dea090fcb`
