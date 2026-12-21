@@ -19,6 +19,7 @@
 
 import fs from 'node:fs';
 import { MemoryBank, MemoryEntry } from './bank.js';
+import { sha256Hex } from '../core/canonical.js';
 import { rankForInput, tokenize } from './retrieval.js';
 import { SlidingWindowRedactor } from '../profile/local-offline/redaction.js';
 
@@ -219,6 +220,10 @@ function isTrueTwin(entryContent: string, candidateContent: string): boolean {
   return ab / a.size >= 0.9 && ba / b.size >= 0.9;
 }
 
+function deterministicMemoryId(seed: string, candidateIndex: number): string {
+  return `mem_d${sha256Hex(`${seed}#${candidateIndex}`).slice(0, 24)}`;
+}
+
 export async function distillTranscript(bank: MemoryBank, transcript: string, options: {
   /** delegated sub-identity (owner-local verification-grade demotion, F2 fix):
    *  when present, distiller writes sign with the delegate key and scan-time tier
@@ -232,6 +237,17 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
   /** proto2 spec section-5: promotions carry origin annotation (host/session/time +
    *  edge-distilled marker) — self-asserted diagnostic, never a trust basis. */
   originTags?: string[];
+  /** multi-bank v2 (xiaoc-signed): deterministic product identity. When present, NEW
+   *  memories mint as mem_d<sha256(seed#candidateIndex)[:24]> — the same source material
+   *  distilled in ANY bank yields the SAME ids, so cross-bank union dedupe and forget
+   *  propagation routing cover distilled products exactly as they cover direct writes.
+   *  The id names the logical memory ('born from this batch of source material'), never
+   *  the physical row: content may still diverge per bank, update chains evolve locally.
+   *  Ordering honesty: candidate index follows extraction output order — LLM ordering
+   *  nondeterminism can permute the id-to-candidate mapping across INDEPENDENT
+   *  distillations; in practice one host distills once and the products propagate, so
+   *  the permutation case is the rare edge, honestly documented never silently assumed. */
+  memoryIdSeed?: string;
 } = {}): Promise<DistillResult> {
   const importanceCap = typeof options.importanceCap === 'number' ? options.importanceCap : DISTILLER_IMPORTANCE_CAP;
   const result: DistillResult = { candidates: 0, written: [], updated: [], skipped_duplicates: [], closed: [], rejected: [], extraction_status: 'empty' };
@@ -289,7 +305,9 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
       reason: `batch mutation cap ${BATCH_MUTATION_CAP} exceeded — massacre shape vs maintenance shape is separable by magnitude; all mutations degraded to human review`,
     });
   }
+  let candidateIndex = 0;
   for (const c of candidates) {
+    candidateIndex += 1;
     if (typeof c.content === 'string' && c.content.length > 0) {
       const secretHits = secretScan.scanForSecrets(c.content);
       if (secretHits.length > 0) {
@@ -402,6 +420,7 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
             tags: [...c.tags, 'distilled', 'dup-coexist', ...(options.originTags ?? [])],
             ...(c.entities ? { entities: c.entities } : {}),
             ...(options.delegation ? { delegation: options.delegation } : {}),
+            ...(options.memoryIdSeed ? { memory_id: deterministicMemoryId(options.memoryIdSeed, candidateIndex) } : {}),
           });
           // non-destructive related annotation: the relationship is visible without shadowing
           result.written.push(w.memory_id);
@@ -435,7 +454,7 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
         result.rejected.push({ content: c.content.slice(0, 60), reason: `add volume cap ${ADD_VOLUME_CAP}/session exceeded — cultivation shape vs distillation shape is separable by magnitude; overflow held for human review` });
         continue;
       }
-      const w = bank.write({ content: c.content, category: c.category, importance: Math.min(c.importance, importanceCap), tags: [...c.tags, 'distilled', ...(options.originTags ?? [])], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}) });
+      const w = bank.write({ content: c.content, category: c.category, importance: Math.min(c.importance, importanceCap), tags: [...c.tags, 'distilled', ...(options.originTags ?? [])], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}), ...(options.memoryIdSeed ? { memory_id: deterministicMemoryId(options.memoryIdSeed, candidateIndex) } : {}) });
       result.written.push(w.memory_id);
     } catch (err) {
       result.rejected.push({ content: c.content.slice(0, 60), reason: err instanceof Error ? err.message : String(err) });

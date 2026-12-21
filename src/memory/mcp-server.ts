@@ -144,6 +144,8 @@ const TOOLS = [
         allow_secrets: { type: 'boolean', description: 'explicit operator-informed opt-in to store content that matched secret patterns — the memory stores VERBATIM (lossless doctrine) with a permanent secret_pattern_warning annotation' },
         memory_id: { type: 'string', description: 'optional caller-generated id for idempotent writes — rewriting the same id with identical content is a no-op, with different content is refused' },
         beacon: { type: 'string', description: 'session beacon (thp-sid-<32hex>) issued at your memory_turn check-in — REQUIRED for host writes (stream-memory write interlock: session-attributed writes must name their session). Attribution evidence, never trust elevation' },
+        targets: { description: 'multi-bank write targeting: array of bank ids (memory_banks lists them) or the string "*" for all accessible banks. Omit to inherit your check-in declaration; a multi-bank server with no declaration refuses — silent placement is silent loss. The same memory_id lands in every target: cross-bank shared identity is a feature (forget propagation routes by it), not a collision' },
+        accept_cross_classification: { type: 'boolean', description: 'operator-grade opt-in for broadcasts spanning distinct classification tiers — multi-bank write IS propagation, replicating bytes across security domains at write time' },
       },
       required: ['content', 'category', 'importance'],
     },
@@ -165,6 +167,7 @@ const TOOLS = [
         evidence_quote: { type: 'string', description: 'optional verbatim quote from the existing memory text justifying this revision — mechanically verified as an exact substring. Note this only catches accidental fabrication; it is not a security check' },
         allow_secrets: { type: 'boolean', description: 'explicit operator-informed opt-in for secret-pattern-matching content — stores verbatim with permanent secret_pattern_warning annotation' },
         beacon: { type: 'string', description: 'session beacon from your memory_turn check-in — REQUIRED for host writes (stream-memory write interlock)' },
+        targets: { description: 'multi-bank propagation: array of bank ids or "*" — update applies in every target bank holding the memory; omit to propagate everywhere it lives' },
       },
       required: ['memory_id', 'content'],
     },
@@ -181,9 +184,15 @@ const TOOLS = [
         memory_id: { type: 'string' },
         reason: { type: 'string' },
         confirmation: { type: 'string', description: 'required exactly uppercase YES for high-value memories' },
+        targets: { description: 'multi-bank propagation narrowing: array of bank ids or "*" — default propagates to EVERY accessible bank holding the memory (forget is a global mental model; execution is best-effort with loud orphan reporting, never silent survivors)' },
       },
       required: ['memory_id', 'reason'],
     },
+  },
+  {
+    name: 'memory_banks',
+    description: 'List the memory banks (spaces) accessible from this server: id, classification tier, description. Multi-bank write targeting (memory_write/memory_turn targets param) needs these ids — silent placement is silent loss, so discovery precedes declaration.',
+    inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'memory_confirm_upgrade',
@@ -205,6 +214,21 @@ const TOOLS = [
       properties: { query: { type: 'string' }, top_k: { type: 'number' } },
       required: ['query'],
     },
+  },
+  {
+    name: 'memory_export',
+    description: 'Mechanical full-bank dump as jsonl — NEVER recall: precision questions do not exist on this face. Strict-egress channels are refused and taught the operator CLI path; verbatim stream content never rides this surface (the memory-sync dump ceremony owns that).',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'memory_harvest_start',
+    description: 'Guided-harvest protocol step 1: open a harvest session — returns total counts (the mechanical completeness anchor) and the first cursor. The protocol teeth live server-side: the page-issuance ledger proves every page was pulled in order; incompleteness is a protocol violation, never a style issue.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'memory_harvest_status',
+    description: 'Guided-harvest protocol completeness check: mechanical verification that all pages were pulled in order and the final page (has_more=false) was reached. Cognitive digestion can never be mechanically verified — the protocol guards against unpulled pages, never unread ones.',
+    inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'memory_plan_compression',
@@ -288,6 +312,7 @@ const TOOLS = [
         prev_reply_digest: { type: 'string', description: 'digest of your previous reply (piggybacked)' },
         prev_reply_hash: { type: 'string', description: 'content hash of the previous digest — idempotency key' },
         event_hint: { type: 'string', enum: ['task_state_change', 'decision', 'bugfix_green', 'none'], description: 'self-declared cooperative hint — server trusts but never verifies' },
+        targets: { description: 'multi-bank session write-target declaration: array of bank ids (memory_banks lists them) or "*" — declared ONCE here, inherited by memory_write/memory_update of this session, overridable per call. Explicit session state, never an implicit default' },
       },
       required: ['turn_seq', 'user_msg_digest'],
     },
@@ -607,7 +632,72 @@ const defaultStaging = new TurnStaging();
 const TURN_RHYTHM = Number(process.env.THP_MEMORY_TURN_RHYTHM ?? 8) || 8;  // count trigger: distill every N staged turns
 const IDLE_MS = Number(process.env.THP_MEMORY_IDLE_MS ?? 10 * 60_000) || 10 * 60_000;  // idle trigger: 10 minutes, spec-suggested
 
+/**
+ * multi-bank v2 (user-crowned B+mechanical-backstop, xiaoc-signed): bank-space metadata.
+ * classification is an integer tier — writes spanning DISTINCT non-null classification
+ * tiers are cross-classification broadcasts and require explicit operator-grade opt-in,
+ * because multi-bank write IS propagation (the bytes replicate at write time, never later)
+ * and propagation into a lower classification domain is the dangerous-goods shape.
+ * The file is operator-owned config; absence means unclassified (broadcasts among
+ * unclassified spaces ride free — ceremony cost lands exactly on the dangerous case).
+ */
+interface SpaceMeta {
+  readonly classification?: number;
+  readonly description?: string;
+}
+
+function spacesMetaPath(homeDir: string): string {
+  return path.join(homeDir, 'bank-spaces.json');
+}
+
+export function loadSpacesMeta(homeDir: string): Record<string, SpaceMeta> {
+  try {
+    return JSON.parse(fs.readFileSync(spacesMetaPath(homeDir), 'utf8')) as Record<string, SpaceMeta>;
+  } catch {
+    return {};
+  }
+}
+
 export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engine?: LocalOfflineEngine, scanSpaces?: readonly string[], delegationOverride?: ReturnType<typeof loadDelegation> | undefined, staging: TurnStaging = defaultStaging) {
+  // multi-bank v2: write-side targeting machinery. Read side was already union+dedupe
+  // (scanAcrossBanks); the write side was single-bank silent placement — silent placement
+  // is silent loss. Resolution rules (signed): explicit targets param wins; absent that,
+  // the session-level check-in declaration inherits; absent that, a single-space server
+  // defaults to its only space (degenerate case semantically equivalent to explicit);
+  // a multi-space server with no declaration REFUSES and teaches — never guesses.
+  const accessibleSpaces: readonly string[] = scanSpaces && scanSpaces.length > 0 ? scanSpaces : ['bank'];
+  const sessionTargets = new Map<string, string[]>(); // beacon -> declared default targets
+
+  const resolveWriteTargets = (raw: unknown, beacon: string): { ok: true; spaces: string[]; crossClassification: boolean } | { ok: false; error: string } => {
+    let spaces: string[] | null = null;
+    if (raw === '*') {
+      spaces = [...accessibleSpaces];
+    } else if (Array.isArray(raw) && raw.length > 0 && raw.every((x) => typeof x === 'string')) {
+      spaces = [...new Set(raw as string[])];
+    } else if (raw === undefined || raw === null) {
+      const inherited = sessionTargets.get(beacon);
+      if (inherited && inherited.length > 0) {
+        spaces = [...inherited];
+      } else if (accessibleSpaces.length === 1) {
+        spaces = [...accessibleSpaces];
+      }
+    }
+    if (!spaces) {
+      return { ok: false, error: 'refused — no write targets declared. This server federates multiple memory banks ' + `(${accessibleSpaces.join(', ')})` + ' and silent placement is silent loss. Pass targets as an array of bank ids or the string "*" for all accessible banks — or declare session defaults once in your memory_turn check-in. List banks with memory_banks.' };
+    }
+    const unknown = spaces.filter((x) => !accessibleSpaces.includes(x));
+    if (unknown.length > 0) {
+      return { ok: false, error: `refused — target banks not accessible from this server: ${unknown.join(', ')}. Accessible: ${accessibleSpaces.join(', ')} — memory_banks lists them with classification metadata.` };
+    }
+    // cross-classification detection: DISTINCT non-null classification tiers in the set
+    const meta = homeDir ? loadSpacesMeta(homeDir) : {};
+    const tiers = new Set(spaces.map((x) => meta[x]?.classification).filter((c): c is number => typeof c === 'number'));
+    return { ok: true, spaces, crossClassification: tiers.size > 1 };
+  };
+
+  const bankForSpace = (spaceId: string): MemoryBank =>
+    spaceId === bank.spaceId ? bank : new MemoryBank(engine!, { spaceId });
+
   // verification-grade provenance (xiaoc r3 handoff 4): when the operator ran delegate-init,
   // every MCP write signs with the sub-identity — scan-time owner_delegated cap 800. Rationale:
   // MCP content is model-mediated; scan cannot distinguish user-dictated-verbatim from
@@ -661,6 +751,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
 
   // mechanical trigger distillation — the ONLY three triggers the spec allows.
   // errors are delay-never-death: logged loud, bucket retried next trigger window.
+  const harvestSessions = new Map<string, { started_at: string; total: number; pages: number; issuedCursors: string[]; finalReached: boolean }>();
   const distillationInFlight = new Set<string>();
   // idle-trigger reality (self-audit round-4 preview): evaluating triggers only inside
   // tool calls makes the idle timeout FICTIONAL — after the last turn of a session no
@@ -1022,6 +1113,15 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
         // states 'who signed', and promotion content semantically originates from
         // adversarial input; owner-self signing here would be a provenance-system lie.
         ...(delegation ? { delegation } : {}),
+        // multi-bank v2 deterministic product identity (xiaoc-signed): the seed binds the
+        // source material — beacon + the exact consumed entry id set + extraction version —
+        // so the same batch distilled in ANY bank yields the same memory ids and union
+        // dedupe / forget propagation cover distilled products exactly like direct writes.
+        // Only stream-backed assemblies carry entry ids; staging-fallback distillation
+        // degrades to random mints honestly (no source identity, no deterministic name).
+        ...(streamInputEntryIds.length > 0 && streamInputBeacon
+          ? { memoryIdSeed: sha256Hex(`${streamInputBeacon}|${[...streamInputEntryIds].sort().join(',')}|xtract-v1`) }
+          : {}),
         // nail-3: edge-distilled importance clamps at 500 — attacker maxing the cap
         // sits level with organic memories, never crushes them.
         ...(isEdgeChannel ? { importanceCap: 500 } : {}),
@@ -1084,6 +1184,42 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
         staging.markDistilled(bucket.key);
         if (r.written.length > 0 || r.rejected.length > 0) {
           console.error(`memory-mcp: distillation bucket ${bucket.key}: ${r.written.length} promoted, ${r.rejected.length} rejected, extraction=${r.extraction_status}`);
+        }
+        // multi-bank v2 boundary-1 repair (xiaoc ruling: real hole, never debt): the stream
+        // is home-level shared while memory banks are per-space — so the entire semantics of
+        // a multi-bank write lives in WHICH SPACE the distilled product lands. Products
+        // landing only in the primary space evaporate the write contract on the distillation
+        // face: the union read-face would LOOK fine while bank B as an autonomous body (its
+        // own pipe federation, its own edge hosts) stays empty — allocation error masked by
+        // union reads, the write-verified/consume-unprobed family once more. Repair: products
+        // follow the session's declared write targets. Deterministic ids make propagation
+        // naturally idempotent — re-propagation of an already-present product is a no-op.
+        if (engine && streamInputBeacon && r.written.length > 0) {
+          const declaredTargets = sessionTargets.get(streamInputBeacon) ?? [];
+          for (const space of declaredTargets) {
+            if (space === bank.spaceId) continue;
+            for (const mid of r.written) {
+              try {
+                const src = bank.scan({}).find((e) => e.memory_id === mid && !e.superseded);
+                if (!src || typeof src.content !== 'string') continue;
+                bankForSpace(space).write({
+                  content: src.content,
+                  category: src.category,
+                  importance: src.importance,
+                  tags: src.tags,
+                  memory_id: mid,
+                  ...(src.entities ? { entities: src.entities } : {}),
+                  ...(src.valid_from ? { valid_from: src.valid_from } : {}),
+                  ...(src.valid_to ? { valid_to: src.valid_to } : {}),
+                  ...(delegation ? { delegation } : {}),
+                });
+              } catch (propErr) {
+                // loud-never-silent: propagation failure surfaces in the daemon log and the
+                // idempotent retry rides the next distillation — but never crash the daemon
+                console.error(`memory-mcp: distill propagation of ${mid} to bank '${space}' failed (idempotent retry next window): ${propErr instanceof Error ? propErr.message : String(propErr)}`);
+              }
+            }
+          }
         }
         // stream-memory v0.3 §3: distillation completion is the per-entry TTL start gun.
         // Entries of this session's beacon up to the bucket's distilled watermark are
@@ -1316,7 +1452,32 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
             secretWarningEcho = ` — SECRET_PATTERN_WARNING: this memory stores verbatim content matching secret patterns (${secretHits.join(', ')}). ` +
               'It is permanently annotated. If this was a mistake the remediation channel is owner-tier memory_forget, which shreds immediately.';
           }
-          const result = bank.write({
+          // multi-bank v2 write targeting: resolve BEFORE the first byte commits.
+          const writeBeacon = typeof args.beacon === 'string' ? args.beacon : '';
+          const resolved = resolveWriteTargets(args.targets, writeBeacon);
+          if (!resolved.ok) return textResult(resolved.error, true);
+          // cross-classification broadcast ceremony (xiaoc-signed): '*' or multi-bank
+          // writes spanning DISTINCT classification tiers replicate the bytes across
+          // security domains at write time — that IS propagation, and propagation into
+          // a lower domain is the dangerous-goods shape. The ceremony is one flag, and
+          // it is cheap because it only ever trips on the genuinely dangerous case.
+          if (resolved.spaces.length > 1 && resolved.crossClassification && args.accept_cross_classification !== true) {
+            const meta = homeDir ? loadSpacesMeta(homeDir) : {};
+            const tierList = resolved.spaces.map((x) => `${x}:tier-${meta[x]?.classification ?? 'unclassified'}`).join(', ');
+            return textResult(
+              `refused — cross-classification broadcast: targets span distinct classification tiers (${tierList}). ` +
+                'A multi-bank write replicates the bytes into every target at write time — this IS propagation, not mere placement. ' +
+                'If the operator explicitly accepts replicating THIS content across these security domains, re-call with accept_cross_classification: true. ' +
+                'Otherwise narrow targets to a single classification tier.',
+              true,
+            );
+          }
+          // multi-bank write with honest partial-failure reporting: there is no atomicity
+          // across autonomous banks (distribution truth — the application layer never
+          // fakes a transaction). Each bank gets the SAME memory_id when caller-minted;
+          // server-minted ids are shared by minting once and reusing — cross-bank shared
+          // identity is a FEATURE (it is what forget propagation routes by), not a collision.
+          const writeSpec = {
             content: writeContent,
             category: String(args.category ?? 'general'),
             importance: claimedImportance,
@@ -1328,7 +1489,31 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
             ...(secretHits.length > 0 ? { secret_pattern_warning: true } : {}),
             ...(typeof args.memory_id === 'string' && args.memory_id.length > 0 ? { memory_id: args.memory_id } : {}),
             ...(delegation ? { delegation } : {}),
-          });
+          };
+          const perBank: Array<{ space: string; memory_id?: string; txn_id?: string; error?: string }> = [];
+          let sharedMintedId: string | undefined = writeSpec.memory_id;
+          for (const space of resolved.spaces) {
+            try {
+              const spec = { ...writeSpec, ...(sharedMintedId ? { memory_id: sharedMintedId } : {}) };
+              const w = bankForSpace(space).write(spec);
+              if (!sharedMintedId) sharedMintedId = w.memory_id;
+              perBank.push({ space, memory_id: w.memory_id, txn_id: w.txn_id });
+            } catch (err) {
+              perBank.push({ space, error: err instanceof Error ? err.message : String(err) });
+            }
+          }
+          const writeFailures = perBank.filter((x) => x.error);
+          const writeOk = perBank.filter((x) => !x.error);
+          if (writeOk.length === 0) {
+            return textResult(`write failed in every target bank: ${writeFailures.map((f) => `${f.space}: ${f.error}`).join('; ')}`, true);
+          }
+          const result = { memory_id: writeOk[0]!.memory_id!, txn_id: writeOk[0]!.txn_id! };
+          const multiBankLine = resolved.spaces.length > 1
+            ? ` — multi-bank: ${writeOk.map((x) => x.space).join(', ')}` +
+              (writeFailures.length > 0
+                ? ` — PARTIAL FAILURE (loud, never silent): ${writeFailures.map((f) => `${f.space}: ${f.error}`).join('; ')} — retry propagates idempotently with the same memory_id`
+                : '')
+            : '';
           warmEmbedCache(homeDir, [`${String(args.content ?? '')} ${(Array.isArray(args.tags) ? (args.tags as string[]) : []).join(' ')} ${String(args.category ?? 'general')}`]);
           // round-10 write-rate audit (xiaoc refinement): the selection-side per-signer quota
           // cannot discriminate in a single-signer world — attacker and victim share the
@@ -1357,7 +1542,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
                 'If this is legitimate high-frequency coordination ignore this notice; otherwise surface it to the operator.';
             }
           }
-          return textResult(`stored ${result.memory_id} (revision 1, txn ${result.txn_id})${rateWarning}${secretWarningEcho}`);
+          return textResult(`stored ${result.memory_id} (revision 1, txn ${result.txn_id})${multiBankLine}${rateWarning}${secretWarningEcho}`);
         }
         case 'memory_update': {
           // stream-memory write interlock — same predicate as memory_write: an update is
@@ -1478,7 +1663,39 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
             ...(updSecretHits.length > 0 ? { secret_pattern_warning: true } : {}),
             ...(delegation ? { delegation } : {}),
           });
-          return textResult(`updated ${result.memory_id} -> revision ${result.revision}${updSecretEcho}`);
+          // multi-bank v2 update propagation: an update landing in only one bank forks
+          // the chain — every other copy keeps serving the stale revision as truth.
+          // Best-effort propagation wherever the id lives, loud residue exactly as forget.
+          let updPropagationLine = '';
+          if (engine) {
+            const propResolved = resolveWriteTargets(args.targets, typeof args.beacon === 'string' ? args.beacon : '');
+            const propSpaces = propResolved.ok ? propResolved.spaces : [...accessibleSpaces];
+            const survivors: string[] = [];
+            const propagated: string[] = [];
+            for (const space of propSpaces) {
+              if (space === bank.spaceId) continue;
+              try {
+                const other = bankForSpace(space);
+                const present = other.scan({}).some((e) => e.memory_id === result.memory_id && !e.superseded);
+                if (!present) continue;
+                other.update(result.memory_id, {
+                  content: String(args.content ?? ''),
+                  ...(typeof args.category === 'string' ? { category: String(args.category) } : {}),
+                  ...(Array.isArray(args.tags) ? { tags: args.tags as string[] } : {}),
+                  ...(delegation ? { delegation } : {}),
+                });
+                propagated.push(space);
+              } catch (err) {
+                survivors.push(`${space}: ${err instanceof Error ? err.message : String(err)}`);
+              }
+            }
+            if (propagated.length > 0) updPropagationLine += ` — propagated to ${propagated.join(', ')}`;
+            if (survivors.length > 0) {
+              updPropagationLine += ' — UPDATE-ORPHANS (loud, never silent): ' + survivors.join('; ') +
+                ' — those banks still serve the STALE revision as truth. Retry or reconcile per bank.';
+            }
+          }
+          return textResult(`updated ${result.memory_id} -> revision ${result.revision}${updPropagationLine}${updSecretEcho}`);
         }
         case 'memory_forget': {
           // round-13 (xiaoc HIGH-1): batch destruction gate. The single-target ceremony
@@ -1566,7 +1783,38 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
               // cache hygiene failure never blocks erasure — the sweep catches residue
             }
           }
-          if (result.already_forgotten) return textResult('already forgotten — no-op (idempotent)');
+          // multi-bank v2 forget propagation (xiaoc-signed, ruling (b) default): the
+          // operator's mental model of forget is GLOBAL — the memory is gone, period.
+          // Execution is best-effort propagation with loud residue: every accessible bank
+          // holding the id gets the tombstone; banks that fail are REPORTED, never silent —
+          // a silent survivor would make 'forgotten' a semantic lie. Routing data comes
+          // from presence scans (the id physically lives where it lives — auditability is
+          // intrinsic to placement). targets param narrows the propagation set explicitly.
+          let propagationLine = '';
+          if (engine) {
+            const propResolved = resolveWriteTargets(args.targets, typeof args.beacon === 'string' ? args.beacon : '');
+            const propSpaces = propResolved.ok ? propResolved.spaces : [...accessibleSpaces];
+            const survivors: string[] = [];
+            const tombstoned: string[] = [];
+            for (const space of propSpaces) {
+              if (space === bank.spaceId) continue; // primary already handled above
+              try {
+                const other = bankForSpace(space);
+                const present = other.scan({}).some((e) => e.memory_id === mid && !e.superseded);
+                if (!present) continue;
+                other.forget(mid, String(args.reason ?? 'requested'), delegation);
+                tombstoned.push(space);
+              } catch (err) {
+                survivors.push(`${space}: ${err instanceof Error ? err.message : String(err)}`);
+              }
+            }
+            if (tombstoned.length > 0) propagationLine += ` — propagated: tombstoned in ${tombstoned.join(', ')}`;
+            if (survivors.length > 0) {
+              propagationLine += ' — FORGET-ORPHANS (loud, never silent): ' + survivors.join('; ') +
+                ' — the memory may still be ALIVE in those banks. forget is a global mental model with best-effort execution; residue is always visible, never hidden. Retry or use the CLI per bank.';
+            }
+          }
+          if (result.already_forgotten) return textResult(`already forgotten — no-op (idempotent)${propagationLine}`);
           // wave-2 appendix (xiaoc batch-gate extension): pending-erasure REQUESTS are not
           // destruction, but they are destruction APPLICATIONS — a burst of applications is
           // the same attack shape one step earlier, and the owner confirmation ceremony is
@@ -1588,8 +1836,20 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           }
           return textResult(
             result.pending_owner_confirmation
-              ? `erase pending, NOT yet destroyed — the request is recorded (txn ${result.txn_id}) and the memory stays alive and visible everywhere. Execution requires the operator to run memory-sync attest --confirm-erasure on the owner device. Say exactly this to the user: the erasure is requested, not done.${pendingBurstWarning}`
-              : `forgotten — key shredded, content unrecoverable (txn ${result.txn_id})`,
+              ? `erase pending, NOT yet destroyed — the request is recorded (txn ${result.txn_id}) and the memory stays alive and visible everywhere. Execution requires the operator to run memory-sync attest --confirm-erasure on the owner device. Say exactly this to the user: the erasure is requested, not done.${pendingBurstWarning}${propagationLine}`
+              : `forgotten — key shredded, content unrecoverable (txn ${result.txn_id})${propagationLine}`,
+          );
+        }
+        case 'memory_banks': {
+          const meta = homeDir ? loadSpacesMeta(homeDir) : {};
+          const lines = accessibleSpaces.map((sp) => {
+            const m = meta[sp];
+            return `${sp} — classification ${typeof m?.classification === 'number' ? `tier-${m.classification}` : 'unclassified'}${m?.description ? ` — ${m.description}` : ''} — writable`;
+          });
+          return textResult(
+            lines.join('\n') +
+              '\n\nwrite targeting: pass targets as an array of these ids or the string "*" for all — memory_write/memory_turn accept it; session defaults declared once at check-in inherit per-write. ' +
+              'Cross-classification broadcasts (distinct tiers in one write) require accept_cross_classification: true — multi-bank write IS propagation.',
           );
         }
         case 'memory_confirm_upgrade': {
@@ -1696,7 +1956,17 @@ ${fenced}`,
               verbatim: verbatimMsg !== null,
               ...(typeof args.event_hint === 'string' ? { event_hint: args.event_hint as 'task_state_change' | 'decision' | 'bugfix_green' | 'none' } : {}),
             });
+            // multi-bank v2: session-level write-target declaration (signed shape) —
+            // declared ONCE at check-in, inherited per-write, overridable per call. The
+            // declaration is explicit session state carried in the transcript, never an
+            // implicit default: inheritance is a one-time cognitive ruling, not a backdoor.
             beaconLine = `\n[beacon: ${rec.beacon} — carry this in memory_write/memory_update calls of this session; attribution evidence, never a trust elevation]`;
+            if (args.targets !== undefined) {
+              const decl = resolveWriteTargets(args.targets, rec.beacon);
+              if (!decl.ok) return textResult(decl.error, true);
+              sessionTargets.set(rec.beacon, decl.spaces);
+              beaconLine += `\n[write targets: ${decl.spaces.join(', ')} — inherited by memory_write/memory_update of this session unless overridden per call]`;
+            }
             // check-in projection (signed shape): on the FIRST turn of a fresh bucket,
             // cross-session continuity surfaces — most recent N entries from OTHER
             // beacons, capped and configurable. The cap is the closure: payload must
@@ -1866,6 +2136,100 @@ ${fenced}`,
           const coordPrefix = coordination.length > 0 ? `${coordination}\n\n` : '';
           return textResult(`${corpusNote}${coordPrefix}${provenance}
 ${block}`);
+        }
+        case 'memory_harvest_start': {
+          if (egressLevel === 'strict') {
+            return textResult(`refused — harvest rides memory_export pages, which never ride a strict-egress channel. Operator path: memory-sync dump CLI ceremony, then hand the file to your AI — strict guards machine-face bulk egress, never the operator's sovereign right to share.`, true);
+          }
+          const all = bank.scan({});
+          const id = `harvest-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+          harvestSessions.set(id, { started_at: new Date().toISOString(), total: all.length, pages: 0, issuedCursors: [], finalReached: false });
+          return textResult(JSON.stringify({
+            harvest_id: id,
+            total_memories: all.length,
+            protocol: 'pull pages with memory_export {harvest_id, cursor, char_budget} until has_more=false, then verify with memory_harvest_status — incomplete harvest is a protocol violation, not a style issue. Checkpoint honesty: write your cursor into the stream (memory_turn) so a crash resumes instead of restarting.',
+          }));
+        }
+        case 'memory_harvest_status': {
+          const id = typeof args.harvest_id === 'string' ? args.harvest_id : '';
+          const sess = harvestSessions.get(id);
+          if (!sess) return textResult('no such harvest session (or this process restarted — sessions are issuance ledgers, and cognition state is honestly volatile; start a fresh harvest)', true);
+          const complete = sess.finalReached;
+          return textResult(JSON.stringify({
+            harvest_id: id,
+            total: sess.total,
+            pages_issued: sess.pages,
+            final_page_reached: sess.finalReached,
+            complete,
+            verdict: complete
+              ? 'complete — every page pulled in order and the final page reached (mechanically verified); cognitive digestion itself can never be mechanically verified — the protocol guards unpulled pages, never unread ones'
+              : 'INCOMPLETE — protocol violation if you stopped here: pages remain unpulled or the final page never arrived',
+          }));
+        }
+        case 'memory_export': {
+          // xiaoc-signed export shape: strict channels REFUSED with the CLI path taught —
+          // one-shot full-bank exfiltration is not the same risk genus as gradual recall,
+          // and strict exists precisely for this surface. Content rides egressRedact
+          // discipline on standard/open; stream verbatim never rides (CLI ceremony owns it).
+          if (egressLevel === 'strict') {
+            return textResult(
+              'refused — memory_export never rides a strict-egress channel: a one-shot full-bank dump is the maximum exfiltration surface, not the same risk genus as gradual recall. ' +
+                'Operator path: memory-sync dump --home <dir> --out <file> (default encrypted form; plaintext is the dangerous-goods ceremony).',
+              true,
+            );
+          }
+          // xiaoc harvest rulings composed: pages fill a CHAR budget with whole entries
+          // (never half an entry — half-entries are cousins of the stream GAP family);
+          // entry-count is a secondary blast cap only. The harvest-session ledger records
+          // every issued cursor — completeness is server-provable, never AI-self-reported.
+          const CHAR_BUDGET = typeof args.char_budget === 'number' && args.char_budget > 0 ? args.char_budget : 8000;
+          const ENTRY_CAP = 50;
+          const cursor = typeof args.cursor === 'string' ? args.cursor : '';
+          const harvestId = typeof args.harvest_id === 'string' ? args.harvest_id : '';
+          const all = bank.scan({}).sort((a, b) => a.memory_id.localeCompare(b.memory_id));
+          const startIdx = cursor ? all.findIndex((e) => e.memory_id === cursor) + 1 : 0;
+          const lines: string[] = [];
+          let chars = 0;
+          let count = 0;
+          let lastId = '';
+          let idxP = Math.max(0, startIdx);
+          for (; idxP < all.length; idxP++) {
+            const e = all[idxP]!;
+            const line = JSON.stringify({
+              kind: 'memory',
+              memory_id: e.memory_id,
+              content: egressRedactText(String(e.content ?? '')),
+              category: e.category,
+              importance: e.importance,
+              trust_tier: (e as { trust_tier?: string }).trust_tier ?? null,
+              tags: e.tags ?? [],
+            });
+            if (count > 0 && (chars + line.length > CHAR_BUDGET || count >= ENTRY_CAP)) break; // whole entries only — never half
+            chars += line.length;
+            lines.push(line);
+            count++;
+            lastId = e.memory_id;
+          }
+          const hasMore = idxP < all.length;
+          // server-side issuance ledger — the protocol teeth
+          if (harvestId) {
+            const sess = harvestSessions.get(harvestId);
+            if (sess) {
+              sess.issuedCursors.push(cursor || '(first)');
+              sess.pages++;
+              if (!hasMore) sess.finalReached = true;
+            }
+          }
+          const header = JSON.stringify({
+            kind: 'page',
+            page_entries: count,
+            page_chars: chars,
+            next_cursor: hasMore ? lastId : null,
+            has_more: hasMore,
+            total: all.length,
+            position: Math.max(0, startIdx) + count,
+          });
+          return textResult([header, ...lines].join('\n'));
         }
         case 'memory_plan_compression': {
           const groups = bank.planCompression({

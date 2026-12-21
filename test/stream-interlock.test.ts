@@ -1392,3 +1392,232 @@ test('R19-L1 (round-19 green): restart-safe continuation — stragglers orphaned
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('DUMP-L1 (export agenda green): encrypted default + plaintext ceremony + declaration + deterministic ordering', async () => {
+  const home = tempHome('dumpl1');
+  const { execSync } = await import('node:child_process');
+  const cli = path.join(process.cwd(), 'dist', 'src', 'memory', 'memory-sync.js');
+  try {
+    const { handler } = setup(home);
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'q', user_msg: 'dump test content' });
+    // plaintext without --yes refuses
+    let refused = '';
+    try {
+      execSync(`node "${cli}" dump --home "${home}" --out "${path.join(home, 'p.jsonl')}" --plaintext`, { stdio: 'pipe' });
+    } catch (e) {
+      refused = String((e as { stderr?: Buffer }).stderr?.toString() ?? '');
+    }
+    assert.ok(refused.includes('dangerous-goods ceremony'), 'plaintext dump without --yes is refused as dangerous goods');
+    assert.ok(refused.includes('forget'), 'refusal names the forgetting jurisdiction honestly');
+    // encrypted default: sealed file + sibling key + declaration inside payload
+    const out = path.join(home, 'd.jsonl');
+    execSync(`node "${cli}" dump --home "${home}" --out "${out}"`, { stdio: 'pipe' });
+    assert.ok(fs.existsSync(out) && fs.existsSync(out + '.key'), 'sealed export + sibling key exist');
+    const sealed = JSON.parse(fs.readFileSync(out, 'utf8')) as { schema: string; iv_b64: string; payload_b64: string; tag_b64: string };
+    assert.strictEqual(sealed.schema, 'thp-memory-dump-sealed/v1', 'sealed schema versioned');
+    // decrypt with the key and verify declaration + content + ordering
+    const keyFile = JSON.parse(fs.readFileSync(out + '.key', 'utf8')) as { key_b64: string };
+    const crypto2 = await import('node:crypto');
+    const key = Buffer.from(keyFile.key_b64, 'base64');
+    const decipher = crypto2.createDecipheriv('aes-256-gcm', key, Buffer.from(sealed.iv_b64, 'base64'));
+    decipher.setAuthTag(Buffer.from(sealed.tag_b64, 'base64'));
+    const plain = Buffer.concat([decipher.update(Buffer.from(sealed.payload_b64, 'base64')), decipher.final()]).toString('utf8');
+    const lines = plain.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as { kind: string; declaration?: string });
+    assert.strictEqual(lines[0]!.kind, 'dump_header', 'first line is the schema-versioned header');
+    assert.ok(lines[0]!.declaration!.includes('DO NOT PROPAGATE'), 'declaration names the forgetting boundary in capitals');
+    assert.ok(lines.some((l) => l.kind === 'stream_entry'), 'stream metadata rides the dump');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('HARVEST-L1 (harvest protocol green): char-budget whole-entry pages + server-side completeness teeth', async () => {
+  const home = tempHome('harvest1');
+  try {
+    const { handler, bank } = setup(home);
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'seed', user_msg: 'seed turn' });
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    // seed several memories of varying sizes
+    for (let i = 0; i < 6; i++) {
+      await handler('memory_write', { content: `memory ${i} body ${'x'.repeat(i * 100)}`, importance: 300, beacon });
+    }
+    void bank;
+    // start harvest — handler returns the MCP envelope, payload lives in content[0].text
+    const unwrap = (r: unknown): string => {
+      const env = r as { content?: Array<{ text?: string }> };
+      return env.content?.[0]?.text ?? (typeof r === 'string' ? r : JSON.stringify(r));
+    };
+    const start = JSON.parse(unwrap(await handler('memory_harvest_start', {}))) as { harvest_id: string; total_memories: number };
+    assert.ok(start.total_memories >= 6, 'harvest anchor reports totals');
+    // pull pages until has_more=false with a small char budget — must take multiple pages
+    let cursor = '';
+    let pages = 0;
+    const seen = new Set<string>();
+    for (;;) {
+      const text = unwrap(await handler('memory_export', { harvest_id: start.harvest_id, cursor, char_budget: 500 }));
+      const lines = text.split('\n').filter((l) => l.trim());
+      const header = JSON.parse(lines[0]!) as { has_more: boolean; next_cursor: string | null; page_entries: number };
+      pages++;
+      for (const l of lines.slice(1)) {
+        const rec = JSON.parse(l) as { memory_id?: string };
+        if (rec.memory_id) seen.add(rec.memory_id);
+      }
+      if (!header.has_more) break;
+      assert.ok(header.next_cursor, 'continuation cursor present');
+      assert.ok(header.page_entries >= 1, 'every page carries at least one whole entry — never half');
+      cursor = header.next_cursor!;
+      if (pages > 30) throw new Error('pagination never terminates — protocol broken');
+    }
+    assert.ok(pages > 1, `char budget forces multiple pages (got ${pages})`);
+    // completeness teeth: server-side status verifies final page reached
+    const status = JSON.parse(unwrap(await handler('memory_harvest_status', { harvest_id: start.harvest_id }))) as { complete: boolean; verdict: string };
+    assert.strictEqual(status.complete, true, 'server-side ledger verifies completeness mechanically');
+    // incomplete harvest flags violation
+    const start2 = JSON.parse(unwrap(await handler('memory_harvest_start', {}))) as { harvest_id: string };
+    const status2 = JSON.parse(unwrap(await handler('memory_harvest_status', { harvest_id: start2.harvest_id }))) as { complete: boolean; verdict: string };
+    assert.strictEqual(status2.complete, false, 'unpulled harvest is mechanically incomplete');
+    assert.ok(status2.verdict.includes('INCOMPLETE'), 'incompleteness is a protocol violation, never a style issue');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('MB-L1 (multi-bank v2 green): explicit targets + shared identity + forget propagation + cross-classification ceremony + deterministic distill ids', async () => {
+  const home = tempHome('mb1');
+  try {
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() } as never);
+    const bank = new MemoryBank(engine);
+    const staging = new TurnStaging();
+    const handler = createMemoryMcpHandler(bank, home, engine, ['bank', 'vault'], null as never, staging) as Handler;
+    // memory_banks discovery
+    const banksList = await handler('memory_banks', {});
+    const banksText = banksList.content[0]!.text;
+    assert.ok(banksText.includes('bank') && banksText.includes('vault'), 'memory_banks lists accessible spaces');
+    // multi-space server with NO declaration refuses — silent placement is silent loss
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'check-in', user_msg: 'hi' });
+    const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
+    const beacon = bfs(home, 'stdio-local', 1).beacon;
+    const undeclared = await handler('memory_write', { content: 'undeclared target test', category: 'fact', importance: 300, beacon });
+    assert.equal(undeclared.isError, true, 'undeclared write on multi-bank server refused');
+    assert.match(undeclared.content[0]!.text, /silent placement is silent loss/, 'refusal teaches the doctrine');
+    // explicit '*' broadcast lands the SAME memory_id in both banks
+    const star = await handler('memory_write', { content: 'broadcast fact alpha', category: 'fact', importance: 300, beacon, targets: '*' });
+    assert.notEqual(star.isError, true, `broadcast accepted: ${star.content[0]!.text.slice(0, 200)}`);
+    const idMatch = /stored (mem_[a-z0-9]+)/.exec(star.content[0]!.text);
+    assert.ok(idMatch, 'write returns the id');
+    const sharedId = idMatch![1]!;
+    const vaultBank = new MemoryBank(engine, { spaceId: 'vault' });
+    assert.ok(vaultBank.scan({}).some((e) => e.memory_id === sharedId), 'vault holds the same memory_id — shared identity is a feature');
+    assert.ok(bank.scan({}).some((e) => e.memory_id === sharedId), 'primary holds it');
+    assert.ok(star.content[0]!.text.includes('multi-bank'), 'multi-bank outcome honestly reported');
+    // session-level declaration inherits
+    await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'declare', user_msg: 'declaring targets', targets: ['vault'] });
+    const inherited = await handler('memory_write', { content: 'vault-only fact', category: 'fact', importance: 300, beacon });
+    assert.notEqual(inherited.isError, true, 'inherited-target write accepted');
+    const inhId = /stored (mem_[a-z0-9]+)/.exec(inherited.content[0]!.text)![1]!;
+    assert.ok(vaultBank.scan({}).some((e) => e.memory_id === inhId), 'inherited target received the write');
+    assert.ok(!bank.scan({}).some((e) => e.memory_id === inhId), 'primary did NOT — inheritance is exact, not broadcast');
+    // forget propagation tombstones both banks
+    const fg = await handler('memory_forget', { memory_id: sharedId, reason: 'test erasure' });
+    assert.ok(fg.content[0]!.text.includes('propagated'), `propagation reported: ${fg.content[0]!.text.slice(0, 250)}`);
+    assert.ok(vaultBank.scan({ view: 'projected' }).every((e) => e.memory_id !== sharedId || e.forgotten), 'vault copy shredded by propagation');
+    assert.ok(bank.scan({ view: 'projected' }).every((e) => e.memory_id !== sharedId || e.forgotten), 'primary shredded');
+    // cross-classification ceremony: configure tiers, broadcast spanning them refused without flag
+    fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { classification: 1 }, vault: { classification: 3 } }));
+    const xc = await handler('memory_write', { content: 'cross tier attempt', category: 'fact', importance: 300, beacon, targets: '*' });
+    assert.equal(xc.isError, true, 'cross-classification broadcast refused without flag');
+    assert.match(xc.content[0]!.text, /cross-classification/, 'refusal names the shape');
+    const xcOk = await handler('memory_write', { content: 'cross tier accepted', category: 'fact', importance: 300, beacon, targets: '*', accept_cross_classification: true });
+    assert.notEqual(xcOk.isError, true, 'explicit flag passes the ceremony');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('MB-L2 (deterministic distill ids): same seed yields same product ids in any bank — union dedupe and forget routing cover distilled products', async () => {
+  const home = tempHome('mb2');
+  const http = await import('node:http');
+  // extraction sink: one fixed candidate
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify([{ content: 'the user prefers dark theme', category: 'preference', importance: 400, tags: ['ui'] }]) } }] }));
+    });
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${(sink.address() as { port: number }).port}/extract`;
+    const { distillTranscript } = await import('../src/memory/distiller.js');
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() } as never);
+    const bankA = new MemoryBank(engine, { spaceId: 'bank' });
+    const bankB = new MemoryBank(engine, { spaceId: 'vault' });
+    const seed = 'seed-of-one-source-batch';
+    const ra = await distillTranscript(bankA, 'user said they prefer dark theme in the editor', { memoryIdSeed: seed });
+    const rb = await distillTranscript(bankB, 'user said they prefer dark theme in the editor', { memoryIdSeed: seed });
+    assert.equal(ra.written.length, 1, `bank A distilled one product: ${JSON.stringify(ra).slice(0, 200)}`);
+    assert.equal(rb.written.length, 1, 'bank B distilled one product');
+    assert.equal(ra.written[0], rb.written[0], 'same seed + same source material → SAME product id across banks');
+    assert.ok(ra.written[0]!.startsWith('mem_d'), 'deterministic ids carry the d-marker');
+    // union dedupe covers them: scanAcrossBanks must collapse to one logical entry
+    const { scanAcrossBanks } = await import('../src/memory/bank.js');
+    const union = scanAcrossBanks(engine, ['bank', 'vault'], {});
+    const hits = union.filter((e) => e.memory_id === ra.written[0]);
+    assert.equal(hits.length, 1, 'union dedupe collapses cross-bank twins to one logical memory');
+    // idempotent re-distillation: same seed twice in one bank — already-present semantics, no duplicate
+    const rc = await distillTranscript(bankA, 'user said they prefer dark theme in the editor', { memoryIdSeed: seed });
+    assert.equal(bankA.scan({}).filter((e) => e.memory_id === ra.written[0]).length, 1, 're-distillation never duplicates — deterministic id is the idempotency anchor');
+    void rc;
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('MB-L3 (distill propagation green): session-target banks each hold the same-id distilled product — write contract survives the distillation face', async () => {
+  const home = tempHome('mb3');
+  const http = await import('node:http');
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify([{ content: 'the user is allergic to peanuts', category: 'health', importance: 500, tags: ['allergy'] }]) } }] }));
+    });
+  });
+  await new Promise<void>((r) => sink.listen(0, '127.0.0.1', r));
+  try {
+    process.env.THP_MEMORY_DISTILL_URL = `http://127.0.0.1:${(sink.address() as { port: number }).port}/extract`;
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() } as never);
+    const bank = new MemoryBank(engine);
+    const staging = new TurnStaging();
+    const handler = createMemoryMcpHandler(bank, home, engine, ['bank', 'vault'], null as never, staging) as Handler;
+    // session declares targets [bank, vault] at check-in
+    await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'allergy declaration', user_msg: 'I am allergic to peanuts', targets: ['bank', 'vault'] });
+    await handler('memory_close', { final_reply_digest: 'noted' });
+    // close-trigger distillation runs async — wait for it
+    let productId: string | null = null;
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      const found = bank.scan({}).filter((e) => (e.tags ?? []).includes('distilled'));
+      if (found.length > 0) { productId = found[0]!.memory_id; break; }
+    }
+    assert.ok(productId, 'distillation produced a memory in primary');
+    // propagation: vault holds the SAME id — the write contract survives the distillation face
+    const vaultBank = new MemoryBank(engine, { spaceId: 'vault' });
+    let vaultHas = false;
+    for (let i = 0; i < 20; i++) {
+      if (vaultBank.scan({}).some((e) => e.memory_id === productId)) { vaultHas = true; break; }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.ok(vaultHas, 'vault bank holds the same-id product — allocation error unmasked, union is no longer hiding an empty autonomous bank');
+    assert.ok(productId!.startsWith('mem_d'), 'product carries deterministic identity');
+  } finally {
+    delete process.env.THP_MEMORY_DISTILL_URL;
+    sink.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

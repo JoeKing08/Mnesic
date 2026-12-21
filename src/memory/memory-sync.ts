@@ -133,10 +133,101 @@ async function main(): Promise<void> {
     console.log('usage: memory-sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump'].includes(verb)) fail(`unknown verb: ${verb}`);
   // wave-8: stale wrap-destruction obligations print on every invocation — the warning
   // surface is mechanical, closure remains the operator's ritual (export-clean).
   warnStaleObligations(home);
+
+  if (verb === 'dump') {
+    // xiaoc-signed export design (post-round agenda item 2): export is a MECHANICAL DUMP,
+    // never recall — precision questions do not exist on this face. Signed shape:
+    //  - jsonl streamed, deterministic ordering (memory_id lexicographic; stream entries
+    //    by beacon+turn_seq) — operator diff across time is a charter use
+    //  - first line: schema-versioned metadata + the plaintext declaration, in capital
+    //    honest terms: forget/deletion does NOT propagate into this file
+    //  - DEFAULT encrypted form: whole-file AES-256-GCM under a one-time export key in a
+    //    sibling .key file (0600) — this RESTORES forgetting jurisdiction over exports:
+    //    destroying the key file crypto-shreds the export, the same doctrine shape as
+    //    the stream. --plaintext is the dangerous-goods ceremony requiring --yes
+    //  - forgotten tombstones ride as existence facts (id + forgotten_at + tier, never
+    //    content) — the export is the bank's holographic state, not a snapshot
+    const out = arg(args, 'out') ?? fail('dump requires --out <file.jsonl>');
+    const plaintext = args.includes('--plaintext');
+    if (plaintext && !args.includes('--yes')) {
+      fail('refused — plaintext dump is the dangerous-goods ceremony: the export file is plaintext OUTSIDE key management. forget/deletion never propagates into it; its destruction becomes your physical responsibility. Re-run with --yes to confirm, or omit --plaintext for the default encrypted form (key destruction crypto-shreds the export).');
+    }
+    const DECLARATION = 'THIS FILE IS A POINT-IN-TIME PLAINTEXT-GRADE COPY OF THE MEMORY BANK. forget/delete operations DO NOT PROPAGATE INTO THIS FILE. If encrypted (default): destroying the sibling .key file crypto-shreds this export — forgetting jurisdiction is preserved. If plaintext: its destruction is your physical responsibility.';
+    interface DumpLine { kind: string; [k: string]: unknown }
+    const lines: DumpLine[] = [];
+    lines.push({ kind: 'dump_header', schema: 'thp-memory-dump/v1', exported_at: new Date().toISOString(), encrypted: !plaintext, declaration: DECLARATION });
+    const { bank: dumpBank } = openBank(home);
+    const entries = dumpBank.scan({}).sort((a, b) => a.memory_id.localeCompare(b.memory_id));
+    for (const e of entries) {
+      lines.push({
+        kind: 'memory',
+        memory_id: e.memory_id,
+        content: e.content ?? null,
+        category: e.category,
+        importance: e.importance,
+        trust_tier: (e as { trust_tier?: string }).trust_tier ?? null,
+        tags: e.tags ?? [],
+        valid_from: (e as { valid_from?: string | null }).valid_from ?? null,
+        valid_until: (e as { valid_until?: string | null }).valid_until ?? null,
+      });
+    }
+    // forgotten tombstones: existence facts only — audit completeness without content
+    try {
+      const forgetful = dumpBank.scan({ include_forgotten_metadata: true } as never) as unknown as Array<{ memory_id: string; forgotten?: boolean; trust_tier?: string }>;
+      for (const f of forgetful.filter((x) => x.forgotten)) {
+        lines.push({ kind: 'forgotten_tombstone', memory_id: f.memory_id, trust_tier: f.trust_tier ?? null, note: 'existed and was forgotten — content destroyed, existence attested for audit completeness' });
+      }
+    } catch { /* tombstone metadata is best-effort — absence honest, never fatal */ }
+    // stream index: metadata only — verbatim requires the separate ceremony flag
+    const includeVerbatim = args.includes('--include-verbatim');
+    if (includeVerbatim && !args.includes('--yes')) {
+      fail('refused — --include-verbatim exports raw stream verbatim (the most sensitive raw material). Re-run with --yes to confirm the dangerous-goods ceremony.');
+    }
+    try {
+      const sStore = new StreamStore(home);
+      for (const meta of (sStore.scanIndex() ?? []).sort((a, b) => a.beacon === b.beacon ? a.turn_seq - b.turn_seq : String(a.beacon ?? "").localeCompare(String(b.beacon ?? "")))) {
+        const line: DumpLine = {
+          kind: 'stream_entry',
+          entry_id: meta.entry_id,
+          beacon: meta.beacon,
+          turn_seq: meta.turn_seq,
+          received_at: meta.received_at,
+          consumed: meta.consumed_at !== null,
+          shredded: !sStore.hasKey(meta.entry_id),
+        };
+        if (includeVerbatim && sStore.hasKey(meta.entry_id)) {
+          try {
+            const full = sStore.entriesOf(meta.beacon).find((x) => x.entry_id === meta.entry_id);
+            if (full) {
+              const v = sStore.readVerbatim(full);
+              line.user_msg = v.user_msg;
+              if (v.ai_reply) line.ai_reply = v.ai_reply;
+            }
+          } catch { /* shredded between scan and read — metadata-only honestly */ }
+        }
+        lines.push(line);
+      }
+    } catch { /* no stream store — memory-only bank, honest absence */ }
+    const payload = lines.map((l) => JSON.stringify(l)).join('\n') + '\n';
+    if (plaintext) {
+      fs.writeFileSync(out, payload, { mode: 0o600 });
+      console.error(`dump complete: ${lines.length - 1} records (plaintext ceremony) → ${out} [0600] — REMEMBER: forget never propagates into this file`);
+    } else {
+      const key = crypto.randomBytes(32);
+      const iv = crypto.randomBytes(12);
+      const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+      const sealed = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
+      const tag = cipher.getAuthTag();
+      fs.writeFileSync(out, JSON.stringify({ schema: 'thp-memory-dump-sealed/v1', iv_b64: iv.toString('base64'), tag_b64: tag.toString('base64'), payload_b64: sealed.toString('base64') }), { mode: 0o600 });
+      fs.writeFileSync(out + '.key', JSON.stringify({ schema: 'thp-memory-dump-key/v1', key_b64: key.toString('base64'), warning: 'destroying this file crypto-shreds the export — forgetting jurisdiction preserved; losing it makes the export unrecoverable' }), { mode: 0o600 });
+      console.error(`dump complete: ${lines.length - 1} records (encrypted) → ${out} + ${out}.key [both 0600] — destroying the .key file crypto-shreds this export`);
+    }
+    return;
+  }
 
   if (verb === 'stream-scan') {
     // round-2 residual obligation (xiaoc binding): operator discoverability for
