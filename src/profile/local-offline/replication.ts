@@ -890,6 +890,7 @@ export interface ReceiverReport {
   conflicts: Array<{ artifact_path: string; reason: string }>;
   evicted: string[];
   rejected_announces: string[];
+  intrusion_evidence: string[];
   stalled: string[];
 }
 
@@ -978,6 +979,13 @@ export class ReplicationReceiver {
       quotaBytes?: number;
       maxOpenArtifactsPerDevice?: number;
       trustedDevices?: ReadonlySet<string>;
+      /** pairwise role enforcement (round-1 signed): devices pinned read-only may receive
+       *  everything but write nothing. write-intent artifact kinds from them are not input,
+       *  they are INTRUSION EVIDENCE — rejection is loud and lands on the audit rail. exempt
+       *  kinds (their legitimate traffic): ctl_ack / rewrap_request / presence_stream —
+       *  rewrap requests are protocol noise carrying no semantic fact (they never write the
+       *  stream), acks are witness receipts, presence is liveness. */
+      readOnlyDevices?: ReadonlySet<string>;
       stallMs?: number;
       // R2-2 first-class identity (round-2): receiver identity is not optional plumbing —
       // the ack ledger keys by it and quorum semantics derive from it. A cast-shaped
@@ -1301,6 +1309,7 @@ export class ReplicationReceiver {
       conflicts: [],
       evicted: [],
       rejected_announces: [],
+    intrusion_evidence: [],
       stalled: [],
     };
     if (this.failClosed) return report;
@@ -1331,6 +1340,25 @@ export class ReplicationReceiver {
         if (this.opts.trustedDevices && !this.opts.trustedDevices.has(frame.device_id)) {
           report.rejected_announces.push(frame.artifact_path);
           continue;
+        }
+        if (this.opts.readOnlyDevices?.has(frame.device_id)) {
+          const cls = classifyArtifact(frame.artifact_path);
+          const exempt = cls !== null && (cls.kind === 'ctl_ack' || cls.kind === 'rewrap_request' || cls.kind === 'presence_stream');
+          if (!exempt) {
+            // intrusion evidence (round-1 signed): a read-only peer emitting write-intent
+            // artifacts means the device is compromised or forged — louder than ordinary
+            // rejection, because ordinary rejection is hygiene and this is a break-in signal
+            report.rejected_announces.push(frame.artifact_path);
+            report.intrusion_evidence.push(`${frame.device_id}|${frame.artifact_path}`);
+            try {
+              fs.appendFileSync(
+                path.join(this.homeDir, 'intrusion-evidence.jsonl'),
+                JSON.stringify({ at: new Date().toISOString(), kind: 'read-only-write-attempt', device_id: frame.device_id, artifact_path: frame.artifact_path, artifact_kind: cls?.kind ?? 'unclassified' }) + '\n',
+                { mode: 0o600 },
+              );
+            } catch { /* audit rail failure never kills ingestion — the rejection itself already landed */ }
+            continue;
+          }
         }
         const existing = this.state.get(frame.artifact_path);
         if (existing) {

@@ -37,6 +37,9 @@ export interface FederationPeer {
   peer_device_id: string;
   /** shared-filesystem transport: egress dir the peer (or its operator) reads */
   egress_dir: string;
+  /** pairwise role enforcement (round-1 signed): read-only peers receive everything,
+   *  write nothing — write-intent frames from them are intrusion evidence, not input */
+  role?: 'full' | 'read-only';
   /** closed set of banks visible to this peer — replication routing AND quorum
    *  registry both derive from this single source (registryFor/emitRoute same fact) */
   banks: string[];
@@ -225,6 +228,7 @@ export class Orchestrator {
           const receiver = new ReplicationReceiver(this.homeDir, {
             deviceId: this.deviceId,
             trustedDevices: new Set(this.config.peers.map((p) => p.peer_device_id)),
+            readOnlyDevices: new Set(this.config.peers.filter((p) => p.role === 'read-only').map((p) => p.peer_device_id)),
           });
           const rpt = receiver.ingest(inFrames);
           report.ingested_frames += inFrames.length;

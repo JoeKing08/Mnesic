@@ -75,7 +75,7 @@ export interface ActivationState {
   /** digests (inbox filenames) already activated — idempotency ledger */
   activated: Record<string, { artifact_path: string; at: string; package_id: string }>;
   /** retry budgets for content-corrupt failures only — dependency-missing never consumes budget */
-  corrupt_failures: Record<string, { count: number; last_error: string; permanent: boolean }>;
+  corrupt_failures: Record<string, { count: number; last_error: string; permanent: boolean; first_invalid_at?: string }>;
   /** genesis ceremony record — written once by the operator ritual (mns sync activate --genesis-yes) */
   genesis_ceremony?: {
     at: string;
@@ -95,6 +95,7 @@ export interface ActivationReport {
   genesis_pending: boolean;
   dependency_waiting: number;
   unrecognized: string[];
+  transient_invalid: string[];
   ledger_chain_ok: boolean;
   synthesized_packages: string[];
   trust_evidence_admitted: string[];
@@ -104,6 +105,34 @@ export interface ActivationReport {
 
 const ACTIVATION_STATE_FILE = 'rep-activation-state.json';
 const CORRUPT_RETRY_BUDGET = 5;
+/**
+ * WAN bite-1 dichotomy: a validation failure is NOT evidence of corruption by itself —
+ * cloud-folder transport delivers files non-atomically, so a half-synced artifact fails
+ * every check while simply being in transit. transient-invalid and adversarial-invalid
+ * are byte-indistinguishable; TIME is the only oracle. Inside the grace window failures
+ * cost no budget (every scan is the retry-with-backoff event); after it the corruption
+ * budget ticks and escalation is loud. Window sized for consumer cloud sync clients
+ * whose chunk uploads settle in minutes, not hours.
+ */
+const TRANSIENT_GRACE_MS = 10 * 60 * 1000;
+
+export function recordInvalid(
+  state: ActivationState,
+  digest: string,
+  error: string,
+): { inGrace: boolean; rec: { count: number; last_error: string; permanent: boolean; first_invalid_at?: string } } {
+  const rec = state.corrupt_failures[digest] ?? { count: 0, last_error: '', permanent: false };
+  const now = new Date().toISOString();
+  rec.first_invalid_at ??= now;
+  rec.last_error = error;
+  const inGrace = Date.now() - Date.parse(rec.first_invalid_at) < TRANSIENT_GRACE_MS && !rec.permanent;
+  if (!inGrace) {
+    rec.count += 1;
+    if (rec.count >= CORRUPT_RETRY_BUDGET) rec.permanent = true;
+  }
+  state.corrupt_failures[digest] = rec;
+  return { inGrace, rec };
+}
 
 function inboxDigestOf(artifactPath: string): string {
   return crypto.createHash('sha256').update(artifactPath).digest('hex').slice(0, 32);
@@ -250,6 +279,7 @@ export function runActivationScan(
     genesis_pending: false,
     dependency_waiting: 0,
     unrecognized: [],
+    transient_invalid: [],
     ledger_chain_ok: true,
     synthesized_packages: [],
     trust_evidence_admitted: [],
@@ -443,11 +473,7 @@ export function runActivationScan(
         const hash = crypto.createHash('sha256').update(rangeBytes).digest('hex');
         if (hash !== pin.range_sha256) {
           for (const m of unit.members) {
-            const rec = state.corrupt_failures[m.digest] ?? { count: 0, last_error: '', permanent: false };
-            rec.count += 1;
-            rec.last_error = `pinned range hash mismatch on ${rel} @${pin.byte_offset}+${pin.byte_length}`;
-            if (rec.count >= CORRUPT_RETRY_BUDGET) rec.permanent = true;
-            state.corrupt_failures[m.digest] = rec;
+            recordInvalid(state, m.digest, `pinned range hash mismatch on ${rel} @${pin.byte_offset}+${pin.byte_length}`);
           }
           shardFailure = 'corrupt';
           break;
@@ -493,23 +519,13 @@ export function runActivationScan(
       const isDependency = imp.status === 'package_partial' || /missing|absent|not present|closure|partial/i.test(detail);
       if (isDependency) return 'dependency-wait';
       for (const m of unit.members) {
-        const rec = state.corrupt_failures[m.digest] ?? { count: 0, last_error: '', permanent: false };
-        rec.count += 1;
-        rec.last_error = detail.slice(0, 300);
-        if (rec.count >= CORRUPT_RETRY_BUDGET) {
-          rec.permanent = true;
-          report.permanent_failures.push(m.artifact_path);
-        }
-        state.corrupt_failures[m.digest] = rec;
+        const { rec } = recordInvalid(state, m.digest, detail.slice(0, 300));
+        if (rec.permanent) report.permanent_failures.push(m.artifact_path);
       }
       return 'corrupt';
     } catch (err) {
       for (const m of unit.members) {
-        const rec = state.corrupt_failures[m.digest] ?? { count: 0, last_error: '', permanent: false };
-        rec.count += 1;
-        rec.last_error = String(err).slice(0, 300);
-        if (rec.count >= CORRUPT_RETRY_BUDGET) rec.permanent = true;
-        state.corrupt_failures[m.digest] = rec;
+        recordInvalid(state, m.digest, String(err).slice(0, 300));
       }
       return 'retryable';
     } finally {
@@ -542,6 +558,16 @@ export function runActivationScan(
   // strays: inbox files no live ledger entry claims — foreign matter, surfaced never dropped
   for (const digest of pending.filter((d) => !byDigest.has(d))) {
     report.unrecognized.push(digest);
+  }
+
+  // transient-invalid surface: files inside the grace window are retried silently but
+  // the operator still sees their EXISTENCE — junk statistics keep misconfigured shares
+  // loud without crying wolf on every half-synced chunk (WAN bite-1 alert discipline).
+  for (const [digest, rec] of Object.entries(state.corrupt_failures)) {
+    if (rec.permanent) continue;
+    if (rec.first_invalid_at && Date.now() - Date.parse(rec.first_invalid_at) < TRANSIENT_GRACE_MS && rec.count === 0) {
+      report.transient_invalid.push(digest);
+    }
   }
 
   // event-driven retry pass (B-3): every success may have unblocked dependents

@@ -30,6 +30,8 @@ import { runActivationScan, genesisAssessment, recordGenesisCeremony, activation
 import { memoryRegistry } from './schema.js';
 import { erasurePetitionBinding, MemoryBank } from './bank.js';
 import { loadSpacesMeta } from './mcp-server.js';
+import { createInvite, consumeInvite, completePairing, loadClusterPeers , localEndpointCandidates } from './cluster.js';
+import { startClusterBridge } from './cluster-net.js';
 import { keyDistributionCycle } from './rewrap.js';
 import { StreamStore } from './stream-store.js';
 import { relocateMemory, resumeRelocations } from './relocate.js';
@@ -109,7 +111,7 @@ function warnStaleObligations(homeDir: string): void {
   }
 }
 
-import { pinTrustedDeviceKey, canonicalObjectHash, verifyCanonicalObjectSignature } from '../profile/local-offline/crypto-keys.js';
+import { pinTrustedDeviceKey, canonicalObjectHash, verifyCanonicalObjectSignature, loadOrCreateDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
 import { pinTrustedAdminRoot } from '../profile/local-offline/trust-evidence.js';
 import type { WrappedMemoryKey } from './keywrap.js';
 import { memoryAfterCycleFactory } from './after-cycle.js';
@@ -144,7 +146,7 @@ async function main(): Promise<void> {
     console.log('usage: mns sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt', 'split', 'merge', 'verify-split', 'retire', 'unretire'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt', 'split', 'merge', 'verify-split', 'retire', 'unretire', 'invite', 'pair', 'pair-complete', 'cluster-serve', 'cluster-status'].includes(verb)) fail(`unknown verb: ${verb}`);
   // wave-8: stale wrap-destruction obligations print on every invocation — the warning
   // surface is mechanical, closure remains the operator's ritual (export-clean).
   warnStaleObligations(home);
@@ -299,6 +301,159 @@ async function main(): Promise<void> {
       }
       console.error(`WARNING: down-classification batch move tier ${srcTier} -> ${dstTier} — operator-confirmed, per-item audit evidence`);
     }
+  }
+
+  // ---- LAN cluster formation (round-1 signed): pairing ceremony + bridge daemon ----
+  // membership is derived trust-graph state, never a first-class record; the invite
+  // carries the birth-certificate trio (one-time / short-lived / bilateral confirmation)
+  const clusterAudit = (event: Record<string, unknown>) => {
+    fs.appendFileSync(path.join(home, 'cluster-audit.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n');
+  };
+  const wireFederationEntry = (peerId: string) => {
+    // federation wiring: egress to the bridge outbox — the network is made to look like
+    // a shared filesystem; the orchestrator never learns the difference (transport-agnostic doctrine)
+    const fedFile = path.join(home, 'federation.json');
+    const fed = fs.existsSync(fedFile) ? JSON.parse(fs.readFileSync(fedFile, 'utf8')) : { peers: [], cycle_ms: 30000 };
+    fed.peers = (fed.peers ?? []).filter((x: { peer_device_id: string }) => x.peer_device_id !== peerId);
+    const spacesRootX = path.join(home, 'namespaces', 'memory', 'spaces');
+    const banks = fs.existsSync(spacesRootX)
+      ? fs.readdirSync(spacesRootX, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
+      : ['bank'];
+    const roleOf = loadClusterPeers(home).peers.find((x) => x.peer_device_id === peerId)?.role;
+    fed.peers.push({ peer_device_id: peerId, egress_dir: path.join(home, 'cluster-outbox', peerId), banks, ...(roleOf ? { role: roleOf } : {}) });
+    fs.writeFileSync(fedFile, JSON.stringify(fed, null, 2));
+  };
+  const pinPeerKey = (peer: { device_id: string; public_key_spki_b64: string; encryption_public_key_spki_b64?: string | null }) => {
+    pinTrustedDeviceKey(home, {
+      device_id: peer.device_id,
+      public_key_spki_b64: peer.public_key_spki_b64,
+      namespace_id: 'memory',
+      status: 'active',
+      ...(peer.encryption_public_key_spki_b64 ? { encryption_public_key_spki_b64: peer.encryption_public_key_spki_b64 } : {}),
+    } as Parameters<typeof pinTrustedDeviceKey>[1]);
+  };
+
+  if (verb === 'invite') {
+    const id = loadOrCreateDeviceIdentity(home);
+    const roleArg = arg(args, 'role');
+    if (roleArg && roleArg !== 'full' && roleArg !== 'read-only') fail('--role must be full|read-only');
+    const inv = createInvite(home, {
+      device_id: id.device_id,
+      public_key_spki_b64: id.public_key_spki_b64,
+      encryption_public_key_spki_b64: id.encryption_public_key_spki_b64 ?? null,
+      private_key_pkcs8_b64: id.private_key_pkcs8_b64,
+    }, 4, (roleArg ?? 'full') as 'full' | 'read-only', 'full', {
+      candidates: localEndpointCandidates(),
+      tcpPort: Number(arg(args, 'port') ?? 47824),
+    });
+    const out = arg(args, 'out') ?? path.join(home, `invite-${inv.invite_id}.json`);
+    fs.writeFileSync(out, JSON.stringify(inv, null, 2));
+    // keep the invite for pair-complete verification (one-time semantics bind it)
+    fs.writeFileSync(path.join(home, 'cluster-pending-invite.json'), JSON.stringify(inv, null, 2), { mode: 0o600 });
+    console.log(`invite minted: ${out}`);
+    console.log('carry it to the peer device (TTL 4h, one-time). there run:');
+    console.log('  mns sync pair --home <dir> --invite <file> --out response.json');
+    console.log('then carry the response back here and run:');
+    console.log('  mns sync pair-complete --home <dir> --response <file>');
+    return;
+  }
+
+  if (verb === 'pair') {
+    const inviteFile = arg(args, 'invite') ?? fail('pair requires --invite <file>');
+    const inv = JSON.parse(fs.readFileSync(inviteFile, 'utf8'));
+    const id = loadOrCreateDeviceIdentity(home);
+    const pairRoleArg = arg(args, 'role');
+    if (pairRoleArg && pairRoleArg !== 'full' && pairRoleArg !== 'read-only') fail('--role must be full|read-only');
+    const { response, peer } = consumeInvite(home, inv, {
+      device_id: id.device_id,
+      public_key_spki_b64: id.public_key_spki_b64,
+      encryption_public_key_spki_b64: id.encryption_public_key_spki_b64 ?? null,
+      private_key_pkcs8_b64: id.private_key_pkcs8_b64,
+    }, (pairRoleArg ?? 'full') as 'full' | 'read-only', {
+      candidates: localEndpointCandidates(),
+      tcpPort: Number(arg(args, 'port') ?? 47824),
+    });
+    pinPeerKey({ device_id: peer.peer_device_id, public_key_spki_b64: peer.public_key_spki_b64, encryption_public_key_spki_b64: peer.encryption_public_key_spki_b64 });
+    wireFederationEntry(peer.peer_device_id);
+    const out = arg(args, 'out') ?? path.join(home, `pair-response-${response.invite_id}.json`);
+    fs.writeFileSync(out, JSON.stringify(response, null, 2));
+    clusterAudit({ event: 'pair-consumed', peer: peer.peer_device_id, invite_id: response.invite_id });
+    console.log(`pairing half-complete with ${peer.peer_device_id} — response written: ${out}`);
+    console.log('carry it BACK to the inviter for pair-complete (bilateral confirmation: one-sided pin is not a pair)');
+    return;
+  }
+
+  if (verb === 'pair-complete') {
+    const responseFile = arg(args, 'response') ?? fail('pair-complete requires --response <file>');
+    const pendingFile = path.join(home, 'cluster-pending-invite.json');
+    if (!fs.existsSync(pendingFile)) fail('no pending invite in this home — pair-complete must run on the INVITING device');
+    const pending = JSON.parse(fs.readFileSync(pendingFile, 'utf8'));
+    const response = JSON.parse(fs.readFileSync(responseFile, 'utf8'));
+    const peer = completePairing(home, pending, response);
+    pinPeerKey({ device_id: peer.peer_device_id, public_key_spki_b64: peer.public_key_spki_b64, encryption_public_key_spki_b64: peer.encryption_public_key_spki_b64 });
+    wireFederationEntry(peer.peer_device_id);
+    fs.rmSync(pendingFile, { force: true });
+    clusterAudit({ event: 'pair-completed', peer: peer.peer_device_id, invite_id: pending.invite_id });
+    console.log(`pairing COMPLETE with ${peer.peer_device_id} — mutual pins landed on both sides.`);
+    console.log('run mns sync cluster-serve --home <dir> here and on the peer; replication converges over the LAN bridge');
+    return;
+  }
+
+  if (verb === 'cluster-serve') {
+    // ONE supervisor process for the whole cluster face (round-2 signed, no negotiation):
+    // bridge + orchestrator in the same process because "bridge alive, orchestrator dead"
+    // is a physically possible state in split deployment — and its appearance is outbox
+    // piles up, peer sees nothing, everything silent. that is the silent-collapse shape
+    // this system exists to hate. failure semantics follow the crash-loop family:
+    // any component death reports LOUD + exponential backoff restart + loud halt after
+    // repeated death. one command raises the entire cluster face.
+    const id = loadOrCreateDeviceIdentity(home);
+    const port = Number(arg(args, 'port') ?? 47824);
+    const registry = loadClusterPeers(home);
+    const paired = registry.peers.map((x) => x.peer_device_id);
+    console.log(`cluster face live — device ${id.device_id}, paired peers: ${paired.length > 0 ? paired.join(', ') : '(none yet)'} — TCP :${port}, UDP discovery :47823, orchestrator integrated`);
+    const bridge = startClusterBridge(home, id.device_id, { tcpPort: port });
+    const { runOrchestratorLoop } = await import('../profile/local-offline/orchestration.js');
+    const { memoryAfterCycleFactory } = await import('./after-cycle.js');
+    const openBankFn = (h: string) => {
+      const engine = new LocalOfflineEngine({ homeDir: h, registry: memoryRegistry() });
+      return { engine, bank: new MemoryBank(engine, { spaceId: 'bank' }) };
+    };
+    let deaths = 0;
+    const spawnLoop = () => {
+      try {
+        runOrchestratorLoop(home, { afterCycle: memoryAfterCycleFactory(home, openBankFn) });
+      } catch (err) {
+        deaths++;
+        console.error(`cluster-supervisor: ORCHESTRATOR DIED — ${(err as Error).message} (death #${deaths})`);
+        if (deaths >= 5) {
+          console.error('cluster-supervisor: LOUD HALT — orchestrator died 5 times, refusing silent resurrection-loop; operator intervention required');
+          bridge.close();
+          process.exit(1);
+        }
+        const backoff = Math.min(30000, 1000 * 2 ** deaths);
+        console.error(`cluster-supervisor: restart in ${backoff}ms (exponential backoff)`);
+        setTimeout(spawnLoop, backoff);
+      }
+    };
+    spawnLoop();
+    setInterval(() => undefined, 60000);
+    return;
+  }
+
+  if (verb === 'cluster-status') {
+    const registry = loadClusterPeers(home);
+    const id = loadOrCreateDeviceIdentity(home);
+    console.log(JSON.stringify({
+      device_id: id.device_id,
+      peers: registry.peers.map((x) => ({
+        peer_device_id: x.peer_device_id,
+        paired_at: x.paired_at,
+        endpoint: x.endpoint ?? null,
+        endpoint_state: x.endpoint ? 'cached (discovery-refreshed, never trust input)' : 'unknown — no announcement seen yet',
+      })),
+    }, null, 2));
+    return;
   }
 
   if (verb === 'split' || verb === 'merge') {
