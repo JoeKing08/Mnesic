@@ -72,7 +72,12 @@ test('P-T1e/P-T2e: turn dedup drops replay honestly; seq gap surfaces in staging
     assert.ok(!first.includes('replay dropped'), 'first ingest accepted');
     const replay = await call('memory_turn', { turn_seq: 1, user_msg_digest: 'unique fact alpha', prev_reply_hash: 'h1' });
     assert.ok(replay.includes('replay dropped'), `replay must be mechanically dropped: ${replay.slice(0, 200)}`);
-    const gap = await call('memory_turn', { turn_seq: 7, user_msg_digest: 'jumped far ahead' });
+    // post-#16 doctrine: session continuity rides the session_token — a well-behaved host
+    // carries it, and gap detection lives inside the token-scoped bucket. a tokenless jump
+    // is a NEW conversation by design (collapse is the sin, fracture the honest cost).
+    const tok = first.match(/\[session_token: (mns-st-[0-9a-f]{32})/)?.[1];
+    assert.ok(tok, 'session token echo present — the continuity contract exists');
+    const gap = await call('memory_turn', { turn_seq: 7, user_msg_digest: 'jumped far ahead', session_token: tok });
     assert.ok(gap.includes('gap recorded'), `seq jump must be recorded honestly: ${gap.slice(0, 200)}`);
   } finally {
     srv.close();

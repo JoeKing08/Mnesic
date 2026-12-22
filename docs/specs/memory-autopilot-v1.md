@@ -107,3 +107,9 @@ edge-distilled cap 500——攻击者顶格只能与有机记忆平坐——锁�
 ---
 
 蜕变注：probe 删除/弱化等同纲领修改。本文泛化措辞已尽量锚定覆盖域；发现越界即 lint 工单。
+
+## §X 会话生命周期补充（#16 攻防终裁，2026-12-22）
+
+**memory_close 的定位：提前结算的优化，不是正确性依赖。** stateless 传输下宿主对话结束没有传输事件，模型忘调/没机会调 close 是物理常态。正确性由 idle 退休保证：token idle 过期即退休，复活即 fracture 铸新桶。close 的价值仅在于提前触发蒸馏结算、不让尾轮 digest 等 idle 窗。下游设计永远不得把 close 当必需路径。
+
+**session token（mns-st-）教义**：stateless 传输无物理会话概念，token 是协议显式声明的会话边界。塌陷（两人熔一桶）是罪，骨折（一人裂两桶）是诚实代价——fail 方向永远选骨折。fracture 谱系落 home 审计轨（token 前缀，全值永不落——redact 纪律约束审计轨自身）。
