@@ -18,6 +18,8 @@ import {
   MEM_PROJECTION,
   MEM_ENDORSE,
   MEM_RELOCATE,
+  MEM_SPACE_RETIRE,
+  MEM_SPACE_UNRETIRE,
   MEM_RELOCATE_EVIDENCE,
   MEM_UPDATE,
   MEM_WRITE,
@@ -58,6 +60,8 @@ export class MemoryConflictError extends Error {
 }
 
 export interface MemoryEntry {
+  /** split/merge round-2: replication-time writes landing in a retired space are accepted (federation consistency) but flagged loud */
+  post_retirement?: boolean;
   /** Bank space this entry lives in — set on every scan/read result (multi-bank federation primitive). */
   space_id?: string;
   /** Set when this memory has been relocated out of THIS space (bank-sovereignty v1): the
@@ -505,7 +509,11 @@ export class MemoryBank {
     // bank-sovereignty v1: a relocated-out memory must never silently resurrect in the
     // source space — the write belongs in the relocation target. Loud evidence beats quiet split-brain.
     {
-      const rel = this.fold().relocated.get(memoryId);
+      const folded = this.fold();
+      if (folded.retired) {
+        throw new Error(`space '${this.spaceId}' is RETIRED — it accepts no new writes (tombstones and lifecycle records still flow). un-retire is an explicit operator ceremony with audit evidence, never a silent flip`);
+      }
+      const rel = folded.relocated.get(memoryId);
       if (rel) {
         throw new Error(`memory ${memoryId} has been relocated to space '${rel.target_space}' — write there, or relocate it back; silent resurrection in the vacated space is split-brain`);
       }
@@ -605,7 +613,11 @@ export class MemoryBank {
     internal?: { ceremonyCompletion?: boolean },
   ): { memory_id: string; revision: number; txn_id: string } {
     {
-      const rel = this.fold().relocated.get(memoryId);
+      const folded = this.fold();
+      if (folded.retired) {
+        throw new Error(`space '${this.spaceId}' is RETIRED — updates die here too; un-retire is an explicit operator ceremony`);
+      }
+      const rel = folded.relocated.get(memoryId);
       if (rel) {
         throw new Error(`memory ${memoryId} has been relocated to space '${rel.target_space}' — update there; writing into the vacated space is split-brain`);
       }
@@ -798,6 +810,23 @@ export class MemoryBank {
     const folded = this.fold();
     const ev = folded.relocateEvidence.find((e) => e.payload.memory_id === memoryId);
     return ev ? ev.payload : null;
+  }
+
+  /** space lifecycle verbs (split/merge round-1 signed): retirement replicates WITH the
+   *  bank — federation peers learn it through the content channel. tombstones and lifecycle
+   *  records keep flowing INTO a retired bank; only mem:write/update are refused. */
+  retireSpace(reason: string): { txn_id: string } {
+    return this.commitMemRecords([{ type: MEM_SPACE_RETIRE, reason } as never]);
+  }
+
+  unretireSpace(reason: string): { txn_id: string } {
+    // reversible but loudly bilateral: retirement-era writes were already refused, so the
+    // reversal carries no corruption surface — the ceremony is for audit evidence, not safety
+    return this.commitMemRecords([{ type: MEM_SPACE_UNRETIRE, reason } as never]);
+  }
+
+  isRetired(): boolean {
+    return this.fold().retired;
   }
 
   relocationExport(memoryId: string): {
@@ -1549,6 +1578,9 @@ export class MemoryBank {
     quarantined: MemoryEntry[];
     commitTxns: Map<string, string>;
     conflicts: Map<string, number[]>;
+    retired: boolean;
+    retireEvents: Array<{ type: string; recorded_at: string }>;
+    postRetirementWrites: Set<string>;
   } {
     const revisions = new Map<string, Array<{ payload: MemWritePayload; control_id: string; commit_txn_id: string; recorded_at: string }>>();
     const recordedAt = new Map<string, string>();
@@ -1556,16 +1588,23 @@ export class MemoryBank {
     const forgotten = new Map<string, MemForgetPayload>();
     const rawForgets: Array<{ payload: MemForgetPayload; commit_txn_id: string; recorded_at: string }> = [];
     const rawRelocates: Array<{ payload: MemRelocatePayload; commit_txn_id: string; recorded_at: string }> = [];
+    const retireEvents: Array<{ type: string; recorded_at: string }> = [];
     const relocateEvidence: Array<{ payload: MemRelocateEvidencePayload; commit_txn_id: string; recorded_at: string }> = [];
     const relocated = new Map<string, MemRelocatePayload>();
     const rawPendingErasures: Array<{ payload: MemPendingErasurePayload; commit_txn_id: string; recorded_at: string }> = [];
     const projections: Array<{ payload: MemProjectionPayload; recorded_at: string; commit_txn_id: string; coverageTrusted?: boolean }> = [];
     const endorsements: Array<{ payload: MemEndorsePayload; commit_txn_id: string; recorded_at: string }> = [];
     const quarantined: MemoryEntry[] = [];
+    // round-2 in-order retirement tracking: replication-time writes that land while the
+    // space is retired are ACCEPTED (refusing them would fork federation history) but flagged
+    // loud — the window semantics re-judged from leak to loud historical fact
+    let retiredNow = false;
+    const postRetirementWrites = new Set<string>();
     for (const rec of this.scanRawRecords()) {
       const p = rec.payload;
       if (p.type === MEM_WRITE || p.type === MEM_UPDATE) {
         const chainKey = p.memory_id;
+        if (retiredNow) postRetirementWrites.add(chainKey);
         // r1-F1 federation quarantine: a hostile memory_id (unsafe key-tree path charset)
         // can only arrive via sync from a malicious/compromised device — local writes are
         // schema-rejected. Such entries must NEVER reach key-tree lookups (the lookup throws
@@ -1624,6 +1663,12 @@ export class MemoryBank {
         rawForgets.push({ payload: p, commit_txn_id: rec.commit_txn_id, recorded_at: rec.created_at });
       } else if (p.type === MEM_PENDING_ERASURE) {
         rawPendingErasures.push({ payload: p, commit_txn_id: rec.commit_txn_id, recorded_at: rec.created_at });
+      } else if (p.type === MEM_SPACE_RETIRE || p.type === MEM_SPACE_UNRETIRE) {
+        // space lifecycle state machine (split/merge round-1 signed): last event wins.
+        // replicates WITH the bank — federation peers learn retirement through the same
+        // channel as tombstones, or replicas keep accepting writes and the bank resurrects.
+        retireEvents.push({ type: p.type, recorded_at: rec.created_at });
+        retiredNow = p.type === MEM_SPACE_RETIRE;
       } else if (p.type === MEM_RELOCATE) {
         rawRelocates.push({ payload: p as MemRelocatePayload, commit_txn_id: rec.commit_txn_id, recorded_at: rec.created_at });
       } else if (p.type === MEM_RELOCATE_EVIDENCE) {
@@ -1775,7 +1820,11 @@ export class MemoryBank {
         pr.coverageTrusted = COVERAGE_TRUST_TIERS.has(ev.tier);
       }
     }
-    return { revisions, recordedAt, commitTxns, forgotten, relocated, relocateEvidence, projections, endorsements, quarantined, conflicts, rawPendingErasures };
+    // space lifecycle: last retire/unretire event wins; replicated with the bank so the
+    // verdict is identical on every replica (content-level semantics, never local config)
+    retireEvents.sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
+    const retired = retireEvents.length > 0 && retireEvents[retireEvents.length - 1].type === MEM_SPACE_RETIRE;
+    return { revisions, recordedAt, commitTxns, forgotten, relocated, relocateEvidence, projections, endorsements, quarantined, conflicts, rawPendingErasures, retired, retireEvents, postRetirementWrites };
   }
 
   read(memoryId: string): MemoryEntry | null {
@@ -2575,7 +2624,7 @@ export class MemoryBank {
   }
 
   scan(filter: MemoryScanFilter = {}): MemoryEntry[] {
-    const { revisions, recordedAt, forgotten, relocated, relocateEvidence, projections, conflicts, endorsements, quarantined } = this.fold();
+    const { revisions, recordedAt, forgotten, relocated, relocateEvidence, projections, conflicts, endorsements, quarantined, postRetirementWrites } = this.fold();
     // EXPLICIT INVARIANT-4 EXEMPTION RULING (campaign-2 round-5 M1 — doctrine alignment,
     // not an ordinary implementation note): invariant-4 says the retrieval layer never
     // writes back into the storage layer. This shred-on-scan is the single chartered
@@ -2902,7 +2951,12 @@ export class MemoryBank {
     // are alive-and-honest — never hidden, always annotated
     const pendingIds = new Set(this.pendingErasures().map((p) => p.memory_id));
     const finalEntries = filter.limit !== undefined ? filtered.slice(0, filter.limit) : filtered;
-    for (const e of finalEntries) if (pendingIds.has(e.memory_id)) e.pending_erasure = true;
+    // split/merge round-2: replication-time writes accepted into a retired space are loud facts, not hidden leaks
+    const postRetire = postRetirementWrites;
+    for (const e of finalEntries) {
+      if (pendingIds.has(e.memory_id)) e.pending_erasure = true;
+      if (postRetire.has(e.memory_id)) e.post_retirement = true;
+    }
     return finalEntries;
   }
 }

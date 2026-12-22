@@ -13,6 +13,8 @@ export const MEM_FORGET = 'mem:forget';
 export const MEM_PENDING_ERASURE = 'mem:pending-erasure';
 export const MEM_RELOCATE = 'mem:relocate';
 export const MEM_RELOCATE_EVIDENCE = 'mem:relocate-evidence';
+export const MEM_SPACE_RETIRE = 'mem:space-retire';
+export const MEM_SPACE_UNRETIRE = 'mem:space-unretire';
 export const MEM_PROJECTION = 'mem:projection';
 export const MEM_ENDORSE = 'mem:endorse';
 export const MEM_PRESENCE = 'mem:presence';
@@ -30,6 +32,8 @@ export const MEM_CONTROL_POLICIES = {
   [MEM_PENDING_ERASURE]: monotonic,
   [MEM_RELOCATE]: monotonic,
   [MEM_RELOCATE_EVIDENCE]: monotonic,
+  [MEM_SPACE_RETIRE]: monotonic,
+  [MEM_SPACE_UNRETIRE]: monotonic,
   [MEM_PROJECTION]: monotonic,
   [MEM_ENDORSE]: monotonic,
   [MEM_PRESENCE]: monotonic,
@@ -160,6 +164,25 @@ export interface MemRelocatePayload {
  * level as the target payload itself; after source shred these bytes are same-byte twins
  * of the target payload — erasure is measured by KEY destruction, never byte copies.
  */
+/** space lifecycle state machine, generation one (split/merge round-1 signed): retire is
+ *  CONTENT-LEVEL semantics — it replicates with the bank like a tombstone does, because
+ *  federation peers must learn the retirement or their replicas keep accepting writes
+ *  and the retired bank resurrects through replication backflow. location never travels,
+ *  but retirement always does — the two rulings are opposites by nature, not by accident. */
+export interface MemSpaceRetirePayload {
+  type: 'mem:space-retire';
+  /** why the operator retired this bank — audit-trail honesty, never machine-gated */
+  reason: string;
+}
+
+/** reversible but loudly bilateral (signed): retirement-era writes were already refused,
+ *  so reversal carries no corruption surface — but it is a ceremony with audit evidence,
+ *  never a silent config flip. */
+export interface MemSpaceUnretirePayload {
+  type: 'mem:space-unretire';
+  reason: string;
+}
+
 export interface MemRelocateEvidencePayload {
   type: 'mem:relocate-evidence';
   memory_id: string;
@@ -230,7 +253,7 @@ export interface MemEndorsePayload {
   endorsed_at: string;
 }
 
-export type MemControlPayload = MemWritePayload | MemUpdatePayload | MemForgetPayload | MemProjectionPayload | MemEndorsePayload | MemPendingErasurePayload | MemRelocatePayload | MemRelocateEvidencePayload;
+export type MemControlPayload = MemWritePayload | MemUpdatePayload | MemForgetPayload | MemProjectionPayload | MemEndorsePayload | MemPendingErasurePayload | MemRelocatePayload | MemRelocateEvidencePayload | MemSpaceRetirePayload | MemSpaceUnretirePayload;
 
 const hex64 = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 const isoOrNull = (v: unknown): boolean =>
@@ -405,7 +428,15 @@ export const MEMORY_RECORD_TYPES: readonly RecordTypeDefinition[] = [
       payload.hops.every((h) => boundedString(h?.source_space, 128) && boundedString(h?.target_space, 128) && typeof h?.payload === 'object' && boundedString(h?.txn_id, 256)) &&
       payload.canonical_version === 1;
     if (!ok) throw new Error('mem:relocate-evidence requires a structurally valid evidence payload');
-  }) as never),  memControl<MemProjectionPayload>(MEM_PROJECTION, ((payload: MemProjectionPayload): void => {
+  }) as never),  memControl<MemSpaceRetirePayload>(MEM_SPACE_RETIRE, ((payload: MemSpaceRetirePayload): void => {
+    const ok = payload.type === MEM_SPACE_RETIRE && boundedString(payload.reason, 512);
+    if (!ok) throw new Error('mem:space-retire requires a structurally valid payload');
+  }) as never),
+  memControl<MemSpaceUnretirePayload>(MEM_SPACE_UNRETIRE, ((payload: MemSpaceUnretirePayload): void => {
+    const ok = payload.type === MEM_SPACE_UNRETIRE && boundedString(payload.reason, 512);
+    if (!ok) throw new Error('mem:space-unretire requires a structurally valid payload');
+  }) as never),
+  memControl<MemProjectionPayload>(MEM_PROJECTION, ((payload: MemProjectionPayload): void => {
     const ok =
       payload.type === MEM_PROJECTION &&
       boundedString(payload.projection_id, 128) &&

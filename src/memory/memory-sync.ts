@@ -29,6 +29,7 @@ import { exportSyncPackage, importSyncPackage } from '../profile/local-offline/s
 import { runActivationScan, genesisAssessment, recordGenesisCeremony, activationIgnition } from './activation.js';
 import { memoryRegistry } from './schema.js';
 import { erasurePetitionBinding, MemoryBank } from './bank.js';
+import { loadSpacesMeta } from './mcp-server.js';
 import { keyDistributionCycle } from './rewrap.js';
 import { StreamStore } from './stream-store.js';
 import { relocateMemory, resumeRelocations } from './relocate.js';
@@ -118,7 +119,7 @@ function arg(args: string[], name: string): string | undefined {
   return i >= 0 ? args[i + 1] : undefined;
 }
 
-function openBank(homeDir: string): { engine: LocalOfflineEngine; bank: MemoryBank } {
+function openBank(homeDir: string, space?: string): { engine: LocalOfflineEngine; bank: MemoryBank } {
   const engine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
   // bank-sovereignty §5-2: crash replay — open relocate intents resume forward at every
   // startup. loud failure surface: a stuck intent must be operator-visible, never silent.
@@ -127,7 +128,7 @@ function openBank(homeDir: string): { engine: LocalOfflineEngine; bank: MemoryBa
     if (rr.resumed > 0) console.error(`mns: resumed ${rr.resumed} interrupted relocation(s) to completion`);
     for (const f of rr.failed) console.error(`mns: RELOCATION INTENT ${f.op_id} STUCK — ${f.error} (ledger: relocate-ledger.jsonl — inspect before retrying)`);
   } catch { /* replay failure never blocks the CLI itself */ }
-  return { engine, bank: new MemoryBank(engine) };
+  return { engine, bank: new MemoryBank(engine, { spaceId: space ?? "bank" }) };
 }
 
 function fail(msg: string): never {
@@ -143,7 +144,7 @@ async function main(): Promise<void> {
     console.log('usage: mns sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt', 'split', 'merge', 'verify-split', 'retire', 'unretire'].includes(verb)) fail(`unknown verb: ${verb}`);
   // wave-8: stale wrap-destruction obligations print on every invocation — the warning
   // surface is mechanical, closure remains the operator's ritual (export-clean).
   warnStaleObligations(home);
@@ -239,6 +240,122 @@ async function main(): Promise<void> {
     console.log(`rehomed '${space}': ${before.files} files/${before.bytes}B copied+verified to ${to}`);
     console.log(`registry updated — daemon reads the bank there from now on. source retired at ${retired} (inspect, then delete by hand when confident)`);
     console.log(`note: memory KEYS stay in home (memory-keys/${space}/) — the external volume carries data, not keys; the volume alone is encrypted dead weight, honestly by design (v1)`);
+    return;
+  }
+  // ---- bank split/merge batch ceremonies (round-1 signed shape) ----
+  // shared selector machinery: MECHANICAL criteria only — positional selectors (first-N)
+  // slide mid-relocation and are forbidden; semantic retrieval may advise a human but can
+  // never execute (retrieval may suggest, only the operator confirms).
+  function selectMemories(bank: MemoryBank, args2: string[]): { ids: string[]; describe: string } {
+    const entries = bank.scan({}).filter((e) => !e.forgotten && !e.superseded);
+    const tag = arg(args2, 'tag');
+    const idsFile = arg(args2, 'ids');
+    const since = arg(args2, 'since');
+    const until = arg(args2, 'until');
+    if (idsFile) {
+      const ids = fs.readFileSync(idsFile, 'utf8').split(/\r?\n/).map((x) => x.trim()).filter((x) => x.length > 0);
+      const live = new Set(entries.map((e) => e.memory_id));
+      const missing = ids.filter((x) => !live.has(x));
+      if (missing.length > 0) console.error(`note: ${missing.length} id(s) from the file are not live in source — skipped honestly: ${missing.slice(0, 5).join(',')}${missing.length > 5 ? '…' : ''}`);
+      return { ids: ids.filter((x) => live.has(x)), describe: `id-list(${idsFile})` };
+    }
+    let out = entries;
+    const parts: string[] = [];
+    if (tag) { out = out.filter((e) => Array.isArray(e.tags) && e.tags.includes(tag)); parts.push(`tag=${tag}`); }
+    if (since) throw new Error('--since selector not implemented in v1 — use --tag or --ids (loud refusal beats silent mis-selection)');
+    if (until) throw new Error('--until selector not implemented in v1 — use --tag or --ids');
+    if (!tag && !since && !until) return { ids: entries.map((e) => e.memory_id), describe: 'ALL-live' };
+    return { ids: out.map((e) => e.memory_id), describe: parts.join('+') };
+  }
+
+  function batchRelocate(engine: LocalOfflineEngine, from: string, to: string, ids: string[], reason: string): { moved: string[]; conflicts: string[]; failed: Array<{ id: string; error: string }> } {
+    const moved: string[] = [];
+    const conflicts: string[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+    for (const id of ids) {
+      try {
+        relocateMemory(engine, id, from, to, reason);
+        moved.push(id);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        // execution-time conflict detection is correctness (round-1 signed); the batch
+        // continues past conflicts — 3 divergent memories never hold 497 innocent ones hostage
+        if (msg.includes('RELOCATE-CONFLICT')) conflicts.push(id);
+        else failed.push({ id, error: msg.slice(0, 200) });
+      }
+    }
+    return { moved, conflicts, failed };
+  }
+
+  function classificationGate(homeDir: string, from: string, to: string, args2: string[]): void {
+    // direction-asymmetric secrecy ceremony (round-1 face-5): DOWN-classification bulk moves
+    // are the bulk spillway of the secrecy system — one batch confirmation + per-item audit
+    const meta = loadSpacesMeta(homeDir);
+    const srcTier = meta[from]?.classification ?? null;
+    const dstTier = meta[to]?.classification ?? null;
+    if (srcTier !== null && dstTier !== null && dstTier < srcTier) {
+      if (!args2.includes('--yes')) {
+        fail(`refused — DOWN-CLASSIFICATION batch move (tier ${srcTier} -> ${dstTier}): every item lands in a WEAKER confidentiality domain. re-run with --yes to confirm; the audit rail records every item either way`);
+      }
+      console.error(`WARNING: down-classification batch move tier ${srcTier} -> ${dstTier} — operator-confirmed, per-item audit evidence`);
+    }
+  }
+
+  if (verb === 'split' || verb === 'merge') {
+    const from = arg(args, 'from') ?? 'bank';
+    const to = arg(args, 'to');
+    const reason = arg(args, 'reason') ?? `operator ${verb}`;
+    if (!to) fail(`${verb} requires --to <space> — silent placement is silent loss`);
+    if (from === to) fail(`${verb} within the same space is meaningless`);
+    const { engine, bank } = openBank(home, from);
+    classificationGate(home, from, to, args);
+    const sel = verb === 'merge'
+      ? { ids: bank.scan({}).filter((e) => !e.forgotten && !e.superseded).map((e) => e.memory_id), describe: 'ALL-live(merge)' }
+      : selectMemories(bank, args);
+    if (sel.ids.length === 0) { console.log(`nothing selected in '${from}' by ${sel.describe} — nothing to do, honest zero`); return; }
+    console.log(`${verb}: ${sel.ids.length} memories selected by ${sel.describe} — relocating ${from} -> ${to}…`);
+    const res = batchRelocate(engine, from, to, sel.ids, reason);
+    console.log(`  moved: ${res.moved.length}`);
+    if (res.conflicts.length > 0) console.error(`  CONFLICT-skipped: ${res.conflicts.length} — target holds divergent content for these ids (never auto-merged; reconcile per-item): ${res.conflicts.slice(0, 8).join(',')}${res.conflicts.length > 8 ? '…' : ''}`);
+    if (res.failed.length > 0) {
+      console.error(`  failed: ${res.failed.length}`);
+      for (const f of res.failed.slice(0, 5)) console.error(`    - ${f.id}: ${f.error}`);
+    }
+    if (verb === 'merge') {
+      console.log(`merge complete — source '${from}' is NOT auto-retired: run 'mns sync retire --space ${from} --reason <why>' after verifying (retirement is its own loud ceremony)`);
+    } else {
+      console.log(`verify with: mns sync verify-split --from ${from}${arg(args, 'tag') ? ` --tag ${arg(args, 'tag')}` : ''}`);
+    }
+    return;
+  }
+
+  if (verb === 'verify-split') {
+    // selector-rerun verification (round-1 signed sharpening): batch state needs no ledger —
+    // the selector is mechanical and idempotent, so re-running it on the source IS the
+    // progress query. storage problem degraded to query problem, zero new machinery.
+    const from = arg(args, 'from') ?? 'bank';
+    const { bank } = openBank(home, from);
+    const sel = selectMemories(bank, args);
+    if (sel.ids.length === 0) console.log(`verify-split: selector ${sel.describe} matches ZERO live memories in '${from}' — the split is complete (or never started)`);
+    else console.log(`verify-split: ${sel.ids.length} memories still in '${from}' matching ${sel.describe} — split INCOMPLETE, rerun the split to continue`);
+    return;
+  }
+
+  if (verb === 'retire' || verb === 'unretire') {
+    const space = arg(args, 'space');
+    const reason = arg(args, 'reason');
+    if (!space) fail(`${verb} requires --space <id>`);
+    if (!reason) fail(`${verb} requires --reason <why> — lifecycle events are audit evidence, never silent flips`);
+    const { engine } = openBank(home);
+    const bank2 = new MemoryBank(engine, { spaceId: space });
+    if (verb === 'retire') {
+      if (!args.includes('--yes')) fail(`refused — retiring '${space}' makes it read-only for content writes across EVERY replica (the verdict replicates with the bank). tombstones and lifecycle records still flow. re-run with --yes`);
+      bank2.retireSpace(reason);
+      console.log(`space '${space}' RETIRED — writes refused on every replica once replication carries the record; reversal is 'mns sync unretire'`);
+    } else {
+      bank2.unretireSpace(reason);
+      console.log(`space '${space}' un-retired — writes accepted again; the ceremony is in the audit rail`);
+    }
     return;
   }
   if (verb === 'relocate') {

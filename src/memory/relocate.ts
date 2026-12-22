@@ -22,6 +22,7 @@ import { MemoryBank } from './bank.js';
 import type { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
 import { StreamStore } from './stream-store.js';
 import { beaconForSession } from './beacons.js';
+import { canonicalJson } from '../core/canonical.js';
 
 interface RelocateIntent {
   op_id: string;
@@ -136,11 +137,30 @@ function executeIntent(engine: LocalOfflineEngine, intent: RelocateIntent): Relo
       }
       target.relocationImport(intent.memory_id, exported.revisions.map((r) => r.payload));
     } else {
-      // crash-resume idempotency: the full chain either landed or it did not (single atomic
-      // commit). A partial chain here means interference — loud, never auto-merged.
-      if (targetEntries.length !== exported.revisions.length) {
-        throw new Error(`relocate collision — target holds a partial chain of ${intent.memory_id} (${targetEntries.length}/${exported.revisions.length} revisions); operator must reconcile`);
+      // execution-time conflict detection (split/merge round-1 signed — preflight is UX,
+      // correctness lives HERE): the target already holds entries for this id. Three shapes:
+      //  ① byte-identical full chain  => convergent coexistence (multi-bank write era) — not
+      //     a conflict at all; the import is already done, tombstoning proceeds normally
+      //  ② byte-identical PREFIX of the source chain => crash-resume partial — but the copy
+      //     is a single atomic commit, so a true partial means interference: loud, never merge
+      //  ③ ANY byte divergence at the same revision => genuine content conflict. loud refusal
+      //     for THIS item — batch callers catch the RELOCATE-CONFLICT marker and continue with
+      //     the next item; 3 divergent memories must never hold 497 innocent ones hostage
+      const targetExport = target.relocationExport(intent.memory_id);
+      const canon = (x: unknown): string => canonicalJson(x as never);
+      const targetRevs = targetExport?.revisions ?? [];
+      let divergent = false;
+      if (targetRevs.length !== exported.revisions.length) {
+        divergent = true;
+      } else {
+        for (let i = 0; i < exported.revisions.length; i++) {
+          if (canon(targetRevs[i]?.payload) !== canon(exported.revisions[i]?.payload)) { divergent = true; break; }
+        }
       }
+      if (divergent) {
+        throw new Error(`RELOCATE-CONFLICT: target space '${intent.to_space}' already holds ${intent.memory_id} with DIVERGENT content — merging two independently-evolved chains would be historiography, not storage. operator reconciles per-item (memory_resolve_conflict or manual adjudication); this item is skipped, never merged`);
+      }
+      // convergent byte-identity: nothing to import — the chain is already there
     }
     // key mv: copy key bytes to target key tree (source copy shredded at tombstone time)
     source.relocationKeyCopyTo(intent.memory_id, intent.to_space);
