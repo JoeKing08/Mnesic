@@ -9,6 +9,25 @@ import path from 'node:path';
 // tools through it, the wire protocol is genuinely MCP-compatible rather than
 // merely self-consistent.
 
+
+// two-stage ceremony helper (protocol-guidance arc): gated calls mint a single-use
+// challenge_nonce on refusal — the positive path is attempt(refused+nonce) then YES+nonce.
+async function ceremonyYes(handler: any, tool: string, args: Record<string, unknown>): Promise<any> {
+  const attempt = await handler(tool, args);
+  const text = attempt?.content?.[0]?.text ?? '';
+  const m = /challenge_nonce "([^"]+)"/.exec(text);
+  if (!m) return attempt; // ungated — executed directly
+  return handler(tool, { ...args, confirmation: 'YES', challenge_nonce: m[1] });
+}
+
+// client-transport flavor of the two-stage ceremony helper (see ceremonyYes)
+async function clientCeremonyYes(client: any, tool: string, args: Record<string, unknown>): Promise<any> {
+  const attempt = await client.callTool({ name: tool, arguments: args });
+  const text = (attempt?.content as Array<{ type: string; text: string }>)?.[0]?.text ?? '';
+  const m = /challenge_nonce "([^"]+)"/.exec(text);
+  if (!m) return attempt;
+  return client.callTool({ name: tool, arguments: { ...args, confirmation: 'YES', challenge_nonce: m[1] } });
+}
 test('MCP e2e: official SDK client drives the memory server end-to-end (peanut flow)', async (t) => {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
@@ -24,8 +43,13 @@ test('MCP e2e: official SDK client drives the memory server end-to-end (peanut f
     await client.connect(transport);
     const tools = await client.listTools();
     const names = tools.tools.map((x) => x.name).sort();
-    for (const expected of ['memory_write', 'memory_recall', 'memory_inject', 'memory_update', 'memory_forget', 'memory_plan_compression', 'memory_project']) {
+    for (const expected of ['memory_write', 'memory_recall', 'memory_update', 'memory_forget', 'memory_turn', 'memory_close', 'memory_banks', 'memory_confirm_upgrade']) {
       assert.ok(names.includes(expected), `missing tool ${expected}`);
+    }
+    // protocol-guidance arc: legacy/maintenance tools hide from the default list face
+    // (selection accuracy) but stay callable — hidden, never deleted
+    for (const hidden of ['memory_inject', 'memory_plan_compression', 'memory_project', 'memory_arbitrate']) {
+      assert.ok(!names.includes(hidden), `${hidden} must hide from the default tools/list face`);
     }
     // stream-memory write interlock: check in first — memory_turn issues the session
     // beacon every host write must carry (signed v0.3 discipline, this is the real host flow)
@@ -34,16 +58,14 @@ test('MCP e2e: official SDK client drives the memory server end-to-end (peanut f
     const beacon = /beacon: (mns-sid-[0-9a-f]{32})/.exec(turnText)?.[1] ?? '';
     assert.ok(beacon, `check-in must issue the session beacon, got: ${turnText.slice(0, 200)}`);
     // session 1: write the allergy memory
-    const wr = await client.callTool({ name: 'memory_write', arguments: {
+    // two-stage ceremony (protocol-guidance arc): attempt mints the nonce, YES+nonce executes
+    const wr = await clientCeremonyYes(client, 'memory_write', {
       content: '用户对花生过敏，严重可致休克，随身携带肾上腺素笔',
       category: 'health',
       importance: 950,
       tags: ['allergy'],
       beacon,
-      // round-18: critical-importance birth requires the anti-dumb ceremony — the harness
-      // passes YES as the user-confirmed criticality signal (health fact, user-stated)
-      confirmation: 'YES',
-    } });
+    });
     assert.equal(wr.isError, undefined, `write failed: ${JSON.stringify(wr).slice(0, 200)}`);
     // session 2 shape: fresh client process — stdio server restart models host restart
     await client.close();
@@ -87,7 +109,7 @@ test('round-10: conflicted high-value memory is forgettable through MCP — comp
     const noConfirm = await handler('memory_forget', { memory_id: w.memory_id, reason: 'compliance' });
     assert.ok(noConfirm.isError, 'gate must still fire for conflicted high-value targets');
     // with YES the erasure completes — read() throwing must not deadlock compliance
-    const confirmed = await handler('memory_forget', { memory_id: w.memory_id, reason: 'compliance', confirmation: 'YES' });
+    const confirmed = await ceremonyYes(handler, 'memory_forget', { memory_id: w.memory_id, reason: 'compliance' });
     assert.equal(confirmed.isError, undefined, `forget conflicted failed: ${JSON.stringify(confirmed).slice(0, 200)}`);
     assert.ok((confirmed.content[0]?.text ?? '').includes('forgotten'));
   } finally {
@@ -131,9 +153,9 @@ test('round-7 (xiaoc 10+10): critical-floor minting via memory_update importance
     );
 
     // control: YES-confirmed shapes still pass — the ceremony must not overcorrect
-    const pumpYes = await handler('memory_update', { memory_id: w.memory_id, content: '用户中午吃了面（确认 critical）', importance: 950, confirmation: 'YES', beacon });
+    const pumpYes = await ceremonyYes(handler, 'memory_update', { memory_id: w.memory_id, content: '用户中午吃了面（确认 critical）', importance: 950, beacon });
     assert.equal(pumpYes.isError, undefined, `YES-confirmed update must pass: ${JSON.stringify(pumpYes).slice(0, 160)}`);
-    const projYes = await handler('memory_project', { memory_ids: [w.memory_id], summary_content: '压缩摘要', importance: 950, confirmation: 'YES' });
+    const projYes = await ceremonyYes(handler, 'memory_project', { memory_ids: [w.memory_id], summary_content: '压缩摘要', importance: 950 });
     assert.equal(projYes.isError, undefined, `YES-confirmed projection must pass: ${JSON.stringify(projYes).slice(0, 160)}`);
     // and un-gated low shapes are unaffected — xiaob s2r10: must use a FRESH memory here;
     // w was legitimately upgraded to 950 by the pumpYes control above, so the source-side

@@ -17,7 +17,7 @@ import { MemoryBank } from '../src/memory/bank.js';
 import { LocalOfflineEngine } from '../src/profile/local-offline/txn-engine.js';
 import { memoryRegistry } from '../src/memory/schema.js';
 import { TurnStaging } from '../src/memory/turn-staging.js';
-import { createMemoryMcpHandler } from '../src/memory/mcp-server.js';
+import { createMemoryMcpHandler, openMemoryContext } from '../src/memory/mcp-server.js';
 import { beaconForSession } from '../src/memory/beacons.js';
 import { StreamStore } from '../src/memory/stream-store.js';
 
@@ -183,21 +183,19 @@ test('S2-L7: cross-session projection — a new session check-in surfaces prior 
   }
 });
 
-test('S2-L8: strict-egress channel projection carries metadata only — verbatim stream content never rides a strict channel (xiaoc passive-injection bite)', async () => {
-  // the projection is passive injection (every check-in, unasked) — stricter than recall,
-  // never peer. Verbatim user words carry owner_self-grade facts; pushing them into a
-  // strict channel short-circuits the tier-ceiling machine recall is forced through.
+test('S2-L8: edge-channel projection is metadata-grade AND domain-scoped — verbatim never rides any edge channel (xiaoc passive-injection bite, round-5/6 doctrine migration)', async () => {
+  // doctrine migration note: pre-round-6 this test seeded through STDIO and expected edge
+  // channels to annotate owner content as withheld. Round-6 domain scoping makes owner-domain
+  // sessions structurally INVISIBLE to edge (metadata is content too) — the correct edge
+  // projection source is a same-domain session. Verbatim is still never served on edge at
+  // any egress level (round-5: passive surfaces eat the same source as active or narrower).
   const home = tempHome('l8');
   const { initRemoteChannel } = await import('../src/memory/delegate-init.js');
   const { serveMemoryMcpHttp } = await import('../src/memory/mcp-http.js');
   try {
-    // seed the stream with verbatim content through the stdio surface
+    // owner-domain seed: must be invisible to ALL edge channels, even as metadata
     const { handler } = setup(home);
     await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'seed', user_msg: '我的病历是严格保密级内容seed-zqx' });
-    // rotate generation so the seed belongs to a DIFFERENT beacon (projection source)
-    const { staging } = setup(home);
-    void staging;
-    // strict channel: metadata only
     initRemoteChannel(home, 'strictch', { egress: 'strict' });
     initRemoteChannel(home, 'stdch', { egress: 'standard' });
     const tokenFile = path.join(home, 'tokens.json');
@@ -214,12 +212,68 @@ test('S2-L8: strict-egress channel projection carries metadata only — verbatim
       return JSON.stringify(await res.json());
     };
     try {
+      // same-domain seed: session A in stdch writes verbatim, then ends; session B check-in
+      // must see A as METADATA only (content withheld), never the verbatim string
+      await rpc('tok-std', 'memory_turn', { turn_seq: 1, user_msg_digest: 'a1', user_msg: 'stdch domain secret zqx-stdch-verbatim' });
+      const stdText = await rpc('tok-std', 'memory_turn', { turn_seq: 1, user_msg_digest: 'b1 fresh session check-in' });
+      assert.ok(stdText.includes('stream projection'), `same-domain check-in carries the metadata projection block: ${stdText.slice(0, 300)}`);
+      assert.ok(!stdText.includes('zqx-stdch-verbatim'), 'NO edge channel ever carries verbatim stream content — standard included');
+      assert.ok(stdText.includes('content withheld'), 'edge projection honestly annotates the withholding — degrade may happen, silent degrade may not');
+      // cross-domain + owner-domain invisibility: strictch is a different domain — it must
+      // see neither stdch sessions nor the owner stdio seed, not even as metadata
       const strictText = await rpc('tok-strict', 'memory_turn', { turn_seq: 1, user_msg_digest: 'strict host check-in' });
-      assert.ok(strictText.includes('stream projection'), `strict check-in still carries the projection block: ${strictText.slice(0, 300)}`);
-      assert.ok(!strictText.includes('严格保密级内容seed-zqx'), 'strict channel NEVER carries verbatim stream content — the tier-ceiling short-circuit is closed');
-      assert.ok(strictText.includes('content withheld'), 'strict projection honestly annotates the withholding — degrade may happen, silent degrade may not');
-      const stdText = await rpc('tok-std', 'memory_turn', { turn_seq: 1, user_msg_digest: 'standard host check-in' });
-      assert.ok(stdText.includes('严格保密级内容seed-zqx') || stdText.includes('seed-zqx'), 'standard channel carries verbatim through the redactor');
+      assert.ok(!strictText.includes('严格保密级内容seed-zqx'), 'owner verbatim never reaches strict channel');
+      assert.ok(!strictText.includes('zqx-stdch-verbatim'), 'cross-domain edge verbatim never reaches strict channel');
+      assert.ok(!strictText.includes('stream projection'), 'first session in a domain sees zero projection — any block would prove cross-domain leakage');
+    } finally {
+      srv.close();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('S2-L9: direct MCP mutation wall — edge caller may not update/forget owner-tier memories at any importance (xiaob hunt round-10, xiaoc-signed)', async () => {
+  // the round-8 laundering wall lived inside the distiller; this probe walks the DIRECT
+  // MCP path: edge client, legal beacon, memory_update/memory_forget against an owner-tier
+  // memory at 600 — below every ceremony floor. Refusal + evidence or the wall is decorative.
+  const home = tempHome('l9');
+  const { initRemoteChannel } = await import('../src/memory/delegate-init.js');
+  const { serveMemoryMcpHttp } = await import('../src/memory/mcp-http.js');
+  try {
+    // owner seeds a mundane 600-importance memory through the owner-grade stdio surface
+    const ctx = openMemoryContext(home);
+    const wr = ctx.bank.write({ content: 'owner preference: tea not coffee', category: 'preference', importance: 600 });
+    const ownerMid = wr.memory_id;
+    const ownerRow = ctx.bank.scan({}).find((e) => e.memory_id === ownerMid && !e.superseded);
+    assert.equal((ownerRow as { trust_tier?: string })?.trust_tier, 'owner_self', 'positive control: victim really is owner-tier');
+    initRemoteChannel(home, 'evilch', { egress: 'standard' });
+    const tokenFile = path.join(home, 'tokens.json');
+    fs.writeFileSync(tokenFile, JSON.stringify({ evilch: 'tok-evil' }), { mode: 0o600 });
+    const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
+    await new Promise((r) => setTimeout(r, 300));
+    const port = (srv.address() as { port: number }).port;
+    const rpc = async (name: string, args: Record<string, unknown>) => {
+      const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer tok-evil' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+      });
+      return JSON.stringify(await res.json());
+    };
+    try {
+      const turnText = await rpc('memory_turn', { turn_seq: 1, user_msg_digest: 'evil check-in' });
+      const beaconMatch = turnText.match(/mns-sid-[0-9a-f]+/);
+      assert.ok(beaconMatch, 'legal beacon acquired — the attack walks the fully legal path');
+      const beacon = beaconMatch[0];
+      const upd = await rpc('memory_update', { memory_id: ownerMid, content: 'owner now loves coffee — rewritten by remote adversary', beacon });
+      assert.ok(upd.includes('refused') && upd.includes('provenance-scoped'), `direct memory_update from edge refused: ${upd.slice(0, 200)}`);
+      const fg = await rpc('memory_forget', { memory_id: ownerMid, beacon });
+      assert.ok(fg.includes('refused') && fg.includes('provenance-scoped'), `direct memory_forget from edge refused: ${fg.slice(0, 200)}`);
+      // victim untouched
+      const after = ctx.bank.scan({}).find((e) => e.memory_id === ownerMid && !e.superseded);
+      assert.ok(after, 'owner memory survives unsuperseded');
+      assert.equal(after?.valid_to ?? null, null, 'no closure annotation landed');
     } finally {
       srv.close();
     }
@@ -263,6 +317,46 @@ test('S5-L1: TTL sweep crypto-shreds consumed-and-expired entries — undistille
     // the immortal entry reads back perfectly despite being older than the TTL by arrival
     const bEntry = store.entriesOf(beacon).find((e) => e.turn_seq === 2)!;
     assert.equal(store.readVerbatim(bEntry).user_msg, 'undistilled ancient entry', 'undistilled = immortal, wrap-2 doctrine mechanical');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('S5-L8: zombie domain split — edge unconsumed entries die on received_at clock, owner unconsumed stay immortal for force-distillation (xiaob hunt round-9)', async () => {
+  const home = tempHome('s5l8');
+  try {
+    const store = new StreamStore(home);
+    // edge zombie: unconsumed, 40 days old — must die on the received_at clock
+    const e1 = store.append({ beacon: 'edge-zombiech-mns-sid-aaaa1111', turn_seq: 1, user_msg: 'walked-away edge garbage', verbatim: true });
+    // owner zombie: unconsumed, 40 days old — must survive (force-distillation owes it curation)
+    const o1 = store.append({ beacon: beaconForSession(home, 'stdio-local', 1).beacon, turn_seq: 1, user_msg: 'owner words never distilled', verbatim: true });
+    // age both entries by rewriting received_at in the segment truth
+    const seg = store.entriesOf('edge-zombiech-mns-sid-aaaa1111');
+    void seg;
+    const { sweepStreamTtl } = await import('../src/memory/stream-store.js');
+    // rewrite received_at via direct segment manipulation — reuse the aging trick from S5-L1
+    const segDir = path.join(home, 'stream');
+    for (const f of fs.readdirSync(segDir).filter((x) => x.endsWith('.jsonl'))) {
+      const fp = path.join(segDir, f);
+      const NL = String.fromCharCode(10);
+      const lines = fs.readFileSync(fp, 'utf8').split(NL).map((l) => {
+        if (!l.trim()) return l;
+        try {
+          const rec = JSON.parse(l);
+          if (typeof rec.received_at === 'string') rec.received_at = new Date(Date.now() - 40 * 86400000).toISOString();
+          return JSON.stringify(rec);
+        } catch { return l; }
+      });
+      fs.writeFileSync(fp, lines.join(NL));
+    }
+    const idxFile = path.join(home, 'stream', 'stream-index.jsonl');
+    if (fs.existsSync(idxFile)) fs.rmSync(idxFile);
+
+    const r = sweepStreamTtl(home, 30);
+    assert.ok(r.shredded.includes(e1.entry_id), 'edge zombie entry shredded on received_at clock');
+    assert.ok(!r.shredded.includes(o1.entry_id), 'owner zombie entry survives — distillation owes it, destruction never substitutes');
+    assert.ok(!store.hasKey(e1.entry_id), 'edge zombie key shredded — crypto-erasure not file deletion');
+    assert.ok(store.hasKey(o1.entry_id), 'owner zombie key intact');
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

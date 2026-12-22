@@ -131,3 +131,72 @@ test('activation halts on waterline ledger chain discontinuity — wrong-chain v
   assert.equal(report.activated.length, 0, 'halted — nothing activates against a broken chain');
   assert.ok(report.notes.some((n) => n.includes('discontinuity')));
 });
+
+// xiaoc hunt round-2 execution: signed requirement "pull cursor/dedup state must survive
+// restart" — mechanism existed (waterline ledger rehydration at construction) but no probe
+// ever ignited the restart surface with a deliberate retransmission. A reincarnated receiver
+// over the same homeDir IS the restart semantics: every anti-replay bit of state is
+// file-derived or the design is a lie.
+test('restart replay: reincarnated receiver absorbs retransmitted batch — zero re-delivery, zero re-acceptance', () => {
+  const src = homeOf('rr-src');
+  writeBank(src, ['restart persistence alpha', 'restart persistence beta']);
+  const dst = homeOf('rr-dst');
+  const sender = new ReplicationSender(spaceRoot(src), 'bank', 'dev_sender');
+  const wire = decodeFrames(sender.emitPending(new Map(), new Set()).map(encodeFrame).join('')).frames;
+  assert.ok(wire.length > 0, 'fixture emits frames');
+
+  const first = new ReplicationReceiver(dst).ingest(wire);
+  assert.ok(first.completed_artifacts.length >= 1, 'first incarnation completes deliveries');
+
+  // restart: same wire retransmitted (idempotent resend is doctrine) into a REINCARNATED
+  // receiver — if any dedup state lived only in dead-process memory, artifacts complete twice
+  const second = new ReplicationReceiver(dst).ingest(wire);
+  assert.equal(second.completed_artifacts.length, 0,
+    'restart-surviving waterline absorbs the retransmission — nothing completes twice');
+  // unsealed shards re-accept their announce — growing-shard re-advertisement is doctrine
+  // (MEDIUM-9): the waterline absorbs redelivered BYTES at range level, completion never refires
+  assert.equal(second.conflicts.length, 0, 'identical retransmission produces zero conflict evidence');
+
+  fs.rmSync(src, { recursive: true, force: true });
+  fs.rmSync(dst, { recursive: true, force: true });
+});
+
+// xiaoc hunt round-3 signed closure: the recovery ritual must be probe-locked, not just
+// documented — corrupt ledger halts activation; sanctioned reset (delete ledger) cold-starts
+// the receiver, retransmission re-delivers, re-activation is idempotent.
+test('recovery ritual: corrupt-ledger halt lifts through sanctioned reset — repull and idempotent re-consume', () => {
+  const src = homeOf('rec-src');
+  const srcEngine = writeBank(src, ['recovery ritual omega fact']);
+  const dst = homeOf('rec-dst');
+  pipe(src, dst);
+  pinTrustedDeviceKey(dst, {
+    device_id: srcEngine.identity.device_id,
+    namespace_id: 'memory',
+    space_id: 'bank',
+    public_key_spki_b64: srcEngine.identity.public_key_spki_b64,
+    status: 'active',
+    note: 'test: recovery ritual pin',
+  } as Parameters<typeof pinTrustedDeviceKey>[1]);
+  const dstEngine = new LocalOfflineEngine({ homeDir: dst, registry: memoryRegistry() });
+  const first = runActivationScan(dst, dstEngine);
+  assert.equal(first.ledger_chain_ok, true, 'clean ledger activates');
+  try {
+    // corruption: chain discontinuity halts activation loud
+    const ledgerPath = path.join(dst, 'rep-waterline-ledger.jsonl');
+    fs.appendFileSync(ledgerPath, JSON.stringify({ v: 2, artifact_path: 'x', offset: 1, bytes_sha256: 'y', prev_hash: 'WRONG', chain_hash: 'z' }) + '\n');
+    const halted = runActivationScan(dst, dstEngine);
+    assert.equal(halted.ledger_chain_ok, false, 'corruption halts the trust-grade consumer');
+    assert.ok(halted.notes.some((n) => n.includes('RECOVERY RITUAL')), 'halt carries the sanctioned recovery path in-text');
+    // the ritual: delete the ledger (forensics preserved in real operations), cold restart,
+    // retransmission re-delivers, activation re-consumes without corruption
+    fs.rmSync(ledgerPath, { force: true });
+    const repipe = pipe(src, dst);
+    assert.ok(repipe.completed_artifacts.length >= 1, 'post-reset retransmission completes again');
+    const recovered = runActivationScan(dst, dstEngine);
+    assert.equal(recovered.ledger_chain_ok, true, 'reset ledger chain-verifies clean');
+    assert.ok(!recovered.notes.some((n) => n.includes('halted')), 'halt lifted through the ritual');
+  } finally {
+    fs.rmSync(src, { recursive: true, force: true });
+    fs.rmSync(dst, { recursive: true, force: true });
+  }
+});

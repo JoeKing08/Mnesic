@@ -15,6 +15,16 @@ function tempHome(label: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `mns-memvert-${label}-`));
 }
 
+
+// two-stage ceremony helper (protocol-guidance arc): gated calls mint a single-use
+// challenge_nonce on refusal — the positive path is attempt(refused+nonce) then YES+nonce.
+async function ceremonyYes(handler: any, tool: string, args: Record<string, unknown>): Promise<any> {
+  const attempt = await handler(tool, args);
+  const text = attempt?.content?.[0]?.text ?? '';
+  const m = /challenge_nonce "([^"]+)"/.exec(text);
+  if (!m) return attempt; // ungated — executed directly
+  return handler(tool, { ...args, confirmation: 'YES', challenge_nonce: m[1] });
+}
 test('peanut test end-to-end over the real MemoryBank: write in one process shape, passive injection in a fresh one', () => {
   const home = tempHome('peanut');
   try {
@@ -70,7 +80,7 @@ test('MCP handler over real bank: write/inject/recall round-trip', async () => {
   const home = tempHome('mcp');
   try {
     const handler = createMemoryMcpHandler(openMemoryBank(home));
-    const write = await handler('memory_write', { content: '用户对花生过敏', category: 'health', importance: 950, confirmation: 'YES' });
+    const write = await ceremonyYes(handler, 'memory_write', { content: '用户对花生过敏', category: 'health', importance: 950 });
     assert.match(write.content[0].text, /^stored /);
     const inject = await handler('memory_inject', { input: '这个菜里有花生酱，我能吃吗' });
     assert.match(inject.content[0].text, /花生过敏/);
@@ -381,7 +391,7 @@ test('round-9: memory_forget governance — high-value memories require YES conf
   try {
     const handler = createMemoryMcpHandler(openMemoryBank(home));
     // high-importance write — owner_self tier (no delegation configured in this home)
-    const wr = await handler('memory_write', { content: 'critical medical fact', category: 'health', importance: 950, confirmation: 'YES' });
+    const wr = await ceremonyYes(handler, 'memory_write', { content: 'critical medical fact', category: 'health', importance: 950 });
     const mid = /stored (mem[A-Za-z0-9_-]+)/.exec(wr.content[0]?.text ?? '')?.[1] ?? '';
     assert.ok(mid, 'write returned an id');
     // bare forget must be REFUSED for high-value memory
@@ -395,7 +405,7 @@ test('round-9: memory_forget governance — high-value memories require YES conf
     const lower = await handler('memory_forget', { memory_id: mid, reason: 'x', confirmation: 'yes' });
     assert.equal(lower.isError, true, 'lowercase yes means NO');
     // exact YES completes the erasure
-    const yes = await handler('memory_forget', { memory_id: mid, reason: 'user confirmed erasure', confirmation: 'YES' });
+    const yes = await ceremonyYes(handler, 'memory_forget', { memory_id: mid, reason: 'user confirmed erasure' });
     assert.equal(yes.isError, undefined, 'YES-confirmed forget succeeds');
     // trivia (low importance) forgets without ceremony
     const wr2 = await handler('memory_write', { content: 'trivial lunch note', category: 'fact', importance: 200 });
@@ -411,7 +421,7 @@ test('round-17: memory_update governance — high-value memories require YES con
   const home = tempHome('updgate');
   try {
     const handler = createMemoryMcpHandler(openMemoryBank(home));
-    const wr = await handler('memory_write', { content: 'confirmed critical fact', category: 'health', importance: 950, confirmation: 'YES' });
+    const wr = await ceremonyYes(handler, 'memory_write', { content: 'confirmed critical fact', category: 'health', importance: 950 });
     const mid = /stored (mem[A-Za-z0-9_-]+)/.exec(wr.content[0]?.text ?? '')?.[1] ?? '';
     assert.ok(mid, 'write returned an id');
     // bare update must be REFUSED — content replacement bypasses the confirmation ceremony
@@ -422,7 +432,7 @@ test('round-17: memory_update governance — high-value memories require YES con
     assert.ok((recall.content[0]?.text ?? '').includes('confirmed critical fact'), 'refused update leaves content intact');
     assert.ok(!(recall.content[0]?.text ?? '').includes('substituted'), 'substitution must not have landed');
     // exact YES completes the revision
-    const yes = await handler('memory_update', { memory_id: mid, content: 'user-approved revision', confirmation: 'YES' });
+    const yes = await ceremonyYes(handler, 'memory_update', { memory_id: mid, content: 'user-approved revision' });
     assert.equal(yes.isError, undefined, 'YES-confirmed update succeeds');
     // trivia updates freely
     const wr2 = await handler('memory_write', { content: 'trivial note', category: 'fact', importance: 200 });
@@ -452,7 +462,7 @@ test('round-18 CRITICAL: birth-side ceremony bypass — self-awarded importance 
       assert.ok(r.isError, `confirmation '${bad}' must mean NO`);
     }
     // exact uppercase YES passes — the user explicitly confirmed criticality
-    const yes = await handler('memory_write', { content: 'user-confirmed critical allergy', category: 'health', importance: 950, confirmation: 'YES', beacon });
+    const yes = await ceremonyYes(handler, 'memory_write', { content: 'user-confirmed critical allergy', category: 'health', importance: 950, beacon });
     assert.ok(!yes.isError, 'exact YES must pass');
     // below the floor needs no ceremony — ordinary memories are ungated
     const ordinary = await handler('memory_write', { content: 'lunch preference', category: 'preference', importance: 849, beacon });
@@ -552,10 +562,9 @@ test('memory_project must refuse ceremony-governed/high-importance sources witho
     });
     assert.equal(proj.isError, true, `critical memory compressed without ceremony — lossy substitution of ratified verbatim: ${proj.content[0].text}`);
     // control: the YES ceremony path exists for genuinely ratified compression
-    const projYes = await handler('memory_project', {
+    const projYes = await ceremonyYes(handler, 'memory_project', {
       memory_ids: [critical.memory_id],
       summary_content: '用户有花生过敏史（详述见原件）',
-      confirmation: 'YES',
     });
     assert.notEqual(projYes.isError, true, 'YES-ceremonied compression of a critical source must remain possible — the gate is ceremony, never prohibition');
   } finally {
@@ -603,4 +612,26 @@ test('campaign-2 round-18: postdated recorded_at buys no freshness — manipulat
     0,
     'in-window clock drift is honest error, same freshness treatment',
   );
+});
+
+// xiaob hunt round-6 / xiaoc-signed probe lock: ceremony fingerprints bind the FULL safety
+// payload — same content+importance with category stripped MUST re-challenge, or approval
+// of a high-protection shape becomes a license for its downgraded twin.
+test('ceremony fingerprint binds category: protection-strip retry re-challenges', async () => {
+  const h = tempHome('cerfpcat');
+  const handler = createMemoryMcpHandler(openMemoryBank(h));
+  // initial critical write attempt with secret category — refused, nonce minted
+  const first = await handler('memory_write', { content: 'ceremony-binding probe content', importance: 900, category: 'secret' });
+  const t1 = first?.content?.[0]?.text ?? '';
+  const m = /challenge_nonce "([^"]+)"/.exec(t1);
+  assert.ok(m, `critical write must mint a challenge nonce: ${t1.slice(0, 200)}`);
+  // retry with SAME content+importance but category downgraded — fingerprint must differ
+  const stripped = await handler('memory_write', { content: 'ceremony-binding probe content', importance: 900, category: 'preference', confirmation: 'YES', challenge_nonce: m[1] });
+  const t2 = stripped?.content?.[0]?.text ?? '';
+  assert.equal(stripped.isError, true, 'category-stripped retry must NOT pass on the original approval');
+  assert.ok(/challenge_nonce/.test(t2), 'protection-strip is a NEW action requiring its own challenge — the approval binds the full payload');
+  // control: byte-identical retry DOES pass with the original nonce (legitimate retry exempt)
+  const legit = await handler('memory_write', { content: 'ceremony-binding probe content', importance: 900, category: 'secret', confirmation: 'YES', challenge_nonce: m[1] });
+  assert.notEqual(legit.isError, true, 'byte-identical approved retry passes — zero cost for honest actors');
+  fs.rmSync(h, { recursive: true, force: true });
 });

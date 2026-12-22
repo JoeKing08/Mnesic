@@ -142,3 +142,32 @@ test('S1-L7 idempotency anchor: duplicate (beacon,turn_seq) returns first entry,
   assert.notEqual(next.entry_id, first.entry_id);
   assert.equal(s.entriesOf('mns-sid-idem1').length, 2);
 });
+
+// xiaob hunt round-1 probe lock: (beacon, turn_seq) idempotency must be content-aware —
+// byte-identical is a replay, divergent content is collision EVIDENCE preserved in the
+// collision ledger, never silently swallowed (multi-tab shared-process session fusion).
+test('collision verdict: identical retry is replay, divergent same-seq is preserved collision evidence', () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-coll-'));
+  try {
+    const store = new StreamStore(h);
+    const a = store.appendWithVerdict({ beacon: 'bc-test', turn_seq: 3, user_msg: 'conversation A turn three', verbatim: true });
+    assert.equal(a.outcome, 'minted');
+    const replay = store.appendWithVerdict({ beacon: 'bc-test', turn_seq: 3, user_msg: 'conversation A turn three', verbatim: true });
+    assert.equal(replay.outcome, 'replay', 'byte-identical retry is an honest replay');
+    assert.equal(replay.entry.entry_id, a.entry.entry_id, 'replay returns the original entry');
+    const coll = store.appendWithVerdict({ beacon: 'bc-test', turn_seq: 3, user_msg: 'conversation B completely different turn three', verbatim: true });
+    assert.equal(coll.outcome, 'collision', 'divergent same-seq content is collision evidence, never a silent drop');
+    // victim transcript uncontaminated
+    const mainEntries = store.entriesOf('bc-test').filter((e) => e.turn_seq === 3);
+    assert.equal(mainEntries.length, 1, 'main stream holds exactly the first conversation turn');
+    // collision ledger holds the loser whole
+    const collEntries = store.entriesOf('bc-test--collision');
+    assert.equal(collEntries.length, 1, 'collision ledger preserves the divergent turn');
+    assert.equal(collEntries[0].entry_id, coll.entry.entry_id);
+    // and the loser's bytes are decryptable-readable (evidence is not a black box)
+    const fresh = new StreamStore(h);
+    assert.equal(fresh.entriesOf('bc-test--collision').length, 1, 'collision ledger survives store reincarnation (durable)');
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});

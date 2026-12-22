@@ -197,3 +197,32 @@ test('C5-2: absorbed ack batches are collectible — transient witness evidence 
     fs.rmSync(h, { recursive: true, force: true });
   }
 });
+
+// xiaoc hunt round-3 signed closure probes: compaction is a scheduled rebuild — semantics
+// equivalent across the rebuild, and a crash mid-compaction is never worse than the original.
+test('waterline compaction: semantics equivalent across rebuild, garbage temp file never contaminates', () => {
+  const h = home('compact');
+  try {
+    // build a ledger with real waterline history: multiple advances per artifact
+    const receiver = new ReplicationReceiver(h, { deviceId: 'devR' });
+    const framesFor = (artifact: string, device: string, len: number, seal?: string) => ([
+      { op: 'REP_ANNOUNCE', artifact_path: artifact, kind: 'memory', device_id: device, declared_len: len, ...(seal ? { seal_sha256: seal } : {}) } as never,
+      { op: 'REP_BYTES', artifact_path: artifact, device_id: device, offset: 0, len, bytes_b64: Buffer.alloc(len, 65).toString('base64') } as never,
+    ]);
+    receiver.ingest(framesFor('presence/x.seg1.jsonl', 'devS', 100));
+    const before = receiver.getWaterlines().get('presence/x.seg1.jsonl');
+    assert.ok((before ?? 0) > 0, 'waterline advanced before compaction');
+    receiver.compactLedger();
+    // equivalence: reincarnated receiver reads the compacted ledger, same waterlines
+    const reincarnated = new ReplicationReceiver(h, { deviceId: 'devR' });
+    assert.equal(reincarnated.getWaterlines().get('presence/x.seg1.jsonl'), before, 'compaction preserves waterline semantics exactly');
+    assert.equal(reincarnated.isFailClosed(), false, 'compacted ledger chain-verifies clean');
+    // crash facet: a half-written/garbage temp file lying beside the ledger is inert
+    fs.writeFileSync(path.join(h, 'rep-waterline-ledger.jsonl.compact-tmp'), 'HALF-WRITTEN-GARBAGE');
+    const afterCrash = new ReplicationReceiver(h, { deviceId: 'devR' });
+    assert.equal(afterCrash.getWaterlines().get('presence/x.seg1.jsonl'), before, 'garbage temp never contaminates the live ledger');
+    assert.equal(afterCrash.isFailClosed(), false);
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});

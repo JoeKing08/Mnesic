@@ -72,3 +72,57 @@ generation: 纲领蜕变 capstone——本文是**实现总结**不是纲领。�
 ---
 
 蜕变注：本总结的活纲领是 probe 套件本身。**删除或弱化 probe 等同于修改纲领**——删测试须同 commit 说明理由（CI 规格高于代码修改）。泛化声明越界即本文自身犯它要治的病，措辞锚定 probe 实际覆盖是强制纪律——且是唯一一处 lint 无法自验的条款，承认它。
+
+## Appendix: in-memory registry eternal-growth census (xiaob hunt round-3, xiaoc-signed)
+
+Every in-memory registry MUST answer "what is its TTL/bound" at review time. Current table:
+
+| registry | key space | bound / TTL | status |
+|---|---|---|---|
+| sessionTokens / sessionTargets | per-conversation | 24h lazy sweep on insert (amortized O(1), no timer failure surface) | closed round-3 |
+| ceremonyNonces | per-challenge | 200-entry cap + 5min expiry | already bounded |
+| embedCacheKeyMemo | per-homeDir | key space inherently bounded (device count) | by construction |
+| distillationInFlight | in-flight bucket keys | transient — removed on completion | by construction |
+| scanIndexParseCache / segmentTurnCache | per-segment-file | size-invalidation; bounded by file count | by construction |
+| beacons ledgerCaches | per-homeDir | bounded by device count | by construction |
+| harvestSessions | per-harvest-ceremony | no TTL — ceremonies rare but unbounded in principle | open debt (small) |
+
+**TTL rationale for session records (24h):** zombie-forensics need is hour-scale operator
+diagnosis of cross-session incidents; the birthFp replay window is 60s and the fracture
+boundary is IDLE_MS — both orders of magnitude below. Expiry therefore costs only the
+settled-vs-foreign zombie classification granularity, which has no consumer: unknown tokens
+segregate into the zombie bucket identically loud. Sweep is lazy (insert-triggered,
+amortized O(1)) rather than timer-based — a dead timer would silently restore unboundedness.
+
+
+## 狩猎二十轮立法补编（2026-12-22 封刀批）
+
+### delegation 证书生命周期（round-9/10）
+- expires_at 在签名体内、write-time 强制执行；默认永不是**选择不是缺省**——签发时必须显式论证为什么这张证可以不死
+- 吊销即死亡且全域死：mns revoke-key 签发 DeviceTrustTransition 走既有信任管道，sync 载运，对端 admit 机械应用。forward-only 不可撤销——反撤销会复活妥协窗口内的全部签名
+- operator 心智模型条：CLI 输出必须标注传播语义；局部机制全域误解=系统性谎言
+- mutation 权威是 provenance-scoped：remote 信道可 mutate 仅 remote_delegated 级记忆，owner 级内容任何 importance 下免疫。墙在 MCP 工具面（memory_update/memory_forget），蒸馏器内墙是深防二层。**跨域必死是教义，同域限量是保险**——保险可以是速率概念，教义不能是
+
+### stream TTL 僵尸分治（round-9）
+- edge 僵尸（未消费+会话死）：骑 received_at 钟，30d 密钥级销毁。remote 内容丧失可承担——它不是 owner 记忆主权；强制蒸馏走人垃圾=把垃圾策展进 bank
+- owner 僵尸：hourly force-recovery 走 continuation 管道蒸馏，consumption 钟正常起。storage-losslessness 不破——owner 的话一字不白死
+
+### label 发放警告（round-6/7）
+label 粒度即信任边界粒度，**label 一旦发出不可细分**——已发 label 内的用户无法事后剥离。运营者发证前的必读物
+
+### 层级语义否决（round-7）
+label 字符集允许连字符，前缀匹配是假墙；机制不解释层级——alice 与 alice-x 是平级不同主体，exact-core equality 是唯一合法匹配
+
+### 赛制家训候选（入档）
+1. 修复必须消费已有管道——绕过管道的修复是在管道旁边再建一条影子
+2. probe 通过只证明 probe 测的东西；文档承诺必须另行审计（probe-as-witness-not-guard）
+3. 缺一只手机制不存在——机制在代码深处在场但 operator 无动词，等于对唯一有权使用它的人不存在
+4. 被动面消费的内容源必须与主动面同源或更窄
+
+### 未闭合 blocking debts（封刀批诚实清单）
+1. **多记忆库 read-side visibility 边界**（小B round-7 攻击，小C签署+三锁）：edge recall 当前全域可查——复制路由控制的传播面被在线查询侧门架空。处方已签：visibility 字段+operator级变更仪式+审计轨+probe edge 不可达。**签署未实现=本届狩猎最大欠账**，blocking 级
+2. mutation-acl 数据驱动化：provenance 免疫逻辑硬编码在工具面/distiller，应条目自携可变域
+3. P-LAUNDER 正对照（remote_delegated 目标确实可关）需 delegation 签署写入 harness 件
+4. vacuum-green 普查立项：assertion 在机制不点火时平凡为真的存量未知
+5. operator 告警面：碰撞取证制品 30d 倒计时已启动，读者未出生
+6. stdio token 化+宿主进程隔离实证矩阵（联合立项）

@@ -1001,6 +1001,45 @@ export class ReplicationReceiver {
     this.loadLedger();
   }
 
+  /** xiaoc hunt round-3 signed closure: the ledger is append-only UNBOUNDED without this —
+   *  startup rehydration cost grew with lifetime replication volume (eternal-growth family).
+   *  Compaction IS a scheduled rebuild: fold to the latest entry per artifact (tombstones
+   *  drop their artifact entirely), re-chain from genesis preserving each entry's original
+   *  semantic fields. Temp-file + atomic rename: a crash mid-compaction leaves either the
+   *  old ledger intact or the new one whole — never a half-written ledger (the temp file
+   *  is ignored by loadLedger regardless of its state). */
+  compactLedger(): void {
+    const latest = new Map<string, WaterlineEntry>();
+    try {
+      const raw = fs.readFileSync(this.ledgerPath, 'utf8');
+      for (const line of raw.split('\n').filter((l) => l.trim().length > 0)) {
+        try {
+          const e = JSON.parse(line) as WaterlineEntry;
+          if (e.tombstone === true) latest.delete(e.artifact_path);
+          else latest.set(e.artifact_path, e);
+        } catch { /* malformed — compaction rewrites clean entries only */ }
+      }
+    } catch { return; /* no ledger, nothing to compact */ }
+    let tail = 'genesis';
+    const out: string[] = [];
+    for (const e of [...latest.values()].sort((a, b) => a.artifact_path.localeCompare(b.artifact_path))) {
+      const entry: WaterlineEntry = { ...e, prev_hash: tail, chain_hash: '', at: new Date().toISOString() };
+      entry.chain_hash = crypto
+        .createHash('sha256')
+        .update(`${entry.artifact_path}:${entry.offset}:${entry.bytes_sha256}:${entry.prev_hash}:W`)
+        .digest('hex');
+      tail = entry.chain_hash;
+      out.push(JSON.stringify(entry));
+    }
+    const tmp = this.ledgerPath + '.compact-tmp';
+    fs.writeFileSync(tmp, out.join('\n') + (out.length > 0 ? '\n' : ''), { mode: 0o600 });
+    const fd = fs.openSync(tmp, 'r+');
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, this.ledgerPath);
+    this.ledgerTail = tail;
+    this.loadLedger();
+  }
+
   private loadLedger(): void {
     this.waterlines.clear();
     // corruption-anywhere invalidates everything: entries commit to live state only
@@ -1041,6 +1080,16 @@ export class ReplicationReceiver {
       this.ledgerTail = 'genesis';
     }
     this.waterlines = pendingOffsets;
+    // compaction trigger: the scan we just paid is the only line-count witness we need —
+    // zero extra cost on the hot path. Threshold is generous: compaction itself is O(n),
+    // the trigger merely bounds how large n can grow before the next rebuild.
+    if (clean && exists) {
+      try {
+        const lines = fs.readFileSync(this.ledgerPath, 'utf8').split('\n').filter((l) => l.trim().length > 0).length;
+        const cap = Number(process.env.MNS_WATERLINE_COMPACT_LINES ?? 5000) || 5000;
+        if (lines > cap) this.compactLedger();
+      } catch { /* compaction is an optimization — its failure never blocks loading */ }
+    }
   }
 
   getWaterlines(): ReadonlyMap<string, number> {
@@ -1358,6 +1407,22 @@ export class ReplicationReceiver {
               );
             } catch { /* audit rail failure never kills ingestion — the rejection itself already landed */ }
             continue;
+          }
+        }
+        // xiaoc hunt round-2 harvest: restart-replay absorption. Pre-restart completion is
+        // mechanically evidenced three ways at once — sealed announce, ledger waterline at
+        // full declared length, migrated bytes physically present (inbox or activated).
+        // All three holding means this retransmission is pure noise: absorbing it HERE keeps
+        // completion a once-per-artifact event across restarts. Unsealed growing shards never
+        // match (declared_len outruns the waterline by design) so incremental replication is
+        // untouched. Consume-then-delete resurrection is a separate doctrine question (debt).
+        if (frame.seal_sha256) {
+          const water0 = this.waterlines.get(frame.artifact_path) ?? 0;
+          if (water0 >= frame.declared_len) {
+            const digest0 = crypto.createHash('sha256').update(frame.artifact_path).digest('hex').slice(0, 32);
+            const migrated0 = fs.existsSync(this.inboxPath(frame.artifact_path))
+              || fs.existsSync(path.join(this.homeDir, 'rep-activated', digest0));
+            if (migrated0) continue;
           }
         }
         const existing = this.state.get(frame.artifact_path);

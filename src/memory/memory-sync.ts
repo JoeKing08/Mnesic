@@ -111,7 +111,8 @@ function warnStaleObligations(homeDir: string): void {
   }
 }
 
-import { pinTrustedDeviceKey, canonicalObjectHash, verifyCanonicalObjectSignature, loadOrCreateDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
+import { pinTrustedDeviceKey, canonicalObjectHash, verifyCanonicalObjectSignature, loadOrCreateDeviceIdentity, loadTrustedDeviceKeys, saveTrustedDeviceKeys } from '../profile/local-offline/crypto-keys.js';
+import { issueTrustTransition } from '../profile/local-offline/trust-evidence.js';
 import { pinTrustedAdminRoot } from '../profile/local-offline/trust-evidence.js';
 import type { WrappedMemoryKey } from './keywrap.js';
 import { memoryAfterCycleFactory } from './after-cycle.js';
@@ -146,7 +147,7 @@ async function main(): Promise<void> {
     console.log('usage: mns sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt', 'split', 'merge', 'verify-split', 'retire', 'unretire', 'invite', 'pair', 'pair-complete', 'cluster-serve', 'cluster-status'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt', 'split', 'merge', 'verify-split', 'retire', 'unretire', 'invite', 'pair', 'pair-complete', 'cluster-serve', 'cluster-status', 'revoke-key'].includes(verb)) fail(`unknown verb: ${verb}`);
   // wave-8: stale wrap-destruction obligations print on every invocation — the warning
   // surface is mechanical, closure remains the operator's ritual (export-clean).
   warnStaleObligations(home);
@@ -1032,6 +1033,44 @@ async function main(): Promise<void> {
       }
     }
     console.log(JSON.stringify({ ...report, key_import: keyReport, forget_erasure_shredded: shreddedKeys, wraps_destroyed: wrapsDestroyed }, null, 2));
+    return;
+  }
+
+  if (verb === 'revoke-key') {
+    // xiaoc hunt round-9/round-10 composite: delegation certificates are bearer credentials —
+    // death needs an operator path AND the death must propagate. First draft flipped the local
+    // registry only (local death, fleet alive — xiaoc's round-10 kill shot); the corrected
+    // shape emits a signed DeviceTrustTransition through the existing pipeline: sync packages
+    // carry it, admitTrustEvidence applies it on every peer, epoch ordering makes it
+    // forward-only fleet-wide. Un-revoking stays impossible — resurrection would reanimate
+    // everything signed during the compromise window.
+    const devId = arg(args, 'device-id') ?? fail('revoke-key requires --device-id <id>');
+    const reg = loadTrustedDeviceKeys(home);
+    const targets = reg.keys.filter((k) => k.device_id === devId && k.status === 'active');
+    if (targets.length === 0) fail(`no active trusted key for device ${devId} — nothing to revoke (already revoked/retired or never pinned)`);
+    const identity = loadOrCreateDeviceIdentity(home);
+    for (const k of targets) {
+      issueTrustTransition({
+        homeDir: home,
+        identity,
+        namespaceId: k.namespace_id,
+        spaceId: k.space_id ?? 'bank',
+        subjectDeviceId: k.device_id,
+        subjectPublicKeySpkiB64: k.public_key_spki_b64,
+        transition: 'revoke',
+        toStatus: 'revoked',
+        reason: arg(args, 'reason') ?? 'operator revocation via mns revoke-key',
+      });
+    }
+    // apply locally immediately (the transition evidence is the truth; the registry flip is
+    // its projection — same path peers will take at admit time)
+    for (const k of reg.keys) {
+      if (k.device_id === devId && k.status === 'active') {
+        (k as { status: string }).status = 'revoked';
+      }
+    }
+    saveTrustedDeviceKeys(home, reg);
+    console.log(JSON.stringify({ revoked: targets.length, device_id: devId, propagation: 'signed trust-transition emitted — sync carries revocation fleet-wide; forward-only, irreversible by design' }, null, 2));
     return;
   }
 

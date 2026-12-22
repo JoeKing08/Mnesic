@@ -295,6 +295,14 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
     if (target.importance >= 850) return false;
     const tierEvidence = target as { trust_tier?: string; downgraded_from?: string };
     if (tierEvidence.trust_tier === 'human_authority' || tierEvidence.downgraded_from === 'human_authority') return false;
+    // xiaoc hunt round-8 (the laundering machine's true valve): a distillation signed under
+    // a DELEGATED identity rides adversarial-grade input — its close/update authority must
+    // be provenance-scoped. Delegated extraction may mutate ONLY memories that are themselves
+    // remote_delegated tier; owner_self/device-verified content is immune regardless of
+    // importance. Otherwise a remote user plants text that laundering-updates the owner's
+    // bank — cross-domain mutation authority with zero ceremony.
+    const isRemoteChannel = ((options.delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class === 'remote-mcp');
+    if (isRemoteChannel && tierEvidence.trust_tier !== 'remote_delegated') return false;
     return true;
   };
   const mutationCount = candidates.filter(executableMutation).length;
@@ -349,6 +357,15 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
       const targetTierEvidence = target as { trust_tier?: string; downgraded_from?: string };
       if (targetTierEvidence.trust_tier === 'human_authority' || targetTierEvidence.downgraded_from === 'human_authority') {
         result.rejected.push({ content: (c.target_id ?? '').slice(0, 60), reason: `${c.action} refused — target chain is ceremony-governed (trust human_authority, current or historical); batch inference never invalidates ratified facts` });
+        continue;
+      }
+      // xiaoc hunt round-8 execution wall (the counting wall alone would be decorative):
+      // remote-channel distillation rides adversarial-grade input — mutation authority is
+      // provenance-scoped, owner-tier memories immune at ANY importance. A remote user
+      // planting "the user no longer…" must hit mechanism, never discretion.
+      const execRemote = ((options.delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class === 'remote-mcp');
+      if (execRemote && targetTierEvidence.trust_tier !== 'remote_delegated') {
+        result.rejected.push({ content: (c.target_id ?? '').slice(0, 60), reason: `${c.action} refused — remote-channel extraction may mutate only remote_delegated-tier memories; owner-tier content is immune at any importance (trust-laundering wall)` });
         continue;
       }
       try {
@@ -412,7 +429,13 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
         // recall-shadowing machine. Attacker plants near-duplicate -> dup-update -> new low-weight
         // entry + supersedes -> original memory vanishes from recall = suppression+replacement in
         // one move. Real merge is the operator human ceremony's power, never the distiller's.
-        if (dup.importance > 500) {
+        // xiaoc hunt round-8 second valve: the dedupe-update door. Provenance scoping must
+        // hold here too — remote-channel extraction merging INTO an owner-tier memory via
+        // dup-update is the same laundering in a quieter costume. Degrade to coexistence:
+        // the facts sit side by side, merge remains the operator ceremony's power.
+        const dupTier = (dup as { trust_tier?: string }).trust_tier;
+        const dupRemote = ((options.delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class === 'remote-mcp');
+        if (dup.importance > 500 || (dupRemote && dupTier !== 'remote_delegated')) {
           const w = bank.write({
             content: c.content,
             category: c.category,

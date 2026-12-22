@@ -298,6 +298,56 @@ export class StreamStore {
    * minting a new one, so network-retry is safe. The scan surface is the beacon's
    * own segment, bounded by the rotation discipline.
    */
+  /** xiaob hunt round-1 harvest (xiaoc-signed): the (beacon, turn_seq) idempotency anchor
+   * was content-blind — on shared-beacon channels (multi-tab stdio hosts) two DIFFERENT
+   * conversations counting from 1 collide on every turn number, and the later turn was
+   * silently swallowed as a "replay". Verdict shape: byte-identical truly is a replay;
+   * divergent content is COLLISION EVIDENCE — preserved durable in a sibling collision
+   * segment (never dropped, never interleaved into the victim transcript). */
+  appendWithVerdict(input: StreamEntryInput): { entry: StreamEntry; outcome: 'minted' | 'replay' | 'collision' } {
+    // cache-aware lookup (round-6 hot-path discipline): warm cache miss = definitely minted,
+    // never scan; only a known-seq hit pays the entriesOf read — collisions/replays are rare
+    const segFileV = this.segmentPath(input.beacon);
+    let segSizeV = 0;
+    try { segSizeV = fs.statSync(segFileV).size; } catch { /* absent */ }
+    const warmV = segmentTurnCache.get(segFileV);
+    if (warmV && warmV.size === segSizeV && !warmV.turnSeqs.has(input.turn_seq)) {
+      return { entry: this.append(input), outcome: 'minted' };
+    }
+    const existing = this.entriesOf(input.beacon).find((e) => e.turn_seq === input.turn_seq);
+    if (existing) {
+      let sameBytes = false;
+      try {
+        const key = this.createKey(existing.entry_id);
+        const dec = decryptMemoryContent(key, existing.entry_id, existing, ['stream-entry', existing.entry_id, existing.beacon]);
+        const want = JSON.stringify({ user_msg: input.user_msg, ...(input.ai_reply !== undefined ? { ai_reply: input.ai_reply } : {}) });
+        sameBytes = dec === want;
+      } catch { /* undecryptable — divergent by caution */ }
+      if (sameBytes) return { entry: existing, outcome: 'replay' };
+      // collision: preserve the loser's bytes whole in the collision segment — durable,
+      // auditable, and NEVER in the distillation input of the victim conversation
+      const collBeacon = input.beacon + '--collision';
+      const entryId = 'se-' + crypto.randomBytes(12).toString('hex');
+      const key = this.createKey(entryId);
+      const plaintext = JSON.stringify({ user_msg: input.user_msg, ...(input.ai_reply !== undefined ? { ai_reply: input.ai_reply } : {}) });
+      const enc = encryptMemoryContent(key, plaintext, ['stream-entry', entryId, collBeacon]);
+      const victim = existing.entry_id;
+      const entry: StreamEntry = {
+        entry_id: entryId,
+        beacon: collBeacon,
+        turn_seq: input.turn_seq,
+        received_at: new Date().toISOString(),
+        verbatim: input.verbatim,
+        ...(input.event_hint ? { event_hint: input.event_hint } : {}),
+        consumed_at: null,
+        ...enc,
+      };
+      atomicAppendLine(this.segmentPath(collBeacon), JSON.stringify({ ...entry, collision_victim_entry: victim, collision_origin_beacon: input.beacon }));
+      return { entry, outcome: 'collision' };
+    }
+    return { entry: this.append(input), outcome: 'minted' };
+  }
+
   append(input: StreamEntryInput): StreamEntry {
     // round-6 self-attack repair: the naive shape read+parsed the whole segment
     // per append — O(N) per turn write, O(N^2) per session, the eternal-growth
@@ -534,8 +584,26 @@ export function sweepStreamTtl(
   const candidates: Array<{ entry_id: string; beacon: string }> = [];
   for (const e of store.scanMetadata()) {
     scanned++;
+    // collision-ledger entries: forensic artifacts ride a pure received_at clock —
+    // consumption never comes BY DESIGN (they must never enter distillation), so the
+    // consumed_at clock would strand them immortal and forget-invisible
+    if (e.beacon.endsWith('--collision')) {
+      if (now.getTime() - Date.parse(e.received_at) > ttlMs) {
+        candidates.push({ entry_id: e.entry_id, beacon: e.beacon });
+      }
+      continue;
+    }
     if (e.consumed_at === null) {
-      immortalSkipped++;
+      // xiaob hunt round-9 zombie split: EDGE-domain unconsumed entries are not immortal —
+      // walked-away remote sessions never distill, so the consumption clock never starts;
+      // they ride the received_at clock instead (remote content loss is affordable — it is
+      // not owner memory sovereignty, and force-distilling garbage would curate it INTO the
+      // bank). Owner-domain unconsumed entries stay immortal until distillation owes them.
+      if (e.beacon.startsWith('edge-') && now.getTime() - Date.parse(e.received_at) > ttlMs) {
+        candidates.push({ entry_id: e.entry_id, beacon: e.beacon });
+      } else {
+        immortalSkipped++;
+      }
       continue;
     }
     if (now.getTime() - Date.parse(e.consumed_at) > ttlMs) {
@@ -551,11 +619,22 @@ export function sweepStreamTtl(
   for (const c of candidates) {
     if (!truthCache.has(c.beacon)) truthCache.set(c.beacon, store.entriesOf(c.beacon));
     const truth = truthCache.get(c.beacon)!.find((x) => x.entry_id === c.entry_id);
-    if (!truth || truth.consumed_at === null) continue; // truth says unconsumed — projection lied, entry lives
-    if (now.getTime() - Date.parse(truth.consumed_at) > ttlMs) {
+    const isCollision = c.beacon.endsWith('--collision');
+    const edgeZombieTruth = truth !== undefined && truth.consumed_at === null && truth.beacon.startsWith('edge-');
+    if (!truth || (!isCollision && truth.consumed_at === null && !edgeZombieTruth)) continue; // truth says unconsumed owner-domain — projection lied, entry lives
+    // xiaob hunt round-9 (xiaoc mixed prescription): the consumption clock alone made zombie
+    // sessions immortal — never-closed sessions never distill, never consume, NaN-never-convict.
+    // Domain-split closure: EDGE-domain unconsumed entries ride the received_at clock (remote
+    // content loss is affordable — it is not owner memory sovereignty; force-distilling walked-
+    // away garbage would curate it INTO the bank). Owner-domain unconsumed entries stay immortal
+    // here — their closure is force-distillation via hourly zombie recovery, not destruction.
+    const isEdgeBeacon = truth.beacon.startsWith('edge-');
+    const clockStart = isCollision ? truth.received_at : (truth.consumed_at ?? (isEdgeBeacon ? truth.received_at : null));
+    if (clockStart === null) continue; // owner-domain undistilled — immortal until distillation, by doctrine
+    if (now.getTime() - Date.parse(clockStart) > ttlMs) {
       if (store.shredKey(c.entry_id)) {
         shredded.push(c.entry_id);
-        convicted.push({ entry_id: c.entry_id, beacon: c.beacon, consumed_at: truth.consumed_at });
+        convicted.push({ entry_id: c.entry_id, beacon: c.beacon, consumed_at: clockStart });
       }
     }
   }

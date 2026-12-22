@@ -33,6 +33,16 @@ function mockEndpoint(handler: (body: string) => object): Promise<{ url: string;
   });
 }
 
+
+// two-stage ceremony helper (protocol-guidance arc): gated calls mint a single-use
+// challenge_nonce on refusal — the positive path is attempt(refused+nonce) then YES+nonce.
+async function ceremonyYes(handler: any, tool: string, args: Record<string, unknown>): Promise<any> {
+  const attempt = await handler(tool, args);
+  const text = attempt?.content?.[0]?.text ?? '';
+  const m = /challenge_nonce "([^"]+)"/.exec(text);
+  if (!m) return attempt; // ungated — executed directly
+  return handler(tool, { ...args, confirmation: 'YES', challenge_nonce: m[1] });
+}
 test('distiller: extraction writes memory-worthy facts, skips duplicates, honest when disabled', async () => {
   const { h, bank } = home('a');
   try {
@@ -173,7 +183,7 @@ test('r3 handoff: MCP-mediated writes sign delegated when cert present; operator
     const handler = createMemoryMcpHandler(bank, h, engine);
     const { beaconForSession } = await import('../src/memory/beacons.js');
     const beacon = beaconForSession(h, 'test-session', 1).beacon;
-    await handler('memory_write', { content: 'agent mediated fact sample text', category: 'fact', importance: 950, confirmation: 'YES', beacon });
+    await ceremonyYes(handler, 'memory_write', { content: 'agent mediated fact sample text', category: 'fact', importance: 950, beacon });
     // operator-direct write (what memory-cli does): no delegation field
     bank.write({ content: 'operator typed fact sample text', category: 'health', importance: 950 });
     const scan = bank.scan({});
@@ -197,7 +207,7 @@ test('YES/NO ceremony: exact uppercase YES upgrades to owner_self verbatim; all 
     const handler = createMemoryMcpHandler(bank, h, engine);
     const { beaconForSession } = await import('../src/memory/beacons.js');
     const beacon = beaconForSession(h, 'test-session', 1).beacon;
-    const w = await handler('memory_write', { content: '用户对花生过敏严重可致休克', category: 'health', importance: 950, confirmation: 'YES', beacon });
+    const w = await ceremonyYes(handler, 'memory_write', { content: '用户对花生过敏严重可致休克', category: 'health', importance: 950, beacon });
     const mid = (w.content[0] as { text: string }).text.match(/mem_\w+/)?.[0] ?? '';
     for (const bad of ['yes', 'Yes', 'YES!', '', '是']) {
       const r = await handler('memory_confirm_upgrade', { memory_id: mid, confirmation: bad });
@@ -205,7 +215,7 @@ test('YES/NO ceremony: exact uppercase YES upgrades to owner_self verbatim; all 
     }
     const before = bank.read(mid);
     assert.equal(before?.trust_tier, 'owner_delegated');
-    const ok = await handler('memory_confirm_upgrade', { memory_id: mid, confirmation: 'YES' });
+    const ok = await ceremonyYes(handler, 'memory_confirm_upgrade', { memory_id: mid });
     assert.ok(!(ok as { isError?: boolean }).isError, 'exact YES must upgrade');
     const after = bank.read(mid);
     assert.equal(after?.trust_tier, 'owner_self', 'upgraded tip signs owner');

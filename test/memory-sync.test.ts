@@ -12,7 +12,8 @@ import { pinTrustedAdminRoot, __testTrustEvidenceSigCryptoStats } from '../src/p
 import { canonicalObjectHash as evidenceCanonicalHash } from '../src/profile/local-offline/crypto-keys.js';
 import { rankForInput } from '../src/memory/retrieval.js';
 import { wrapMemoryKey } from '../src/memory/keywrap.js';
-import { pinTrustedDeviceKey } from '../src/profile/local-offline/crypto-keys.js';
+import { pinTrustedDeviceKey, loadTrustedDeviceKeys } from '../src/profile/local-offline/crypto-keys.js';
+import { readTrustEvidence } from '../src/profile/local-offline/trust-evidence.js';
 import { execFileSync } from 'node:child_process';
 import { ensureGenesisTrustAdminAuthorization, loadTrustedAdminRoots } from '../src/profile/local-offline/trust-evidence.js';
 import { encryptMemoryContent } from '../src/memory/keys.js';
@@ -635,5 +636,40 @@ test('sync import must not re-run signature cryptography on already-validated ev
   } finally {
     fs.rmSync(homeA, { recursive: true, force: true });
     fs.rmSync(homeB, { recursive: true, force: true });
+  }
+});
+
+// xiaoc hunt round-9 probe lock: delegation certs are bearer credentials — death needs an
+// operator path. revoke-key flips active pins to revoked, irreversibly, and refuses loud
+// when nothing active exists.
+test('revoke-key: active pin becomes revoked — forward-only, second revoke refuses loud', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-revoke-'));
+  const cli = path.resolve('dist/src/memory/memory-sync.js');
+  try {
+    execFileSync(process.execPath, [cli, 'init', '--home', home], { stdio: 'pipe' });
+    pinTrustedDeviceKey(home, {
+      device_id: 'dev-compromised-edge',
+      namespace_id: 'memory',
+      space_id: 'bank',
+      public_key_spki_b64: 'AAAA',
+      status: 'active',
+    } as never);
+    execFileSync(process.execPath, [cli, 'revoke-key', '--home', home, '--device-id', 'dev-compromised-edge'], { stdio: 'pipe' });
+    const reg = loadTrustedDeviceKeys(home);
+    const k = reg.keys.find((x) => x.device_id === 'dev-compromised-edge');
+    assert.equal(k?.status, 'revoked', 'pin flipped to revoked');
+    // round-10 lock: revocation must PROPAGATE — the vehicle is a signed trust-transition
+    // artifact, not the local registry flip. Assert the transition exists in evidence.
+    const transitions = readTrustEvidence(home).filter((e) => (e as { transition?: string }).transition === 'revoke');
+    assert.equal(transitions.length, 1, 'signed revoke transition emitted — sync carries death fleet-wide');
+    let secondExitNonzero = false;
+    try {
+      execFileSync(process.execPath, [cli, 'revoke-key', '--home', home, '--device-id', 'dev-compromised-edge'], { stdio: 'pipe' });
+    } catch {
+      secondExitNonzero = true;
+    }
+    assert.ok(secondExitNonzero, 'second revoke exits nonzero — silent success would mask operator error');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });

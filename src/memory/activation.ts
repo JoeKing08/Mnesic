@@ -296,7 +296,7 @@ export function runActivationScan(
     // transport-chain discontinuity is corruption evidence: activating against a broken
     // chain would consume bytes whose provenance continuity is already falsified. Halt —
     // verifying against the wrong chain is no verification (xiaoc MEDIUM-2).
-    report.notes.push('waterline ledger chain discontinuity — activation halted; corruption evidence requires operator diagnosis');
+    report.notes.push('waterline ledger chain discontinuity — activation halted; corruption evidence requires operator diagnosis. RECOVERY RITUAL: the ledger is receiver-local transport optimization state, never trust input — after preserving it as forensic evidence, deleting rep-waterline-ledger.jsonl is the sanctioned reset: receivers cold-start, senders re-transmit, bytes re-verify through overlap checks, and activation re-consumes idempotently by content. Cost is retransmission traffic, never semantic loss');
     return report;
   }
 
