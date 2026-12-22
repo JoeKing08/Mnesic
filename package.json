@@ -21,7 +21,8 @@
     "check:birth-cert": "node scripts/birth-cert-lint.mjs",
     "check:vendor-sync": "node scripts/vendor-sync-lint.mjs",
     "check:relocate-surface": "node scripts/relocate-surface-lint.mjs",
-    "check:location-nonreplication": "node scripts/location-nonreplication-lint.mjs"
+    "check:location-nonreplication": "node scripts/location-nonreplication-lint.mjs",
+    "check:kernel-conformance": "node scripts/kernel-conformance-lint.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

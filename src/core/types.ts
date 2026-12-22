@@ -523,15 +523,16 @@ export interface TrustedDeviceKey {
   space_id?: string;
   public_key_spki_b64: string;
   /**
-   * Optional X25519 encryption public key for memory-key wrapping (memory bank v1.1).
-   * Pins created before v1.1 lack it; memory key export to such a device fails closed
-   * until the pin is refreshed with the encryption key material.
+   * Optional X25519 encryption public key for cross-device key wrapping — the generic
+   * transport primitive any application uses to move per-item encryption keys to a
+   * trusted peer device. Pins created before this field existed lack it; key export
+   * to such a device fails closed until the pin is refreshed with the key material.
    */
   encryption_public_key_spki_b64?: string;
   status: DeviceKeyStatus;
   pinned_at: string;
   /**
-   * Forward-only lifecycle transition log (memory bank r4-fix): each entry records WHEN
+   * Forward-only lifecycle transition log: each entry records WHEN
    * the status changed, enabling point-in-time trust derivation — a write committed while
    * the key was active keeps its write-time tier after later retirement/revocation
    * (rotation is the normal path; retroactive collective amnesia is doctrine suicide).

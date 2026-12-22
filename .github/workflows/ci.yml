@@ -32,7 +32,7 @@ jobs:
           npm run check:signoff
           npm run check:same-effect-path
           npm run check:birth-cert && npm run check:relocate-surface && npm run check:location-nonreplication
-          npm run check:vendor-sync
+          npm run check:vendor-sync && npm run check:kernel-conformance
           node scripts/spec-probe-lint.mjs --ci
 
       - name: Install devDependencies
