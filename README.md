@@ -20,7 +20,7 @@ npm run build
 npm test
 ```
 
-1. **MCP server 接入**（写入+召回+turn 协议）：客户端配置指向 `dist/src/memory/mcp-server.js`，配合 `skills/mns-memory/SKILL.md` 纪律文件——每轮 `memory_turn`、会话收尾 `memory_close`，召回与暂存一枪完成
+1. **MCP server 接入**（写入+召回+turn 协议）：客户端配置指向 `dist/src/memory/mcp-server.js`——服务器经 MCP 信道自教会使用纪律（initialize instructions + `memory_skill` 工具 + 按会话督促记账），无需手工安装任何文件；宿主带原生 skill 机制时，`skills/mns-memory/SKILL.md` 可选手装作为双保险。纪律本体：每轮 `memory_turn`、会话收尾 `memory_close`，召回与暂存一枪完成
 2. **设备委托**（每台机器一次）：`node dist/src/memory/delegate-init.js --home ~/.mns-memory --days 90`
 3. **多机同步**：`node dist/src/memory/memory-sync.js device|pin|export|import`
 

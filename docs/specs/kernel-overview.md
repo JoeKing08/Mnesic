@@ -40,23 +40,29 @@ Mnesic 是三层三明治：**Pure Core**（`src/core/`）是业务无关的分�
 
 | 上游条款 | 状态 | probe |
 | --- | --- | --- |
+| §1 模块边界与依赖约束 | wired-in-production | `scripts/check-architecture.mjs` |
 | §2 通用词汇与标识符校验 | wired-in-production | `test/registry-and-format.test.ts` |
 | §3.1 OperationPolicy+未声明拒写 | wired-in-production | `test/registry-and-format.test.ts` |
 | §3.2 统一生命周期状态词汇 | wired-in-production | `test/core-state-machine.test.ts` |
+| §3.3 monotonic 生命周期 | wired-in-production | `test/core-state-machine.test.ts` |
 | §3.4 certified 生命周期 | wired-in-production | `test/certified-and-batch-atomicity.test.ts`、`test/memory-arbitration.test.ts` |
 | §3.5 provisional 生命周期 | wired-in-production | `test/core-state-machine.test.ts` |
 | §3.6 escrow 守恒 | wired-in-production | `test/orchestration.test.ts` |
 | §3.7 async_bounded 时限 | wired-in-production | `test/core-state-machine.test.ts` |
 | §3.8 expires_at 离线因果 | wired-in-production | `test/wrap-revocation.test.ts` |
+| §4.1 ArbiterPort 同步与异步边界 | wired-in-production | `test/memory-attest.test.ts`、`test/witness-verification.test.ts` |
 | §4.2 HumanArbiter | wired-in-production | `test/memory-attest.test.ts` |
 | §4.3 OwnerLease+单 owner 退化 | wired-in-production | `test/certified-and-batch-atomicity.test.ts` |
 | §4.4 QuorumArbiter | wired-in-production | `test/tier-federation.test.ts`、`test/batch-attestation-core.test.ts` |
 | §4.5 DeterministicRuleArbiter | wired-in-production | `test/witness-verification.test.ts` |
-| §5 跨路径接缝五契约 | wired-in-production | `test/fault-injection-and-fsck.test.ts` |
+| §5.1 分支生命周期裁决的 Shell 接线语义 | wired-in-production | `test/fault-injection-and-fsck.test.ts` |
 | §5.2 Coordinator 禅让 | implemented-in-fixture（生产 shell 已删除，机制在 harness 夹具验证） | `test/orchestration.test.ts` |
 | §6.1 注册表+未知类型保真 | wired-in-production | `test/registry-and-format.test.ts` |
-| §6.2/6.3 投影+同 epoch 冲突隔离 | wired-in-production | `test/core-state-machine.test.ts` |
-| §7 证明摊销 | wired-in-production | `test/batch-attestation-core.test.ts` |
+| §6.2 通用投影存储 | wired-in-production | `test/core-state-machine.test.ts` |
+| §6.3 投影同 epoch 冲突隔离 | wired-in-production | `test/core-state-machine.test.ts` |
+| §7.1 证明摊销术语与分层 | wired-in-production | `test/batch-attestation-core.test.ts` |
+| §7.2 批量证明 artifact 最低内容 | wired-in-production | `test/batch-attestation-core.test.ts` |
+| §7.3 诚实可见性与释放栅栏 | wired-in-production | `test/batch-attestation-core.test.ts` |
 | §8.1 Core DST | wired-in-production | `test/core-state-machine.test.ts` |
 | §8.2 Profile Conformance（三 Profile） | implemented-in-fixture（生产只用 local-offline，三可选 Profile 是 conformance 验证实现非生产接线） | `test/shared-log-cloud-object-profile.test.ts`、`test/online-consensus-profile.test.ts`、`test/low-latency-directory-profile.test.ts` |
 | §8.3 Fault Integration | wired-in-production | `test/fault-injection-and-fsck.test.ts` |
@@ -64,4 +70,4 @@ Mnesic 是三层三明治：**Pure Core**（`src/core/`）是业务无关的分�
 
 ## 变更纪律
 
-改状态列必须同 commit 引用 probe 证据；声称"已实现"而无 probe 视同违规。上游条款号漂移（append/supersede）本表必须同步——逐条级机械咬合 lint 是记明欠账，当前靠章节级粒度+spec-probe-lint 黄灯。
+改状态列必须同 commit 引用 probe 证据；声称"已实现"而无 probe 视同违规。上游条款号漂移（append/supersede）本表必须同步——逐条级机械咬合已由 `scripts/kernel-overview-lint.mjs` 落地（叶条款逐行覆盖+probe 文件存在性+状态合法性三检查，debt-ledger #3 兑现）。

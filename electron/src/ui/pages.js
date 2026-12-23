@@ -162,8 +162,9 @@ function connectPage(body) {
 function harvestPage(body) {
   body.innerHTML = `
     <div class="card">
-      <h1>收割仪式（收编）</h1>
-      <p class="status">收割协议防呆形状：server 侧账本机械判完整性——进度条显示的是真实页发放完成度，不是感觉。收割由接入的 AI 宿主执行（memory_harvest_start/export/status 三动词），此页面观察与导出。</p>
+      <h1>收割与回填——两个方向，别混</h1>
+      <p class="status"><b>收割 harvest（库 → AI）</b>：AI 宿主把记忆库的内容逐页领进自己的上下文——memory_harvest_start/export/status 三动词，server 侧账本机械判完整性，进度条显示的是真实页发放完成度，不是感觉。本页面观察与导出的是这个方向。</p>
+      <p class="status" style="margin-top:6px"><b>回填 backfill（AI → 库）</b>：方向相反——AI 宿主把自己够得着的所有记忆渠道（历史对话/旧宿主/散落上下文）倒灌进记忆库，由 MCP prompt 仪式的 backfill 引导词驱动（"you are the backfill operator"）。真正意义上的"收编"是这个方向：把 AI 侧的家当收进库里。想启动它，在已接入的宿主里让模型执行 backfill 仪式即可——此页面不承载该流程（它是 AI 侧的仪式，不是 operator 按钮）。</p>
       <h1 style="margin-top:14px">operator 导出（mns sync dump）</h1>
       <p class="status">导出默认加密形态（毁 key 即销毁导出物）。明文导出是危险品仪式——需要键入 YES 的文本摩擦，永不按钮化。</p>
       <button class="act" id="btn-dump">加密导出全部记忆</button>

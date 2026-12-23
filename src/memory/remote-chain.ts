@@ -125,6 +125,7 @@ const printInstructions = (baseUrl: string): void => {
     // bite-G: URL drift silently invalidates every pasted host wiring — the history is
     // what lets the GUI say so loudly instead of letting users meet a 'dead' memory bank.
     try {
+      // birth-cert: replication=never-local-drift-evidence; closure=append-only-bounded-by-restart-frequency; ignition=capability-url-mint
       fs.appendFileSync(path.join(home, `capability-url-history.jsonl`), JSON.stringify({ at: new Date().toISOString(), label, url: `${baseUrl}${capabilityPath}` }) + '\n', { mode: 0o600 });
     } catch { /* history is advisory — the current-url file remains the machine interface */ }
   console.log('');

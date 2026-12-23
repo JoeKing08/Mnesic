@@ -242,6 +242,7 @@ export function startClusterBridge(
         // consumption-order lines, never event timestamps (xiaoc hunt-s2 round-3 condition)
         try {
           fs.mkdirSync(homeDir, { recursive: true });
+          // birth-cert: replication=never-local-audit-evidence-only; closure=append-only-bounded-by-endpoint-change-frequency; ignition=verified-endpoint-change
           fs.appendFileSync(path.join(homeDir, 'endpoint-changes.jsonl'), JSON.stringify({ at: new Date().toISOString(), device: ann.device_id, from: prior ? prior.host + ':' + prior.port : null, to: rinfo.address + ':' + ann.tcp_port }) + '\n', { mode: 0o600 });
         } catch { /* ledger is best-effort; the loud log already fired */ }
         log(`cluster-net: endpoint for '${ann.device_id}' changed ${prior ? `${prior.host}:${prior.port}` : '(none)'} -> ${rinfo.address}:${ann.tcp_port} — routing authority events are loud (hijack visibility)`);

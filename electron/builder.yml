@@ -1,5 +1,8 @@
 appId: com.mnesic.console
 productName: mns-console
+# compression maximum (debt-ledger #6): distribution artifacts are download-once objects —
+# build time is cheap, user bandwidth is not
+compression: maximum
 directories:
   output: dist-out
 win:

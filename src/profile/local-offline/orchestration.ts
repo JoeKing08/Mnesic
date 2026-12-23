@@ -154,6 +154,7 @@ function readWireBatches(inboxDir: string): { frames: RepFrame[]; consumed: stri
             // frame-decode-failure consumes this ledger in consumption order)
             try {
               const ledgerDir = path.dirname(fp);
+              // birth-cert: replication=never-local-audit-evidence-only; closure=append-only-bounded-by-frame-failure-frequency; ignition=frame-decode-failure
               fs.appendFileSync(path.join(ledgerDir, '..', 'frame-decode-failures.jsonl'), JSON.stringify({ at: new Date().toISOString(), batch: String(batch.batch_id ?? fp), frame: frameIdx, errors: errors.length }) + '\n', { mode: 0o600 });
             } catch { /* audit failure never blocks replication */ }
           }
@@ -173,11 +174,13 @@ function readWireBatches(inboxDir: string): { frames: RepFrame[]; consumed: stri
           const inboxDir = path.dirname(fp);
           const homeGuess = path.dirname(inboxDir);
           const ledger = path.join(homeGuess, 'quarantine.jsonl');
+          // birth-cert: replication=never-local-audit-evidence-only; closure=append-only-with-50-bad-cap-compaction; ignition=quarantine-event
           fs.appendFileSync(ledger, JSON.stringify({ at: new Date().toISOString(), batch: path.basename(fp), kind: 'quarantine' }) + '\n', { mode: 0o600 });
           const bads = fs.readdirSync(inboxDir).filter((x) => x.endsWith('.bad')).map((x) => ({ name: x, mtime: fs.statSync(path.join(inboxDir, x)).mtimeMs })).sort((a, b) => a.mtime - b.mtime);
           if (bads.length > 50) {
             const excess = bads.slice(0, bads.length - 50);
             for (const victim of excess) { try { fs.unlinkSync(path.join(inboxDir, victim.name)); } catch { /* racing */ } }
+            // birth-cert: replication=never-local-audit-evidence-only; closure=append-only-with-50-bad-cap-compaction; ignition=cap-compaction-event
             fs.appendFileSync(ledger, JSON.stringify({ at: new Date().toISOString(), kind: 'compaction', count: excess.length, oldest: excess[0]?.name }) + '\n', { mode: 0o600 });
           }
         } catch { /* ledger is best-effort; quarantine itself already landed */ }

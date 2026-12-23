@@ -135,6 +135,7 @@ export function beaconForSession(homeDir: string, sessionBase: string, generatio
   // line per session-generation — volume bounded by session count not time; no rotation
   // needed at realistic scale, honest degradation at extreme scale is scan cost never
   // correctness. 点火源: written at CHECK-IN issuance only — no time-shaped lifecycle.
+  // birth-cert: replication=sync-artifact-stream-as-trust-evidence; closure=append-only-bounded-by-session-count; ignition=check-in-issuance
   fs.appendFileSync(ledgerPath(homeDir), JSON.stringify(rec) + '\n', { mode: 0o600 });
   invalidateBeaconCache(homeDir);
   return rec;
@@ -159,6 +160,7 @@ export function settleBeacon(homeDir: string, beacon: string, reason: Settlement
   // birth certificate — same ledger artifact as issuance (cert there); the delta:
   // 封口语义 settlement lines share the session-count bound; 点火源 written at
   // stream-close/volatile-settlement events; 复制分类 identical to issuance.
+  // birth-cert: replication=sync-artifact-stream-as-trust-evidence; closure=append-only-bounded-by-session-count; ignition=stream-close-settlement
   fs.appendFileSync(ledgerPath(homeDir), JSON.stringify(rec) + '\n', { mode: 0o600 });
   invalidateBeaconCache(homeDir);
 }

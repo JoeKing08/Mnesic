@@ -515,6 +515,7 @@ export function ingestAcks(
     // evidence, hash-chained — it IS the replication stream bookkeeping of this home.
     // 封口语义 append-only chained entries; segments seal under the time-window rotation
     // ruling (clock-rollback armor), never edited. 点火源 written per adoption event.
+    // birth-cert: replication=is-the-replication-bookkeeping-of-this-home; closure=append-only-chained-time-window-rotation-never-edited; ignition=adoption-event
     fs.appendFileSync(ledgerPath, JSON.stringify(entry) + '\n');
     adopted++;
   }
@@ -1137,6 +1138,7 @@ export class ReplicationReceiver {
     // birth certificate — same chained replication ledger family as the adoption-site
     // append (复制分类/封口语义 cert there); 点火源 this is the streaming-write path of
     // the same artifact, crash-consistency ordered after bytes fsync.
+    // birth-cert: replication=is-the-replication-bookkeeping-of-this-home; closure=append-only-hash-chained-never-edited; ignition=streaming-write-after-bytes-fsync
     fs.appendFileSync(this.ledgerPath, `${JSON.stringify(entry)}\n`);
     const fd = fs.openSync(this.ledgerPath, 'r+');
     try {

@@ -378,7 +378,8 @@ async function main(): Promise<void> {
   // frequency (operator-paced, trivially small forever); no rotation needed.
   // 点火源 written synchronously at each cluster ceremony/daemon event on operator-invoked paths.
   const clusterAudit = (event: Record<string, unknown>) => {
-    fs.appendFileSync(path.join(home, 'cluster-audit.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n');
+    // birth-cert: replication=never-cluster-topology-is-local-trust-evidence; closure=append-only-bounded-by-ceremony-frequency; ignition=cluster-ceremony-and-daemon-events
+    fs.appendFileSync(path.join(home, 'cluster-audit.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n', { mode: 0o600 });
   };
   const wireFederationEntry = (peerId: string) => {
     // federation wiring: egress to the bridge outbox — the network is made to look like

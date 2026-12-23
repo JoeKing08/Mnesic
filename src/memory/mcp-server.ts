@@ -988,7 +988,8 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
     if (!harvestLedgerPath) return;
     try {
       fs.mkdirSync(path.dirname(harvestLedgerPath), { recursive: true });
-      fs.appendFileSync(harvestLedgerPath, JSON.stringify(rec) + '\n');
+      // birth-cert: replication=never-server-local-bookkeeping; closure=append-only-bounded-by-harvest-frequency; ignition=harvest-protocol-verbs
+      fs.appendFileSync(harvestLedgerPath, JSON.stringify(rec) + '\n', { mode: 0o600 });
     } catch {
       // ledger write failure degrades to the old volatile honesty — never crash the service face
     }
@@ -1577,6 +1578,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
                 // distill frequency; never compacted, honest degradation is audit-scan
                 // cost at extreme age never correctness. 点火源 written synchronously
                 // inside the distillation pipeline — no independent lifecycle.
+                // birth-cert: replication=never-home-scoped-attribution-evidence; closure=append-only-bounded-by-distill-frequency; ignition=distillation-pipeline
                 fs.appendFileSync(path.join(homeDir, 'stream-provenance.jsonl'), provLine + '\n', { mode: 0o600 });
               } catch { /* provenance bookkeeping must never crash the daemon */ }
             }
