@@ -13,6 +13,7 @@ import { openMemoryContext } from '../src/memory/mcp-server.js';
 
 async function edgeServer(label: string, egress: 'strict' | 'standard' | 'open') {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), `egress-${label}-`));
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress });
   const token = 'egresstoken';
   const tokenFile = path.join(home, 'tokens.json');
@@ -92,6 +93,7 @@ test('P-E3: open level is genuinely unfiltered — secret category visible (leve
 
 test('P-E5: tampering with the signed cert (egress field flip) fails signature verification at load — fail closed loudly', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'egress-tamper-'));
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'strict' });
   // load is clean first
   const before = loadRemoteChannel(home, 'default');
@@ -110,8 +112,10 @@ test('P-E5: tampering with the signed cert (egress field flip) fails signature v
 
 test('P-E6: same-label re-run is the designed renewal channel — no duplicate pins, no registry corruption, witness chain continuous', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'egress-renew-'));
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'strict' });
   // renewal ceremony: re-run with a different egress level — the designed change channel
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'standard' });
   const ch = loadRemoteChannel(home, 'default');
   assert.equal(resolveEgressLevel(ch.cert), 'standard', 're-run re-mints the cert with the new level');
@@ -130,6 +134,7 @@ test('LINEAGE-RED probe: local renewal must NEVER retire remote channel pins (li
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lineage-'));
   const { initDelegate } = await import('../src/memory/delegate-init.js');
   initDelegate(home, {});
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'standard' });
   const { readFileSync } = await import('node:fs');
   const activeRemotePins = () => {
@@ -150,6 +155,7 @@ test('LINEAGE-RED probe: local renewal must NEVER retire remote channel pins (li
     return (registry.keys ?? []).filter((k: { device_id?: string; status?: string }) =>
       typeof k.device_id === 'string' && k.device_id.startsWith('dev') && k.status === 'active');
   };
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'strict' });
   assert.ok(activeLocalPins().length >= 1, 'remote renewal must NEVER touch local delegate pins');
 });

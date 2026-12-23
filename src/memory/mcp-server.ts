@@ -561,7 +561,12 @@ export async function rankWithOptionalSemantic(bank: MemoryBank, input: string, 
   // full stays the audit view (scan CLI, fsck, entity audit). Pre-fix every consumer
   // rode full and the compression machinery served a view with zero readers — the
   // compress YES-ceremony was selling protection against a threat that could not happen.
-  const entries = scanSpaces && scanSpaces.length > 0 && engine ? scanAcrossBanks(engine, scanSpaces, { view: 'projected' }) : bank.scan({ view: 'projected' });
+  // visibility-boundary catch (V1 probe red): an EMPTY scanSpaces array is an honest
+  // empty visibility set — NEVER a fallback signal. The prior length>0 check inverted
+  // the wall exactly when it mattered most: edge channel with zero visible banks fell
+  // through to bank.scan() — a full read of the primary (owner) bank. Empty means empty;
+  // only undefined/null means legacy single-bank.
+  const entries = scanSpaces != null && engine ? scanAcrossBanks(engine, scanSpaces, { view: 'projected' }) : bank.scan({ view: 'projected' });
   const undecryptableCount = entries.filter((e) => e.undecryptable).length;
   if (!process.env.MNS_MEMORY_EMBED_URL || entries.length === 0) {
     return { ranked: rankForInput(entries, input, { topK }), retrieval_path: 'lexical_only', undecryptable_count: undecryptableCount };
@@ -662,6 +667,7 @@ import { TurnStaging } from './turn-staging.js';
 import { distillTranscript } from './distiller.js';
 import { StreamStore, sweepStreamTtl } from './stream-store.js';
 import { loadSkillText, skillNagKind } from './skill-service.js';
+import { mutationAllowedByChannel } from './mutation-acl.js';
 import { resumeRelocations } from './relocate.js';
 import { beaconForSession, isLegalBeacon, beaconLookup, settledBeacon, settleBeacon, listBeacons } from './beacons.js';
 
@@ -700,6 +706,15 @@ const IDLE_MS = Number(process.env.MNS_MEMORY_IDLE_MS ?? 10 * 60_000) || 10 * 60
 interface SpaceMeta {
   readonly classification?: number;
   readonly description?: string;
+  // read-side visibility boundary (signed round-7 prescription, blocking debt closure):
+  // 'edge' = readable/addressable from remote-mcp edge channels; anything else (including
+  // ABSENT — fail-closed migration) = owner-device-only. The bank-existence metadata is
+  // itself information ('medical-private' existing is a leak), so hidden banks are
+  // invisible AND unaddressable on edge — existence-invisibility must be total or it is
+  // theater. Write-side note: edge content still reaches owner banks through the owner-side
+  // distillation pipeline (stream is the inlet); direct edge writes land only in
+  // edge-visible banks — operator curates placement, never the remote caller.
+  readonly visibility?: 'owner' | 'edge';
 }
 
 function spacesMetaPath(homeDir: string): string {
@@ -722,6 +737,16 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
   // defaults to its only space (degenerate case semantically equivalent to explicit);
   // a multi-space server with no declaration REFUSES and teaches — never guesses.
   const accessibleSpaces: readonly string[] = scanSpaces && scanSpaces.length > 0 ? scanSpaces : ['bank'];
+  // read-side visibility boundary (blocking-debt closure, signed round-7): on edge channels
+  // the scan/address space narrows to edge-visible banks ONLY. Fail-closed: absent visibility
+  // field means owner-only (migration degrade is honest — existing operators flip explicitly).
+  // Meta is reloaded per call (cheap JSON, operator edits take effect without restart).
+  // Owner channels are unaffected — the boundary protects FROM edge, never constrains the owner.
+  const readVisibleSpaces = (): readonly string[] => {
+    if (!isEdgeChannel || !homeDir) return accessibleSpaces;
+    const meta = loadSpacesMeta(homeDir);
+    return accessibleSpaces.filter((sp) => meta[sp]?.visibility === 'edge');
+  };
   // xiaob hunt round-3 (xiaoc-signed): session state is HOT state, never archive — every
   // record carries a TTL and insert-time lazy sweeps amortize cleanup at O(1) with no
   // timer failure surface. 24h argument (spec-bound): zombie-forensics need is hour-scale
@@ -761,6 +786,22 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
     const unknown = spaces.filter((x) => !accessibleSpaces.includes(x));
     if (unknown.length > 0) {
       return { ok: false, error: `refused — target banks not accessible from this server: ${unknown.join(', ')}. Accessible: ${accessibleSpaces.join(', ')} — memory_banks lists them with classification metadata.` };
+    }
+    // visibility boundary write side (signed doctrine: hidden means hidden — a bank
+    // invisible on edge is also UNADDRESSABLE on edge; existence-invisibility is total
+    // or it is theater). The refusal must NOT name which targets were hidden — naming
+    // them would confirm their existence. Count-free, id-free text.
+    // xiaoc round-3 rationale mandate: what this wall actually prevents is CORPUS
+    // POISONING, not leakage — writes are input not output. Edge garbage flooding an
+    // owner bank would pollute the owner's own recall surface. Future maintainers:
+    // do not dissolve this wall as over-engineering; it is the corpus-integrity half
+    // of the boundary, and its cost is one explicit operator ceremony per edge-writable bank.
+    if (isEdgeChannel && homeDir) {
+      const metaV = loadSpacesMeta(homeDir);
+      const anyHidden = spaces.some((x) => metaV[x]?.visibility !== 'edge');
+      if (anyHidden) {
+        return { ok: false, error: 'refused — one or more write targets are not addressable from this channel (visibility boundary: owner-only banks are invisible and unaddressable on edge channels). memory_banks lists exactly the banks this channel may use.' };
+      }
     }
     // cross-classification detection: DISTINCT non-null classification tiers in the set
     const meta = homeDir ? loadSpacesMeta(homeDir) : {};
@@ -994,6 +1035,13 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
     if (!homeDir) return;
     try {
       for (const rec of listBeacons(homeDir)) {
+        // xiaoc visibility round-3 lock: operator-* beacons are audit-rail artifacts,
+        // NEVER distillation input. The channel-ownership check below happens to exclude
+        // them today (their base belongs to no channel) — but that is safety-by-accident:
+        // a future channel-naming change or recovery-path widening would silently start
+        // curating audit evidence (which names hidden banks) into bank memories. Mechanism,
+        // never luck: the prefix is a positive-list contract, consumption faces enumerate it.
+        if (rec.session_base.startsWith('operator-')) continue;
         if (settledBeacon(homeDir, rec.beacon)) continue;
         const key = `${rec.session_base}#g${rec.generation}`;
         if (!channelOwnsKey(sessionBaseStd, key)) continue; // per-channel distillation discipline — delimiter-anchored, prefix-label-attack-proof
@@ -1927,8 +1975,8 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
             // authority is provenance-scoped at the TOOL surface: a remote-channel caller may
             // mutate only remote_delegated-tier memories; owner-tier content is immune at any
             // importance below the ceremony floor. The distiller wall remains as defense-in-depth.
-            const callerRemoteMutation = ((delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class === 'remote-mcp');
-            if (callerRemoteMutation && tier !== 'remote_delegated') {
+            const callerChannelClass = (delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class;
+            if (!mutationAllowedByChannel(tier, callerChannelClass)) {
               return textResult(
                 `refused — memory ${mid} is ${tier ?? 'owner-grade'} tier: remote-channel callers may mutate only remote_delegated-tier memories. ` +
                   'Owner-tier content is immune to remote mutation at any importance — mutation authority is provenance-scoped. ' +
@@ -2094,8 +2142,8 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
             // authority is provenance-scoped at the TOOL surface: a remote-channel caller may
             // mutate only remote_delegated-tier memories; owner-tier content is immune at any
             // importance below the ceremony floor. The distiller wall remains as defense-in-depth.
-            const callerRemoteMutation = ((delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class === 'remote-mcp');
-            if (callerRemoteMutation && tier !== 'remote_delegated') {
+            const callerChannelClass = (delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class;
+            if (!mutationAllowedByChannel(tier, callerChannelClass)) {
               return textResult(
                 `refused — memory ${mid} is ${tier ?? 'owner-grade'} tier: remote-channel callers may mutate only remote_delegated-tier memories. ` +
                   'Owner-tier content is immune to remote mutation at any importance — mutation authority is provenance-scoped. ' +
@@ -2197,9 +2245,16 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
         }
         case 'memory_banks': {
           const meta = homeDir ? loadSpacesMeta(homeDir) : {};
-          const lines = accessibleSpaces.map((sp) => {
+          // read-side visibility boundary: edge channels see ONLY edge-visible banks —
+          // bank-existence metadata is itself information (a bank named 'medical-private'
+          // leaking its existence is a leak), so hidden banks are invisible here AND
+          // unaddressable in write targeting. owner channels see everything with honest
+          // visibility annotations.
+          const listable = isEdgeChannel ? accessibleSpaces.filter((sp) => meta[sp]?.visibility === 'edge') : [...accessibleSpaces];
+          const lines = listable.map((sp) => {
             const m = meta[sp];
-            return `${sp} — classification ${typeof m?.classification === 'number' ? `tier-${m.classification}` : 'unclassified'}${m?.description ? ` — ${m.description}` : ''} — writable`;
+            const vis = m?.visibility === 'edge' ? 'edge-visible' : 'owner-only';
+            return `${sp} — classification ${typeof m?.classification === 'number' ? `tier-${m.classification}` : 'unclassified'}${m?.description ? ` — ${m.description}` : ''} — writable — ${isEdgeChannel ? 'edge-visible' : vis}`;
           });
           return textResult(
             lines.join('\n') +
@@ -2241,7 +2296,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           return textResult(`upgraded ${mid} -> revision ${u.revision}: now owner_self tier, eligible for the critical floor. The user confirmed this exact content with YES. Note: human_authority is a stronger tier this path cannot mint — it requires the operator-run mns attest CLI on the owner device.`);
         }
         case 'memory_recall': {
-          const { ranked: rankedRaw, undecryptable_count } = await rankWithOptionalSemantic(bank, String(args.query ?? ''), typeof args.top_k === 'number' ? args.top_k : 5, homeDir, scanSpaces, engine);
+          const { ranked: rankedRaw, undecryptable_count } = await rankWithOptionalSemantic(bank, String(args.query ?? ''), typeof args.top_k === 'number' ? args.top_k : 5, homeDir, readVisibleSpaces(), engine);
           // nail-4 egress boundary is surface-complete or it is nothing (self-audit catch):
           // an edge channel reading secret-category content through plain memory_recall was
           // the trivial bypass of the memory_turn-only filter — every recall surface closes.
@@ -2442,7 +2497,7 @@ ${fenced}`,
           fireDueDistillation();
           // fused recall: the turn's memory context returns in the same call — one round
           // trip per turn is the cost design (web hosts pay per round trip in latency).
-          const { ranked } = await rankWithOptionalSemantic(bank, digest, typeof args.top_k === 'number' ? args.top_k : 5, homeDir, scanSpaces, engine);
+          const { ranked } = await rankWithOptionalSemantic(bank, digest, typeof args.top_k === 'number' ? args.top_k : 5, homeDir, readVisibleSpaces(), engine);
           const visible = egressFilterEntries(ranked);
           const serverTime = `[server_time: ${new Date().toISOString()}]`;
           const stageLine = `[staging: bucket=${sessionKey} turns=${ing.bucket_turns}${ing.dedup ? ' (replay dropped — dedup)' : ''}${ing.gap_recorded ? ' (turn gap recorded honestly)' : ''}]`;
@@ -2606,9 +2661,9 @@ ${fenced}`,
           return textResult(lines.length > 0 ? lines.join('\n') : 'no conflicts found — bank is consistent');
         }
         case 'memory_inject': {
-          const { ranked: rankedRaw, retrieval_path, degraded_reason, undecryptable_count } = await rankWithOptionalSemantic(bank, String(args.input ?? ''), typeof args.top_k === 'number' ? args.top_k : 5, homeDir, scanSpaces, engine);
+          const { ranked: rankedRaw, retrieval_path, degraded_reason, undecryptable_count } = await rankWithOptionalSemantic(bank, String(args.input ?? ''), typeof args.top_k === 'number' ? args.top_k : 5, homeDir, readVisibleSpaces(), engine);
           const ranked = egressFilterEntries(rankedRaw);
-          const coordination = engine && scanSpaces ? collectCoordinationSection(engine, scanSpaces) : '';
+          const coordination = engine && scanSpaces ? collectCoordinationSection(engine, readVisibleSpaces()) : '';
           const block = formatInjectionBlock(ranked);
           // invariant-5 corpus-completeness disclosure (campaign-2 round-9): the injection
           // surface is the highest-frequency read path — a half-undecryptable bank must be

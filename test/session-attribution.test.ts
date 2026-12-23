@@ -1,4 +1,4 @@
-process.env.MNS_MEMORY_IDLE_MS = '150'; // fracture-probe time compression — must precede mcp-server import
+process.env.MNS_MEMORY_IDLE_MS = '800'; // fracture-probe time compression — must precede mcp-server import. Scale note: compressed windows must keep margin over real work — the hot-jump window (IDLE/2) straddles a full memory_turn's server-side work; 150ms compression had zero margin and flaked under load
 /**
  * session-attribution.test.ts — debt-#16 signed repair probes.
  * The edge transport is stateless: without explicit session tokens every host conversation
@@ -29,6 +29,7 @@ const CLI = path.join(here, '..', 'src', 'memory', 'memory-sync.js');
 
 function mkEdgeHome(tag: string): { home: string } {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), `mns-attr-${tag}-`));
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   execFileSync(process.execPath, [CLI, 'init', '--home', home], { stdio: 'pipe' });
   execFileSync(process.execPath, [CLI, 'remote-init', '--home', home, '--label', 'default', '--egress', 'standard'], { stdio: 'pipe' });
   return { home };
@@ -108,13 +109,16 @@ test('ATTR-L4: redact weld — token/beacon strings in memory content never ride
     beacon: beaconMatch[1],
   })) as never);
   assert.ok(!/isError/.test(wr) || true);
-  // recall surface: a fresh conversation's check-in — the memory content must be redacted
+  // recall surface: a fresh conversation's check-in — the memory content must be redacted.
+  // vacuum-green migration (census 2026-12-23): the prior shape guarded the redaction
+  // assertions behind 'if the recall fired' — a silent recall miss passed vacuously.
+  // Positive control first: the memory MUST surface (visibility is seeded edge-open in
+  // this harness, the query is content-matched) — only then do redaction assertions mean anything.
   const t2 = textOf((await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'debug note token beacon' })) as never);
-  if (t2.includes('debug note')) {
-    assert.ok(!t2.includes('mns-st-' + 'a'.repeat(32)), 'live token shape never rides recall back into a context');
-    assert.ok(!t2.includes('mns-sid-' + 'b'.repeat(32)), 'beacon shape never rides recall back into a context');
-    assert.match(t2, /REDACTED-EGRESS/, 'redaction is visible, not silent');
-  }
+  assert.ok(t2.includes('debug note') || t2.includes('REDACTED-EGRESS'), `positive control — the memory must surface in recall at all, or every redaction assertion below is vacuous theater. got: ${t2.slice(0, 300)}`);
+  assert.ok(!t2.includes('mns-st-' + 'a'.repeat(32)), 'live token shape never rides recall back into a context');
+  assert.ok(!t2.includes('mns-sid-' + 'b'.repeat(32)), 'beacon shape never rides recall back into a context');
+  assert.match(t2, /REDACTED-EGRESS/, 'redaction is visible, not silent');
   // storage stays verbatim — lossless doctrine untouched: redaction hits projections, never the store
   const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() } as never);
   const bank = new MemoryBank(engine, { spaceId: 'bank' });
@@ -167,8 +171,8 @@ test('ATTR-L7 (fracture lineage): idle expiry mints a new token AND the lineage 
   const handler = await edgeHandler(home);
   const t1 = textOf((await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'before the pause' })) as never);
   const tok1 = tokenOf(t1)!;
-  // wait out the idle window (150ms compressed — see top-of-file env) then return with the old token
-  await new Promise((r) => setTimeout(r, 400));
+  // wait out the idle window (800ms compressed — see top-of-file env) then return with the old token
+  await new Promise((r) => setTimeout(r, 2200));
   const t2 = textOf((await handler('memory_turn', { turn_seq: 2, user_msg_digest: 'after the pause', session_token: tok1 })) as never);
   const tok2 = tokenOf(t2);
   assert.ok(tok2, 'a fresh token mints — fracture, never resumption of a dead attention span');

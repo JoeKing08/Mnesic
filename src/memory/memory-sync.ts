@@ -147,7 +147,7 @@ async function main(): Promise<void> {
     console.log('usage: mns sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt', 'split', 'merge', 'verify-split', 'retire', 'unretire', 'invite', 'pair', 'pair-complete', 'cluster-serve', 'cluster-status', 'revoke-key'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt', 'split', 'merge', 'verify-split', 'retire', 'unretire', 'invite', 'pair', 'pair-complete', 'cluster-serve', 'cluster-status', 'revoke-key', 'bank-visibility', 'alerts'].includes(verb)) fail(`unknown verb: ${verb}`);
   // wave-8: stale wrap-destruction obligations print on every invocation — the warning
   // surface is mechanical, closure remains the operator's ritual (export-clean).
   warnStaleObligations(home);
@@ -497,6 +497,242 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (verb === 'alerts') {
+    // xiaoc round-3 signed design: pull-type read-only operator alert surface. No push,
+    // no email, no GUI — the operator polls. The ack waterline is CONSUMPTION-ORDER, never
+    // event timestamps: in a cluster, HLC clock skew means events can be born already
+    // behind a timestamp line and never reported. Per-source cursors track append/landing
+    // order — jsonl line index for ledgers, received_at+entry_id for stream entries.
+    // Positive list v1: collision evidence, relocation failures/stuck intents,
+    // permanently-undistillable entries. Audit-rail visibility ceremonies are evidence,
+    // not alerts — deliberately absent.
+    const since = arg(args, 'since');
+    const doAck = args.includes('--ack');
+    const ackPath = path.join(home, 'alerts-ack.json');
+    interface AckState { collision?: number; relocate?: number; distill?: number; visibility?: number; fracture?: number; zombie?: number; burstWindows?: string[] }
+    let ack: AckState = {};
+    try { ack = JSON.parse(fs.readFileSync(ackPath, 'utf8')) as AckState; } catch { /* absent = nothing acked */ }
+    const sinceMs = since ? Date.parse(since) : null;
+    const alerts: Array<{ source: string; kind: string; summary: string; at: string }> = [];
+    const nextAck: AckState = { ...ack };
+    // 1. collision segments — stream beacons ending --collision carry durable loser bytes
+    try {
+      const { StreamStore } = await import('./stream-store.js');
+      const store = new StreamStore(home);
+      let collCount = 0;
+      const collAlertIdx: number[] = [];
+      for (const meta of store.scanMetadata()) {
+        if (!meta.beacon.endsWith('--collision')) continue;
+        for (const entry of store.entriesOf(meta.beacon)) {
+          collCount++;
+          const at = entry.received_at ?? '';
+          if (sinceMs !== null) { if (Date.parse(at) >= sinceMs) alerts.push({ source: 'stream', kind: 'collision', summary: `collision evidence in ${meta.beacon} entry ${entry.entry_id} — divergent content for a claimed seq, loser bytes preserved`, at }); }
+          else if (collCount > (ack.collision ?? 0)) { collAlertIdx.push(collCount); alerts.push({ source: 'stream', kind: 'collision', summary: `collision evidence in ${meta.beacon} entry ${entry.entry_id} — divergent content for a claimed seq, loser bytes preserved`, at }); }
+        }
+      }
+      nextAck.collision = collCount;
+    } catch { /* stream absent — nothing to report */ }
+    // 2. relocation ledger — error field present or phase stuck short of done
+    try {
+      const lp = path.join(home, 'relocate-ledger.jsonl');
+      if (fs.existsSync(lp)) {
+        const lines = fs.readFileSync(lp, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+        lines.forEach((line, idx) => {
+          try {
+            const rec = JSON.parse(line) as { op_id?: string; memory_id?: string; phase?: string; error?: string; updated_at?: string; started_at?: string };
+            if (!rec.error && rec.phase === 'done') return;
+            const at = rec.updated_at ?? rec.started_at ?? '';
+            const summary = rec.error
+              ? `relocation ${rec.op_id} FAILED: ${rec.error}`
+              : `relocation ${rec.op_id} STUCK in phase ${rec.phase} — crash-interrupted, replay required`;
+            if (sinceMs !== null) { if (Date.parse(at) >= sinceMs) alerts.push({ source: 'relocate', kind: rec.error ? 'relocation-failure' : 'relocation-stuck', summary, at }); }
+            else if (idx + 1 > (ack.relocate ?? 0)) alerts.push({ source: 'relocate', kind: rec.error ? 'relocation-failure' : 'relocation-stuck', summary, at });
+          } catch { /* malformed line skipped */ }
+        });
+        nextAck.relocate = lines.length;
+      }
+    } catch { /* ledger unreadable — nothing to report */ }
+    // 3. permanently-undistillable entries — conviction count >= 3 in the distill-failure ledger
+    try {
+      const fp = path.join(home, 'stream-distill-failures.jsonl');
+      if (fs.existsSync(fp)) {
+        const lines = fs.readFileSync(fp, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+        const counts = new Map<string, number>();
+        for (const line of lines) {
+          try {
+            const rec = JSON.parse(line) as { entry_id?: string; kind?: string; at?: string };
+            if (!rec.entry_id || rec.kind !== 'conviction') continue;
+            counts.set(rec.entry_id, (counts.get(rec.entry_id) ?? 0) + 1);
+          } catch { /* skip */ }
+        }
+        let idx = 0;
+        for (const line of lines) {
+          idx++;
+          try {
+            const rec = JSON.parse(line) as { entry_id?: string; kind?: string; at?: string };
+            if (!rec.entry_id || rec.kind !== 'conviction') continue;
+            if ((counts.get(rec.entry_id) ?? 0) < 3) continue;
+            const at = rec.at ?? '';
+            const summary = `entry ${rec.entry_id} permanently undistillable — extraction broke across 3 windows; content preserved verbatim in stream, distiller blind; review via stream-scan`;
+            if (sinceMs !== null) { if (at && Date.parse(at) >= sinceMs) alerts.push({ source: 'distill', kind: 'undistillable-entry', summary, at }); }
+            else if (idx > (ack.distill ?? 0)) alerts.push({ source: 'distill', kind: 'undistillable-entry', summary, at });
+          } catch { /* skip */ }
+        }
+        nextAck.distill = lines.length;
+      }
+    } catch { /* ledger unreadable — nothing to report */ }
+    // 4. visibility ceremonies — operator-visibility-audit beacons. The audit rail exists
+    // exactly so the operator sees flips (their own AND any they did not perform); the
+    // alerts surface is the reader the rail was built for.
+    try {
+      const { StreamStore } = await import('./stream-store.js');
+      const { listBeacons } = await import('./beacons.js');
+      const visBeacons = new Set(listBeacons(home).filter((b) => b.session_base.startsWith('operator-visibility-audit')).map((b) => b.beacon));
+      const store = new StreamStore(home);
+      let visCount = 0;
+      for (const meta of store.scanMetadata()) {
+        if (!visBeacons.has(meta.beacon)) continue;
+        for (const entry of store.entriesOf(meta.beacon)) {
+          visCount++;
+          const at = entry.received_at ?? '';
+          let summary = `visibility ceremony event ${entry.entry_id}`;
+          try { if (store.hasKey(entry.entry_id)) summary = store.readVerbatim(entry).user_msg.slice(0, 200); } catch { /* shredded */ }
+          if (sinceMs !== null) { if (Date.parse(at) >= sinceMs) alerts.push({ source: 'stream', kind: 'visibility-ceremony', summary, at }); }
+          else if (visCount > (ack.visibility ?? 0)) alerts.push({ source: 'stream', kind: 'visibility-ceremony', summary, at });
+        }
+      }
+      nextAck.visibility = visCount;
+    } catch { /* stream absent */ }
+    // 5. session fractures — fracture lineage audit events (idle-timeout continuation
+    // splits; a fracture storm is host misbehavior evidence)
+    try {
+      const { StreamStore } = await import('./stream-store.js');
+      const { listBeacons } = await import('./beacons.js');
+      const frBeacons = new Set(listBeacons(home).filter((b) => b.session_base.startsWith('session-fracture-audit')).map((b) => b.beacon));
+      const store = new StreamStore(home);
+      let frCount = 0;
+      for (const meta of store.scanMetadata()) {
+        if (!frBeacons.has(meta.beacon)) continue;
+        for (const entry of store.entriesOf(meta.beacon)) {
+          frCount++;
+          const at = entry.received_at ?? '';
+          let summary = `session fracture event ${entry.entry_id}`;
+          try { if (store.hasKey(entry.entry_id)) summary = store.readVerbatim(entry).user_msg.slice(0, 200); } catch { /* shredded */ }
+          if (sinceMs !== null) { if (Date.parse(at) >= sinceMs) alerts.push({ source: 'stream', kind: 'session-fracture', summary, at }); }
+          else if (frCount > (ack.fracture ?? 0)) alerts.push({ source: 'stream', kind: 'session-fracture', summary, at });
+        }
+      }
+      nextAck.fracture = frCount;
+    } catch { /* stream absent */ }
+    // 6. zombie activity — stream entries in -zombie segregation buckets: sessions that
+    // presented dead/never-issued tokens. Segregation is loud by design; this is the loud.
+    try {
+      const { StreamStore } = await import('./stream-store.js');
+      const { listBeacons } = await import('./beacons.js');
+      const zBeacons = new Set(listBeacons(home).filter((b) => b.session_base.endsWith('-zombie')).map((b) => b.beacon));
+      const store = new StreamStore(home);
+      let zCount = 0;
+      for (const meta of store.scanMetadata()) {
+        if (!zBeacons.has(meta.beacon)) continue;
+        for (const entry of store.entriesOf(meta.beacon)) {
+          zCount++;
+          const at = entry.received_at ?? '';
+          const summary = `zombie-bucket write in ${meta.beacon} entry ${entry.entry_id} — a session presented a dead or never-issued token; content segregated, never distilled`;
+          if (sinceMs !== null) { if (Date.parse(at) >= sinceMs) alerts.push({ source: 'stream', kind: 'zombie-activity', summary, at }); }
+          else if (zCount > (ack.zombie ?? 0)) alerts.push({ source: 'stream', kind: 'zombie-activity', summary, at });
+        }
+      }
+      nextAck.zombie = zCount;
+    } catch { /* stream absent */ }
+    // 7. coordination-write bursts — STATE reconstruction not event replay (round-5
+    // doctrine: conviction is state). Rescanned each pull; acked window-ids silence repeats.
+    // Thresholds mirror the server-side detection: decision >=2/hr, claim/task-state >=5/hr.
+    try {
+      const { LocalOfflineEngine } = await import('../profile/local-offline/txn-engine.js');
+      const { memoryRegistry } = await import('./schema.js');
+      const { MemoryBank } = await import('./bank.js');
+      const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() } as never);
+      const bank = new MemoryBank(engine);
+      const entries = bank.scan().filter((e) => !e.superseded && !e.forgotten && (e.category === 'decision' || e.category === 'claim' || e.category === 'task-state'));
+      const byHourCat = new Map<string, number>();
+      for (const e of entries) {
+        const t = Date.parse(e.recorded_at);
+        if (Number.isNaN(t)) continue;
+        const hourBucket = new Date(Math.floor(t / 3600000) * 3600000).toISOString().slice(0, 13);
+        const key = `${e.category}:${hourBucket}`;
+        byHourCat.set(key, (byHourCat.get(key) ?? 0) + 1);
+      }
+      const ackedWindows = new Set(ack.burstWindows ?? []);
+      const seenWindows: string[] = [...(ack.burstWindows ?? [])];
+      for (const [key, count] of byHourCat) {
+        const [cat, hour] = key.split(':');
+        const threshold = cat === 'decision' ? 2 : 5;
+        if (count < threshold) continue;
+        if (!seenWindows.includes(key)) seenWindows.push(key);
+        if (ackedWindows.has(key) && sinceMs === null) continue;
+        const at = `${hour}:00:00.000Z`;
+        if (sinceMs !== null && Date.parse(at) < sinceMs) continue;
+        alerts.push({ source: 'bank', kind: 'coordination-burst', summary: `${count} '${cat}' coordination writes within hour-bucket ${hour}Z (threshold ${threshold}) — burst shape is what a guaranteed-channel flood looks like; investigate or dismiss`, at });
+      }
+      nextAck.burstWindows = seenWindows.slice(-200);
+    } catch { /* bank absent */ }
+    if (alerts.length === 0) {
+      console.log('no new alerts');
+    } else {
+      console.log(`${alerts.length} alert(s):`);
+      for (const a of alerts) console.log(`  [${a.kind}] ${a.at ? a.at + ' ' : ''}${a.summary}`);
+    }
+    if (doAck) {
+      const tmp = `${ackPath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(nextAck, null, 2) + '\n', { mode: 0o600 });
+      fs.renameSync(tmp, ackPath);
+      console.log('waterline acknowledged — consumption-order cursors advanced past all reported alerts');
+    } else if (alerts.length > 0) {
+      console.log('(run with --ack to advance the waterline past these alerts)');
+    }
+    return;
+  }
+
+  if (verb === 'bank-visibility') {
+    // read-side visibility boundary operator ceremony (blocking-debt closure, signed
+    // round-7 prescription): visibility is the dangerous-goods clearance of the read
+    // surface — replication routing controls WHERE copies live, visibility controls
+    // WHO can query online. NEVER an MCP tool: edge callers must not reach this surface
+    // through any tool, or the boundary is a configuration mirage. Fail-closed both ways:
+    // absent field = owner-only; opening to edge demands --yes + --reason.
+    const space = arg(args, 'space');
+    const to = arg(args, 'to');
+    const reason = arg(args, 'reason');
+    if (!space) fail('bank-visibility requires --space <id>');
+    if (to !== 'edge' && to !== 'owner') fail('bank-visibility requires --to edge|owner');
+    if (!reason) fail('bank-visibility requires --reason <why> — visibility flips are dangerous-goods clearance: audit evidence, never silent flips');
+    if (to === 'edge' && !args.includes('--yes')) {
+      fail(`refused — opening '${space}' to edge visibility makes its ENTIRE corpus readable AND write-addressable from every remote-mcp channel (subject to per-entry category/tag/tier egress filters — item-level curation stays enforced independently). re-run with --yes to confirm the operator accepts this.`);
+    }
+    const metaPath = path.join(home, 'bank-spaces.json');
+    let meta: Record<string, { classification?: number; description?: string; visibility?: 'owner' | 'edge' }> = {};
+    try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')); } catch { /* absent = empty, fail-closed semantics unchanged */ }
+    const prior = meta[space]?.visibility ?? 'owner';
+    meta[space] = { ...(meta[space] ?? {}), visibility: to === 'edge' ? 'edge' : 'owner' };
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2) + '\n', { mode: 0o600 });
+    // audit evidence into the stream rail — visibility flips are dangerous-goods clearance,
+    // the rail is where the operator's future forensic self looks
+    try {
+      const store = new StreamStore(home);
+      const { beaconForSession } = await import('./beacons.js');
+      const rec = beaconForSession(home, 'operator-visibility-audit', 1);
+      store.append({
+        beacon: rec.beacon,
+        turn_seq: 0,
+        user_msg: `bank-visibility flip: space='${space}' ${prior} -> ${to} reason='${reason}' at=${new Date().toISOString()} — dangerous-goods clearance of the online-query surface`,
+        verbatim: true,
+      });
+    } catch (e) {
+      console.error('mns sync: visibility audit append failed (the config flip stands; audit loss is loud, never silent):', e);
+    }
+    console.log(`space '${space}' visibility: ${prior} -> ${to} — ${to === 'edge' ? 'edge channels may now read and address this bank (item-level egress filters still apply independently)' : 'edge channels now see NOTHING of this bank — existence-invisible and unaddressable'}`);
+    return;
+  }
   if (verb === 'retire' || verb === 'unretire') {
     const space = arg(args, 'space');
     const reason = arg(args, 'reason');

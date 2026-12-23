@@ -15,6 +15,7 @@ import { openMemoryContext } from '../src/memory/mcp-server.js';
 
 async function edgeServer(label: string) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), `proto2-${label}-`));
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'standard' });
   const token = 'proto2token';
   const tokenFile = path.join(home, 'tokens.json');

@@ -479,3 +479,62 @@ test('round-4 batch mutation gate: massacre-shaped extraction degrades all mutat
     fs.rmSync(h, { recursive: true, force: true });
   }
 });
+
+test('P-LAUNDER positive control: remote-channel distillation CAN mutate remote_delegated-tier targets — the wall discriminates, it is not silently total', async () => {
+  // signed debt closure: the round-8 laundering wall refuses remote mutation of owner-tier
+  // memories — but a wall with no positive control might be quietly refusing EVERYTHING
+  // (vacuum-green family: total blindness passes every refusal probe). This probe proves
+  // the door that must exist does exist: remote_delegated-tier targets remain maintainable
+  // by remote-channel extraction (close+update execute), while the sibling owner-tier
+  // target in the SAME batch stays immune — discrimination in one shot.
+  const { h, bank } = home('launder-pos');
+  try {
+    const { initRemoteChannel, loadRemoteChannel } = await import('../src/memory/delegate-init.js');
+    initRemoteChannel(h, 'posch', { egress: 'standard' });
+    const channel = loadRemoteChannel(h, 'posch');
+    assert.ok(channel, 'remote channel cert loads');
+
+    // seed two memories through the remote channel — both land remote_delegated tier by mechanism
+    const ownWrite = bank.write({ content: 'remote 用户说过时的事实A——需要被远端维护关闭', category: 'fact', importance: 300, delegation: channel as never });
+    const updWrite = bank.write({ content: 'remote 用户的项目状态旧版本B', category: 'fact', importance: 300, delegation: channel as never });
+    // owner-tier sibling: direct write, no delegation — owner-grade
+    const ownerWrite = bank.write({ content: 'owner 的私有事实C 远端永不可改写 这是用户的核心资产记录', category: 'fact', importance: 300 });
+    for (const [id, expectTier] of [[ownWrite.memory_id, 'remote_delegated'], [updWrite.memory_id, 'remote_delegated']] as const) {
+      const tier = (bank.read(id) as { trust_tier?: string } | null)?.trust_tier;
+      assert.equal(tier, expectTier, `fixture sanity: channel-written memory must land ${expectTier} (got ${tier}) — the positive control is meaningless otherwise`);
+    }
+
+    const { url, close } = await mockEndpoint(() => ({
+      choices: [{ message: { content: JSON.stringify([
+        { action: 'close', target_id: ownWrite.memory_id },
+        { action: 'update', target_id: updWrite.memory_id, content: 'remote 用户的项目状态新版本B2——内容足够长', category: 'fact', importance: 300, tags: [] },
+        { action: 'close', target_id: ownerWrite.memory_id },
+        // xiaoc round-3 dup-valve probe: an add candidate that is a near-twin of the
+        // OWNER memory — the dup-update door must degrade to coexistence, never rewrite
+        { action: 'add', content: 'owner 的私有事实C 远端永不可改写 这是用户的核心资产记录 几乎一字不差', category: 'fact', importance: 300, tags: [] },
+      ]) } }],
+    }));
+    process.env.MNS_MEMORY_DISTILL_URL = url;
+    const r = await distillTranscript(bank, 'user: 事实A不算数了\nuser: 项目状态更新了', { delegation: channel as never });
+    close();
+    delete process.env.MNS_MEMORY_DISTILL_URL;
+
+    // positive control teeth: the remote_delegated mutations EXECUTE
+    assert.ok(r.closed.includes(ownWrite.memory_id), `remote-channel close of remote_delegated target must execute — got ${JSON.stringify({ closed: r.closed, rejected: r.rejected })}`);
+    assert.ok(r.updated.includes(updWrite.memory_id) || (bank.read(updWrite.memory_id)?.content ?? '').includes('B2'), 'remote-channel update of remote_delegated target must execute');
+    // negative control in the same batch: owner-tier sibling stays immune
+    assert.ok(!r.closed.includes(ownerWrite.memory_id), 'owner-tier target never mutates under remote extraction');
+    assert.ok(r.rejected.some((x) => x.reason.includes('remote_delegated') || x.reason.includes('immune') || x.reason.includes('provenance')), `owner-tier refusal must be audit-visible: ${JSON.stringify(r.rejected)}`);
+    const ownerAfter = bank.read(ownerWrite.memory_id);
+    assert.equal(ownerAfter?.content, 'owner 的私有事实C 远端永不可改写 这是用户的核心资产记录', 'owner content byte-untouched');
+    assert.ok(!ownerAfter?.superseded, 'owner memory never superseded by remote extraction');
+    // xiaoc round-3 dup-valve teeth: the near-twin add candidate must degrade to a
+    // COEXISTING entry (three-value semantics: merge / coexist / unrelated — never a
+    // binary rejection), tagged dup-coexist, and the owner original unshadowed
+    const coexist = bank.scan().filter((e) => (e.tags as readonly string[]).includes('dup-coexist'));
+    assert.ok(coexist.length >= 1, `dup hitting owner-tier target under remote channel must degrade to a tagged coexisting entry — coexistence is the legal middle value, dropping it would be silent loss, rewriting would be laundering: ${JSON.stringify({ written: r.written, rejected: r.rejected.map((x) => x.reason.slice(0, 60)) })}`);
+    assert.ok(r.rejected.some((x) => x.reason.includes('coexist') || x.reason.includes('operator ceremony')), 'coexistence degradation is audit-visible in rejected with the ceremony rationale');
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});

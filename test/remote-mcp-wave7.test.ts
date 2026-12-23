@@ -128,6 +128,7 @@ test('R2 control: cert without channel marker passes through to honest ceiling',
 test('R3 e2e: write through HTTP endpoint derives at most remote_delegated at scan', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7e2e-'));
   const token = 'testtoken123';
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'standard' });
   const server = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile: undefined, plaintextAck: true });
   // server generates+prints its own token when no file — inject ours instead: restart with file
@@ -181,6 +182,7 @@ test('R3 e2e: write through HTTP endpoint derives at most remote_delegated at sc
 
 test('R4 auth discipline: wrong token 401, and unmarked channel label refuses startup', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7auth-'));
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'standard' });
   const tokenFile = path.join(home, 'tokens.json');
   fs.writeFileSync(tokenFile, JSON.stringify({ default: 'righttoken' }), { mode: 0o600 });
@@ -222,6 +224,7 @@ test('R5 reverse-proxy shape: external Host + valid token passes on exposed bind
   // signed deployment shape — reverse proxies forward external hostnames by design.
   // Double-track verification: exposed bind accepts external Host, loopback bind rejects it.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7r5-'));
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'standard' });
   const tokenFile = path.join(home, 'tokens.json');
   fs.writeFileSync(tokenFile, JSON.stringify({ default: 'tok' }), { mode: 0o600 });
@@ -249,7 +252,9 @@ test('R6 label attribution granularity: two labels produce distinguishable chann
   // 小C round-1 L2: the signed M2 promise — attribution granularity = label — needs
   // evidence: writes through two labels carry certs whose channel_label provably differ.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7r6-'));
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'alpha', { egress: 'standard' });
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'beta', { egress: 'standard' });
   const tokenFile = path.join(home, 'tokens.json');
   fs.writeFileSync(tokenFile, JSON.stringify({ alpha: 'tok-alpha', beta: 'tok-beta' }), { mode: 0o600 });
@@ -294,6 +299,7 @@ test('R7 third track: loopback bind + reverse-proxy whitelist (Gemini D1 — the
   // service. Unwhitelisted external Hosts still die; whitelisted ones pass. There is
   // no disable — only enumeration.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7r7-'));
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'standard' });
   const tokenFile = path.join(home, 'tokens.json');
   fs.writeFileSync(tokenFile, JSON.stringify({ default: 'tok' }), { mode: 0o600 });
@@ -330,6 +336,7 @@ test('P-R1 end-to-end visibility: remote HTTP write MUST be recall-visible (writ
   // end-to-end lock the suite was missing.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pr1-'));
   const token = 'pr1token';
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'standard' });
   const tokenFile = path.join(home, 'tokens.json');
   fs.writeFileSync(tokenFile, JSON.stringify({ default: token }), { mode: 0o600 });
@@ -374,6 +381,7 @@ test('R8 capability-URL: /mcp/<label>/<token> authenticates identically to beare
   // itself. Hosts without header support (Gemini/GPT connector UIs) carry the same
   // unguessable string in the URL — never a enumerable label alone.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7cap-'));
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'standard' });
   const capToken = 'xK9fT2mQpL7wR4vN8sJ1hB6gD3cZ0yU5';
   const tokenFile = path.join(home, 'tokens.json');
@@ -404,6 +412,7 @@ test('R8 capability-URL: /mcp/<label>/<token> authenticates identically to beare
 
 test('R9 capability/bearer equivalence: same write through both tracks lands with identical channel attribution', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wave7eq-'));
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 }); // visibility-era migration: edge recall of the default bank requires explicit edge visibility — pre-boundary doctrine assumed open
   initRemoteChannel(home, 'default', { egress: 'standard' });
   const capToken = 'mP3xR8vK2wN5qT7zL9sJ4hF1bG6dC0yA';
   const tokenFile = path.join(home, 'tokens.json');

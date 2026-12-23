@@ -18,6 +18,7 @@
  */
 
 import fs from 'node:fs';
+import { mutationAllowedByChannel } from './mutation-acl.js';
 import { MemoryBank, MemoryEntry } from './bank.js';
 import { sha256Hex } from '../core/canonical.js';
 import { rankForInput, tokenize } from './retrieval.js';
@@ -301,8 +302,8 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
     // remote_delegated tier; owner_self/device-verified content is immune regardless of
     // importance. Otherwise a remote user plants text that laundering-updates the owner's
     // bank — cross-domain mutation authority with zero ceremony.
-    const isRemoteChannel = ((options.delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class === 'remote-mcp');
-    if (isRemoteChannel && tierEvidence.trust_tier !== 'remote_delegated') return false;
+    const channelClass = (options.delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class;
+    if (!mutationAllowedByChannel(tierEvidence.trust_tier, channelClass)) return false;
     return true;
   };
   const mutationCount = candidates.filter(executableMutation).length;
@@ -363,8 +364,8 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
       // remote-channel distillation rides adversarial-grade input — mutation authority is
       // provenance-scoped, owner-tier memories immune at ANY importance. A remote user
       // planting "the user no longer…" must hit mechanism, never discretion.
-      const execRemote = ((options.delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class === 'remote-mcp');
-      if (execRemote && targetTierEvidence.trust_tier !== 'remote_delegated') {
+      const execChannelClass = (options.delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class;
+      if (!mutationAllowedByChannel(targetTierEvidence.trust_tier, execChannelClass)) {
         result.rejected.push({ content: (c.target_id ?? '').slice(0, 60), reason: `${c.action} refused — remote-channel extraction may mutate only remote_delegated-tier memories; owner-tier content is immune at any importance (trust-laundering wall)` });
         continue;
       }
@@ -434,8 +435,8 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
         // dup-update is the same laundering in a quieter costume. Degrade to coexistence:
         // the facts sit side by side, merge remains the operator ceremony's power.
         const dupTier = (dup as { trust_tier?: string }).trust_tier;
-        const dupRemote = ((options.delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class === 'remote-mcp');
-        if (dup.importance > 500 || (dupRemote && dupTier !== 'remote_delegated')) {
+        const dupChannelClass = (options.delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class;
+        if (dup.importance > 500 || !mutationAllowedByChannel(dupTier, dupChannelClass)) {
           const w = bank.write({
             content: c.content,
             category: c.category,

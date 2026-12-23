@@ -120,11 +120,11 @@ label 字符集允许连字符，前缀匹配是假墙；机制不解释层级�
 4. 被动面消费的内容源必须与主动面同源或更窄
 
 ### 未闭合 blocking debts（封刀批诚实清单）
-1. **多记忆库 read-side visibility 边界**（小B round-7 攻击，小C签署+三锁）：edge recall 当前全域可查——复制路由控制的传播面被在线查询侧门架空。处方已签：visibility 字段+operator级变更仪式+审计轨+probe edge 不可达。**签署未实现=本届狩猎最大欠账**，blocking 级
+1. ~~**多记忆库 read-side visibility 边界**~~ **已闭合 2026-12-23**（visibility 字段+readVisibleSpaces 扫域窄化+memory_banks 存在性隐身+写侧同界+operator ceremony `mns sync bank-visibility`+审计轨入 stream+probe V1-V8）。闭合过程抓出额外真 bug：scanSpaces 空数组回退反转——edge 零可见库时回退到主库全扫，墙在最要紧时完全倒置（V1 红抓现行）。**部署承诺诚实版**：edge 部署要写入能力必须做一次显式 `bank-visibility` 仪式——不是零影响，是一次性 operator 动作；fail-closed 断写比漏读安全。写侧墙 rationale：防语料投毒非防泄漏（写是输入）。operator-* beacon 前缀=审计轨制品正面清单——蒸馏/恢复/投影一切消费面机制过滤，绝不靠 round-6 墙的副作用碰巧安全
 2. mutation-acl 数据驱动化：provenance 免疫逻辑硬编码在工具面/distiller，应条目自携可变域
 3. P-LAUNDER 正对照（remote_delegated 目标确实可关）需 delegation 签署写入 harness 件
-4. vacuum-green 普查立项：assertion 在机制不点火时平凡为真的存量未知
-5. operator 告警面：碰撞取证制品 30d 倒计时已启动，读者未出生
+4. ~~vacuum-green 普查~~ **已闭合 2026-12-23**：全测试族条件断言扫描 18 候选人工分诊——真真空 1（ATTR-L4 召回不点火则断言不跑，已迁徙正对照锁位）；装饰性真空 1（replication eviction-recovery assert.ok(true) 注释块，真牙在末尾断言，深水线状态 probe 挂账）；其余为合法锚定守卫/属性测试量化不变量/旗标模式。方法入档：条件守卫断言是第一嫌疑族，正对照先行是唯一免疫形状
+5. operator 告警面：闭合——`memory-sync alerts` 落地。pull 型只读，水位线按消费序（jsonl 行号/stream 落盘序，绝不事件时间戳——集群 HLC skew 下时间戳是证据不是序）。正面清单七类：collision 证据/relocation-failure/relocation-stuck/undistillable conviction/visibility-ceremony/session-fracture/zombie-activity/coordination-burst（STATE 重建非事件回放，round-5 教义：conviction 是状态）。beacon 解析走 beacon 账本 session_base 不走随机 id 字符串匹配（开发期实捕两处假匹配）。probe 6/6 绿
 6. stdio token 化+宿主进程隔离实证矩阵（联合立项）
 
 ---
