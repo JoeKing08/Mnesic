@@ -1,6 +1,7 @@
 ---
 name: mns-memory
 description: 跨宿主持久记忆纪律——何时召回、何时写入、写什么、不写什么。适用于一切挂载 mns-memory MCP 的宿主。
+version: 1
 ---
 
 # mns-memory 使用纪律

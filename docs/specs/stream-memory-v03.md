@@ -126,3 +126,23 @@ label 字符集允许连字符，前缀匹配是假墙；机制不解释层级�
 4. vacuum-green 普查立项：assertion 在机制不点火时平凡为真的存量未知
 5. operator 告警面：碰撞取证制品 30d 倒计时已启动，读者未出生
 6. stdio token 化+宿主进程隔离实证矩阵（联合立项）
+
+---
+
+## 自教会服务器补编（self-teaching server arc，v0.2 签署 2026-12-23）
+
+**背景裁决（用户原话压缩）**：使用者暴露面从简——用不了 skill 文件的宿主（GPT free 级）不该是二等公民；泛 skill 做成工具，"那为啥不更进一步"。不支持远程 MCP 的宿主没治，不是战场。
+
+**三层通道**：L1 initialize/server/discover 的 instructions（已在 dd6e3f7 落地，单源双通道）；L2 memory_skill 工具+服务器督促记账（本补编主体）；L3 工具描述 bootstrap（usage-statement 文体，imperative-hijack 是 OWASP 投毒签名，lint 锁位）。
+
+**教学单位教义（小C round-1 主攻击产物）**：纪律的物理载体是模型上下文窗口，不是会话——"文本被取过≠纪律在场"（压缩即失忆）。因此记账不是裸 bit 而是 (skill_version, countAtFetch) 二元组：SKILL.md 版本前进重催一次；衰减钟每 50 个**服务器自数响应数**重催一次。衰减钟绝不用客户端自报 turn_seq——压缩后部分宿主从 1 重数，客户端时钟会冻结衰减钟，服务器自己的账是唯一诚实时钟。50 为拍脑袋初值，实测后可调。
+
+**静态资源法**：memory_skill 的 content[0] 与 skills/mns-memory/SKILL.md 字节一致——字节锁不只是防漂移，是封死 DATA→指令升维门（记忆内容永远不许借道进入指令级通道）。credit 笔记走独立的 content[1]，不污染字节面。
+
+**督促文体**：单行、状态陈述、非祈使；不变式二元——教学不新则在场，新则消失，无部分学分无闪烁状态机。
+
+**诚实边界**：①调用即算是唯一机械信号，模型可以不读全文——dumb 防不住但衰减重催使其不再致命 ②服务器重启后督促账清零，每会话复催一次（便宜且方向诚实；持久化会产生生命周期面换几乎零收益）③SKILL.md version bump 后所有现存会话下次 memory_turn 均重催——单机个人用无感，舰队级规模是一次性督促风暴，记录在案不修 ④edge 信道 credit 需传 session_token，stdio 自动记账。edge credit 路径逻辑已走查未点火（probe 设施成本不成比例，在案）。
+
+probe 锁位：test/selfteach.test.ts ST-1~ST-7（instructions 单源/字节一致/初催-消隐-无闪烁/衰减重催端到端/版本重催/tools 面可见/文体 lint）。
+
+**部署耦合追缴结案（小C round-2）**：v0.1 原案"构建期内嵌"与落地"repo 直读"的矛盾——直读消灭复制漂移但引入部署耦合。核查结论：package.json files 字段含 skills/，repo 与 npm 包两种形态共享同一相对布局（dist/src/memory → ../../../skills），标准部署全覆盖；仅异 exotic 局部拷贝部署会缺文件。缺失时是**腐败不是静默**：memory_skill 响亮报错+memory_turn 响应带 CORRUPTION 行+启动 console.error——静默降级恰好会剥夺最不懂的宿主（自教会通道的第一受众），rewrite 空转假绿同族已锁。
