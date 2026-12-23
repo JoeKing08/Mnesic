@@ -88,7 +88,10 @@ ${filtered.length > 200 ? `<small>showing first 200 of ${filtered.length}</small
       res.writeHead(404, { 'content-security-policy': csp });
       res.end('not found');
     })().catch((err) => {
-      res.writeHead(500);
+      // hunt-s2 round-3: error reflection without a content-type header leaves the
+      // browser free to sniff text/html — a memory-content-carrying error message
+      // would render as markup. Pin text/plain: errors are data, never layout.
+      res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
       res.end(String((err as Error).message).slice(0, 200));
     });
   });

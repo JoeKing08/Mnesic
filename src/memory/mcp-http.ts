@@ -150,8 +150,40 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
         res.end(JSON.stringify({ error: 'unauthorized' }));
         return;
       }
+      // xiaoc hunt-s2 round-1: body size cap — the authenticated edge client is a
+      // semi-trusted principal by design, and an unbounded body is an OOM weapon
+      // (1GB POST = 2GB spike: chunks array + concat copy). "跨域必死是教义，同域限量
+      // 是保险" — MCP payloads are KB-scale; even verbatim memory writes never reach MB.
+      // Slow-drip is the same family: a per-connection read clock kills slowloris-after-auth.
+      const BODY_CAP = 4 * 1024 * 1024;
+      const BODY_READ_TIMEOUT_MS = 30_000;
+      let bodyBytes = 0;
+      let bodyOverflow = false;
+      let overflowKind: 'cap' | 'slow' | null = null;
+      const reject413 = (): void => {
+        // hunt-s2 probe-caught: destroying req BEFORE responding kills the socket with it —
+        // the 413 never reaches the client (ECONNRESET). Respond first, drain/destroy after
+        // the response flushes. The insurance must be visible to be a deterrent.
+        res.writeHead(413, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32000, message: `payload too large or too slow — body cap ${BODY_CAP} bytes / read clock ${BODY_READ_TIMEOUT_MS}ms (same-domain volume insurance; legitimate MCP payloads are KB-scale)` } }), () => {
+          try { req.destroy(); } catch { /* already closed */ }
+        });
+      };
+      const readClock = setTimeout(() => { bodyOverflow = true; overflowKind = 'slow'; req.pause(); reject413(); }, BODY_READ_TIMEOUT_MS);
       const chunks: Buffer[] = [];
-      for await (const c of req) chunks.push(c as Buffer);
+      try {
+        for await (const c of req) {
+          if (bodyOverflow) break;
+          bodyBytes += (c as Buffer).length;
+          if (bodyBytes > BODY_CAP) { bodyOverflow = true; overflowKind = 'cap'; break; }
+          chunks.push(c as Buffer);
+        }
+      } catch { if (!bodyOverflow) { bodyOverflow = true; overflowKind = 'cap'; } }
+      clearTimeout(readClock);
+      if (bodyOverflow) {
+        if (overflowKind === 'cap') reject413();
+        return; // slow-clock path already responded inside the timer
+      }
       let rpc;
       try {
         rpc = JSON.parse(Buffer.concat(chunks).toString('utf8'));

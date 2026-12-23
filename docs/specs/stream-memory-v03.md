@@ -121,11 +121,11 @@ label 字符集允许连字符，前缀匹配是假墙；机制不解释层级�
 
 ### 未闭合 blocking debts（封刀批诚实清单）
 1. ~~**多记忆库 read-side visibility 边界**~~ **已闭合 2026-12-23**（visibility 字段+readVisibleSpaces 扫域窄化+memory_banks 存在性隐身+写侧同界+operator ceremony `mns sync bank-visibility`+审计轨入 stream+probe V1-V8）。闭合过程抓出额外真 bug：scanSpaces 空数组回退反转——edge 零可见库时回退到主库全扫，墙在最要紧时完全倒置（V1 红抓现行）。**部署承诺诚实版**：edge 部署要写入能力必须做一次显式 `bank-visibility` 仪式——不是零影响，是一次性 operator 动作；fail-closed 断写比漏读安全。写侧墙 rationale：防语料投毒非防泄漏（写是输入）。operator-* beacon 前缀=审计轨制品正面清单——蒸馏/恢复/投影一切消费面机制过滤，绝不靠 round-6 墙的副作用碰巧安全
-2. mutation-acl 数据驱动化：provenance 免疫逻辑硬编码在工具面/distiller，应条目自携可变域
-3. P-LAUNDER 正对照（remote_delegated 目标确实可关）需 delegation 签署写入 harness 件
+2. ~~mutation-acl 数据驱动化~~ **收窄闭合 2026-12-23**：三执法点（memory_update/memory_forget/distiller exec墙+dup阀）归一消费单谓词 `mutationAllowedByChannel`——执法时读**当前 tier**（出生冻结 acl 与 tier 流转矛盾=晋升即洗钱，小C反杀成立）。acl 字段刻意未落地——提前落地的 schema 面是期货不是资产，随 operator 收紧仪式立项同生。行为不变锁 macltest 64/64+S2-L9 原样绿
+3. ~~P-LAUNDER 正对照~~ **已闭合 2026-12-23**：probe 绿——remote 信道蒸馏 close+update remote_delegated 目标执行、owner 目标同批免疫、dup 阀降级共存三值语义显式锁（dup-coexist tag+owner byte-untouched+audit-visible）。开发期根因自省：close 候选正确形状是无 content，带短 content 被 <8 字符过滤器丢弃=静默无操作——测试 mock 形状错非机制错
 4. ~~vacuum-green 普查~~ **已闭合 2026-12-23**：全测试族条件断言扫描 18 候选人工分诊——真真空 1（ATTR-L4 召回不点火则断言不跑，已迁徙正对照锁位）；装饰性真空 1（replication eviction-recovery assert.ok(true) 注释块，真牙在末尾断言，深水线状态 probe 挂账）；其余为合法锚定守卫/属性测试量化不变量/旗标模式。方法入档：条件守卫断言是第一嫌疑族，正对照先行是唯一免疫形状
 5. operator 告警面：闭合——`memory-sync alerts` 落地。pull 型只读，水位线按消费序（jsonl 行号/stream 落盘序，绝不事件时间戳——集群 HLC skew 下时间戳是证据不是序）。正面清单七类：collision 证据/relocation-failure/relocation-stuck/undistillable conviction/visibility-ceremony/session-fracture/zombie-activity/coordination-burst（STATE 重建非事件回放，round-5 教义：conviction 是状态）。beacon 解析走 beacon 账本 session_base 不走随机 id 字符串匹配（开发期实捕两处假匹配）。probe 6/6 绿
-6. stdio token 化+宿主进程隔离实证矩阵（联合立项）
+6. stdio token 化+宿主进程隔离实证矩阵——**考古阶段闭合 2026-12-23**（docs/specs/stdio-attribution-matrix.md）：硬事实=resolveSessionBase 首行 edge-only 早退，stdio 全会话坍缩 stdio-local 单桶；关键洞察=tokenization 正确方向是桶内归因不是拆桶（拆碎即杀死黑板）。⚪格逐宿主实证+tokenization 设计稿攻防未开工
 
 ---
 

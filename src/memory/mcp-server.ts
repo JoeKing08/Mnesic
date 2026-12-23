@@ -736,7 +736,11 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
   // the session-level check-in declaration inherits; absent that, a single-space server
   // defaults to its only space (degenerate case semantically equivalent to explicit);
   // a multi-space server with no declaration REFUSES and teaches — never guesses.
-  const accessibleSpaces: readonly string[] = scanSpaces && scanSpaces.length > 0 ? scanSpaces : ['bank'];
+  // hunt-s2 round-6: empty-set semantic inversion survivor — same genus as the round-7
+  // visibility inversion. undefined scanSpaces = legacy single-bank default; empty array
+  // = deliberate zero-bank federation and must stay empty (fail-closed: every write
+  // refused, nothing scanned — never silently re-open the primary bank).
+  const accessibleSpaces: readonly string[] = scanSpaces != null ? scanSpaces : ['bank'];
   // read-side visibility boundary (blocking-debt closure, signed round-7): on edge channels
   // the scan/address space narrows to edge-visible banks ONLY. Fail-closed: absent visibility
   // field means owner-only (migration degrade is honest — existing operators flip explicitly).

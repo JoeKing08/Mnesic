@@ -136,15 +136,52 @@ function readWireBatches(inboxDir: string): { frames: RepFrame[]; consumed: stri
     try {
       const batch = JSON.parse(fs.readFileSync(fp, 'utf8')) as WireBatch;
       if (Array.isArray(batch.frames)) {
+        let frameIdx = 0;
         for (const raw of batch.frames) {
+          frameIdx++;
           const { frames: decoded, errors } = decodeFrames(JSON.stringify(raw) + '\n');
-          if (errors.length === 0) frames.push(...decoded);
+          if (errors.length === 0) {
+            frames.push(...decoded);
+          } else {
+            // xiaoc hunt-s2 round-5: batch-level corruption has a quarantine ceremony but
+            // frame-level decode failure was silently swallowed — a crafted semi-corrupt
+            // batch from a compromised paired device loses bad frames invisibly, and the
+            // ack fallback turns loss into an infinite-retransmit loop with zero
+            // observability. Loud audit, never batch quarantine (innocent frames ride).
+            console.error('replication: FRAME DECODE FAILURE in batch ' + String(batch.batch_id ?? fp) + ' frame #' + frameIdx + ' — ' + errors.length + ' error(s); frame dropped, batch otherwise consumed, sender retransmits until acknowledged');
+            // xiaoc hunt-s2 round-5 supplement: console.error evaporates in daemon form —
+            // the audit must be durable to have a reader (alerts positive list type
+            // frame-decode-failure consumes this ledger in consumption order)
+            try {
+              const ledgerDir = path.dirname(fp);
+              fs.appendFileSync(path.join(ledgerDir, '..', 'frame-decode-failures.jsonl'), JSON.stringify({ at: new Date().toISOString(), batch: String(batch.batch_id ?? fp), frame: frameIdx, errors: errors.length }) + '\n', { mode: 0o600 });
+            } catch { /* audit failure never blocks replication */ }
+          }
         }
       }
       consumed.push(fp);
     } catch {
       // unparseable batch — quarantine by renaming, never crash the loop and never retry forever
-      try { fs.renameSync(fp, fp + '.bad'); consumed.push(fp + '.bad'); } catch { /* leave it */ }
+      try {
+        fs.renameSync(fp, fp + '.bad'); consumed.push(fp + '.bad');
+        // xiaoc hunt-s2 round-7: quarantine is durable-ledger-visible — .bad files accrete
+        // silently otherwise, and a corrupt peer feeding poison batches inflates the inbox
+        // forever with zero operator awareness. Ledger line per quarantine + cap compaction:
+        // beyond 50 .bad files the oldest collapse into a single summary ledger line and are
+        // deleted — the evidence survives, the disk does not.
+        try {
+          const inboxDir = path.dirname(fp);
+          const homeGuess = path.dirname(inboxDir);
+          const ledger = path.join(homeGuess, 'quarantine.jsonl');
+          fs.appendFileSync(ledger, JSON.stringify({ at: new Date().toISOString(), batch: path.basename(fp), kind: 'quarantine' }) + '\n', { mode: 0o600 });
+          const bads = fs.readdirSync(inboxDir).filter((x) => x.endsWith('.bad')).map((x) => ({ name: x, mtime: fs.statSync(path.join(inboxDir, x)).mtimeMs })).sort((a, b) => a.mtime - b.mtime);
+          if (bads.length > 50) {
+            const excess = bads.slice(0, bads.length - 50);
+            for (const victim of excess) { try { fs.unlinkSync(path.join(inboxDir, victim.name)); } catch { /* racing */ } }
+            fs.appendFileSync(ledger, JSON.stringify({ at: new Date().toISOString(), kind: 'compaction', count: excess.length, oldest: excess[0]?.name }) + '\n', { mode: 0o600 });
+          }
+        } catch { /* ledger is best-effort; quarantine itself already landed */ }
+      } catch { /* leave it */ }
     }
   }
   return { frames, consumed };

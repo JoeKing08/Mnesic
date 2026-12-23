@@ -191,6 +191,10 @@ async function main(): Promise<void> {
       try {
         db.prepare("INSERT INTO meta(key, value) VALUES ('global_fencing_epoch', '0') ON CONFLICT(key) DO NOTHING").run();
         const row = db.prepare("SELECT value FROM meta WHERE key = 'global_fencing_epoch'").get() as { value: string };
+        // xiaoc hunt-s2 round-10: defensive assert — a pre-corrupted meta value would
+        // write NaN as the fencing epoch and amplify the corruption; one line of isFinite
+        // turns amplification into a loud stop (corruption containment, never corruption cure)
+        if (!Number.isFinite(Number(row.value))) fail(`adopt aborted — global_fencing_epoch meta value is non-numeric ('${row.value}'); the database is pre-corrupted, fix it before any ceremony`);
         const next = Number(row.value) + 1000;
         db.prepare("UPDATE meta SET value = ? WHERE key = 'global_fencing_epoch'").run(String(next));
         bumped += 1;
@@ -213,6 +217,38 @@ async function main(): Promise<void> {
     const currentRoot = locations[space] ?? path.join(home, 'namespaces', 'memory', 'spaces', space);
     if (!fs.existsSync(currentRoot)) fail(`space '${space}' not found at ${currentRoot} — nothing to move`);
     if (fs.existsSync(to) && fs.readdirSync(to).length > 0) fail(`target ${to} exists and is non-empty — refusing to merge into unknown content`);
+    // xiaoc hunt-s2 round-8: rehome of a LIVE bank is a torn-copy machine — sqlite WAL
+    // files and jsonl segments copy at different instants mid-write, file+byte counts
+    // pass regardless, and the registry then points production at the torn copy while
+    // the operator believes the ceremony succeeded. Quieting is mandatory:
+    // (a) fresh presence heartbeat or very-recent writes = daemon alive -> REFUSE unless
+    //     --yes re-confirms with the risk spelled out;
+    // (b) sqlite content-level verification replaces the count-only farce — a checkpoint
+    //     plus integrity_check on the COPY proves the bytes are a coherent database,
+    //     never just the right number of them.
+    const detectActivity = (root: string): string | null => {
+      try {
+        const thresholdMs = 5000;
+        const now = Date.now();
+        let recent: string | null = null;
+        const walk = (dir: string): void => {
+          for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+            const p2 = path.join(dir, e.name);
+            if (e.isDirectory()) { walk(p2); continue; }
+            try { if (now - fs.statSync(p2).mtimeMs < thresholdMs) recent = recent ?? p2; } catch { /* vanished */ }
+          }
+        };
+        walk(root);
+        return recent;
+      } catch { return null; }
+    };
+    const activeFile = detectActivity(currentRoot);
+    if (activeFile) {
+      if (!args.includes('--yes')) {
+        fail(`refused — write activity detected in the source within the last 5s (${activeFile}). A live daemon makes rehome a torn-copy machine: sqlite WAL/jsonl segments copy at different instants and count-verification passes anyway. STOP the daemon first (or re-run with --yes to accept a possibly-torn copy — the copy integrity_check will still run, but a passing check does not prove you lost nothing written mid-copy)`);
+      }
+      console.error('WARNING: rehome proceeding despite live-write evidence — torn-copy risk accepted by operator; post-copy integrity_check still enforced');
+    }
     fs.mkdirSync(to, { recursive: true });
     const countBytes = (root: string): { files: number; bytes: number } => {
       let files = 0, bytes = 0;
@@ -232,6 +268,34 @@ async function main(): Promise<void> {
     if (before.files !== after.files || before.bytes !== after.bytes) {
       fail(`copy verification FAILED — source ${before.files} files/${before.bytes}B vs target ${after.files} files/${after.bytes}B; registry untouched, investigate before retrying`);
     }
+    // content-level verification: byte counts pass on torn copies — integrity_check does not
+    let sqliteVerified = false;
+    const sqliteCopies: string[] = [];
+    const findSqlite = (dir: string): void => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p2 = path.join(dir, e.name);
+        if (e.isDirectory()) findSqlite(p2);
+        else if (e.name === 'state.sqlite') sqliteCopies.push(p2);
+      }
+    };
+    findSqlite(to);
+    for (const dbPath of sqliteCopies) {
+      try {
+        const { DatabaseSync } = await import('node:sqlite');
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          const rows = db.prepare('PRAGMA integrity_check').all() as Array<{ integrity_check?: string }>;
+          const verdict = rows[0]?.integrity_check ?? '';
+          if (verdict !== 'ok') fail(`copy content verification FAILED — sqlite integrity_check on ${dbPath}: ${verdict}. The copy is torn; registry untouched, investigate before retrying`);
+          else sqliteVerified = true;
+        } finally {
+          db.close();
+        }
+      } catch (err) {
+        if ((err as Error).message.includes('content verification FAILED')) throw err;
+        fail(`copy content verification FAILED — cannot open sqlite copy ${dbPath}: ${(err as Error).message}. The copy is suspect; registry untouched`);
+      }
+    }
     locations[space] = to;
     saveSpaceLocations(home, locations);
     // retire source by rename — never delete operator data mechanically
@@ -240,7 +304,7 @@ async function main(): Promise<void> {
     if (!loadSpaceLocations(home)[space] || currentRoot.startsWith(path.join(home, 'namespaces'))) {
       try { fs.renameSync(currentRoot, retired); } catch { /* rename failure is cosmetic — registry already points at the copy */ }
     }
-    console.log(`rehomed '${space}': ${before.files} files/${before.bytes}B copied+verified to ${to}`);
+    console.log(`rehomed '${space}': ${before.files} files/${before.bytes}B copied to ${to} — ${sqliteVerified ? 'content-verified (byte counts + sqlite integrity_check)' : 'byte counts matched; no sqlite present, so no content-level check applied — run fsck-style inspection before trusting if the daemon was mid-write'}`);
     console.log(`registry updated — daemon reads the bank there from now on. source retired at ${retired} (inspect, then delete by hand when confident)`);
     console.log(`note: memory KEYS stay in home (memory-keys/${space}/) — the external volume carries data, not keys; the volume alone is encrypted dead weight, honestly by design (v1)`);
     return;
@@ -307,6 +371,12 @@ async function main(): Promise<void> {
   // ---- LAN cluster formation (round-1 signed): pairing ceremony + bridge daemon ----
   // membership is derived trust-graph state, never a first-class record; the invite
   // carries the birth-certificate trio (one-time / short-lived / bilateral confirmation)
+  // birth certificate — cluster-audit.jsonl (hunt-s2 round-7: lint-fired gap closed on the spot):
+  // 复制分类 NEVER replicates — pairing/membership events are local trust-graph evidence;
+  // carrying them across the wire would leak cluster topology to exactly the network it distrusts.
+  // 封口语义 append-only, one line per ceremony event — volume bounded by pairing/bridge
+  // frequency (operator-paced, trivially small forever); no rotation needed.
+  // 点火源 written synchronously at each cluster ceremony/daemon event on operator-invoked paths.
   const clusterAudit = (event: Record<string, unknown>) => {
     fs.appendFileSync(path.join(home, 'cluster-audit.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n');
   };
@@ -503,13 +573,15 @@ async function main(): Promise<void> {
     // event timestamps: in a cluster, HLC clock skew means events can be born already
     // behind a timestamp line and never reported. Per-source cursors track append/landing
     // order — jsonl line index for ledgers, received_at+entry_id for stream entries.
-    // Positive list v1: collision evidence, relocation failures/stuck intents,
-    // permanently-undistillable entries. Audit-rail visibility ceremonies are evidence,
-    // not alerts — deliberately absent.
+    // Positive list v2 (nine types): collision evidence, relocation failures/stuck
+    // intents, permanently-undistillable entries, visibility ceremonies, session
+    // fractures, zombie recoveries, coordination-write bursts, frame-decode failures,
+    // endpoint changes, quarantine events/compactions. New alert types enter only through this list — a type absent
+    // from the list does not exist for the operator.
     const since = arg(args, 'since');
     const doAck = args.includes('--ack');
     const ackPath = path.join(home, 'alerts-ack.json');
-    interface AckState { collision?: number; relocate?: number; distill?: number; visibility?: number; fracture?: number; zombie?: number; burstWindows?: string[] }
+    interface AckState { collision?: number; relocate?: number; distill?: number; visibility?: number; fracture?: number; zombie?: number; burstWindows?: string[]; frameDecode?: number; endpointChange?: number; quarantine?: number }
     let ack: AckState = {};
     try { ack = JSON.parse(fs.readFileSync(ackPath, 'utf8')) as AckState; } catch { /* absent = nothing acked */ }
     const sinceMs = since ? Date.parse(since) : null;
@@ -676,6 +748,65 @@ async function main(): Promise<void> {
       }
       nextAck.burstWindows = seenWindows.slice(-200);
     } catch { /* bank absent */ }
+    // 8. frame-decode failures — hostile/corrupt wire batches drop frames; the ledger is
+    // the only durable trace (console evaporates in daemon form). xiaoc hunt-s2 round-5
+    // supplement: loud means alerts-visible, not just stderr-visible.
+    try {
+      const fp = path.join(home, 'frame-decode-failures.jsonl');
+      if (fs.existsSync(fp)) {
+        const lines = fs.readFileSync(fp, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+        lines.forEach((line, idx) => {
+          try {
+            const rec = JSON.parse(line) as { at?: string; batch?: string; frame?: number; errors?: number };
+            const at = rec.at ?? '';
+            const summary = `wire batch ${rec.batch ?? '?'} frame ${rec.frame ?? '?'} failed decode (${rec.errors ?? '?'} error(s)) — a paired peer shipped a half-corrupt batch; replication may be silently spinning`;
+            if (sinceMs !== null) { if (Date.parse(at) >= sinceMs) alerts.push({ source: 'frame-decode', kind: 'frame-decode-failure', summary, at }); }
+            else if (idx + 1 > (ack.frameDecode ?? 0)) alerts.push({ source: 'frame-decode', kind: 'frame-decode-failure', summary, at });
+          } catch { /* malformed ledger line skips */ }
+        });
+        nextAck.frameDecode = lines.length;
+      }
+    } catch { /* ledger absent */ }
+    // 9. endpoint changes — routing authority events. A hijack attempt that passes HMAC
+    // (compromised pairing secret) or legitimate network moves both land here; the
+    // operator must be able to tell which (xiaoc hunt-s2 round-3 condition).
+    try {
+      const ep = path.join(home, 'endpoint-changes.jsonl');
+      if (fs.existsSync(ep)) {
+        const lines = fs.readFileSync(ep, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+        lines.forEach((line, idx) => {
+          try {
+            const rec = JSON.parse(line) as { at?: string; device?: string; from?: string | null; to?: string };
+            const at = rec.at ?? '';
+            const summary = `peer '${rec.device ?? '?'}' endpoint changed ${rec.from ?? '(none)'} -> ${rec.to ?? '?'} — verify this was a legitimate network move, not a hijack`;
+            if (sinceMs !== null) { if (Date.parse(at) >= sinceMs) alerts.push({ source: 'endpoint', kind: 'endpoint-change', summary, at }); }
+            else if (idx + 1 > (ack.endpointChange ?? 0)) alerts.push({ source: 'endpoint', kind: 'endpoint-change', summary, at });
+          } catch { /* malformed ledger line skips */ }
+        });
+        nextAck.endpointChange = lines.length;
+      }
+    } catch { /* ledger absent */ }
+    // 10. quarantine events — corrupt wire batches isolated by the receiver. Steady
+    // quarantine growth means a hostile or broken peer; compaction lines mean the cap
+    // fired and raw evidence was deliberately collapsed (xiaoc hunt-s2 round-7).
+    try {
+      const qp = path.join(home, 'quarantine.jsonl');
+      if (fs.existsSync(qp)) {
+        const lines = fs.readFileSync(qp, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+        lines.forEach((line, idx) => {
+          try {
+            const rec = JSON.parse(line) as { at?: string; batch?: string; kind?: string; count?: number };
+            const at = rec.at ?? '';
+            const summary = rec.kind === 'compaction'
+              ? `quarantine cap fired — ${rec.count ?? '?'} oldest .bad file(s) compacted into this summary line and deleted (evidence preserved, disk reclaimed)`
+              : `wire batch ${rec.batch ?? '?'} quarantined — unparseable payload from a paired peer`;
+            if (sinceMs !== null) { if (Date.parse(at) >= sinceMs) alerts.push({ source: 'quarantine', kind: rec.kind === 'compaction' ? 'quarantine-compaction' : 'quarantine-event', summary, at }); }
+            else if (idx + 1 > (ack.quarantine ?? 0)) alerts.push({ source: 'quarantine', kind: rec.kind === 'compaction' ? 'quarantine-compaction' : 'quarantine-event', summary, at });
+          } catch { /* malformed ledger line skips */ }
+        });
+        nextAck.quarantine = lines.length;
+      }
+    } catch { /* ledger absent */ }
     if (alerts.length === 0) {
       console.log('no new alerts');
     } else {
@@ -1104,7 +1235,7 @@ async function main(): Promise<void> {
       '2. TRUST — on each other device run: mns sync init --home <dir> --pin-file <this-device.json>  (one command both bootstraps and pins)',
       '3. FIRST SYNC — on the device holding memories: mns sync export --home <dir> --out pkg --target-device <peer-id> --recipient-pub <peer-encryption-pub>; move pkg + pkg-wraps to the peer; there: mns sync import --home <dir> --pkg pkg',
       '4. DELEGATION — for AI hosts writing on your behalf: mns delegate-init --home <dir> (mints owner_delegated certs; erasure/coverage powers require this in the federation)',
-      '5. HOST WIRING — desktop hosts: point at mns mcp (stdio). Web hosts: run mns sync remote-init --label <name> then mns mcp-http --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). Install the skill file skills/mns-memory/SKILL.md into the host per its own skill mechanism',
+      '5. HOST WIRING — desktop hosts: point at mns mcp (stdio). Web hosts: run mns sync remote-init --label <name> then mns mcp-http --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). The server self-teaches memory discipline through the MCP channel (memory_skill tool + reminders) — no manual skill installation needed for MCP-capable hosts; installing skills/mns-memory/SKILL.md manually is optional belt-and-suspenders for hosts with native skill mechanisms',
       '6. VERIFY — ask the host to memory_write a test fact, then memory_recall it from a second host. Cross-host memory is live when the second host reads what the first one wrote',
     ];
     console.log(JSON.stringify({

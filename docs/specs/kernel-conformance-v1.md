@@ -64,9 +64,9 @@ namespace_id/space_id/lineage_id/coordinator_lineage_id/epoch/assertSafeIdentifi
 
 ## §7 证明摊销与热路径 — ✅ 兑现
 
-§7.1 术语分层/§7.2 artifact 最低内容/§7.3 释放栅栏逐条对照如下——
-
-batch-attestation.ts 兑现 BatchProofArtifact 全字段（range_start/end+state_root+依赖闭包+生产者+certificate_ref），proof_blob_ref→refs 闭包规范映射在。释放栅栏/uncovered 标注/crash 只从 verified checkpoint 恢复——batch-attestation-core.test.ts 锁位。§7.3-5 "证明摊销不降低因果/信任/脱敏/闭包要求" ✅ 设计遵守。
+- **§7.1 术语分层**：✅ batch-attestation.ts 兑现 BatchProofArtifact 全字段分层（range_start/end+state_root+依赖闭包+生产者+certificate_ref），proof_blob_ref→refs 闭包规范映射在。
+- **§7.2 artifact 最低内容**：✅ 同上——artifact 携带契约要求的最低字段集，缺字段即 schema 拒绝。
+- **§7.3 释放栅栏**：✅ 释放栅栏/uncovered 标注/crash 只从 verified checkpoint 恢复——batch-attestation-core.test.ts 锁位。"证明摊销不降低因果/信任/脱敏/闭包要求" 设计遵守。
 
 ## §8 抽象端口与三层验证 — 🟡 部分兑现
 

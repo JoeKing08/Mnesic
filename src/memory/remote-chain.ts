@@ -147,7 +147,7 @@ const printInstructions = (baseUrl: string): void => {
     console.log('the https lock means encrypted-in-transit, never no-third-party. if that');
     console.log('price is wrong for you: harness-local direct connect rides no third party.');
   }
-  console.log('Host discipline: install skills/mns-memory/SKILL.md per the host skill mechanism.');
+  console.log('Host discipline: the server self-teaches memory discipline over MCP — no manual skill install needed; skills/mns-memory/SKILL.md manual install is optional belt-and-suspenders.');
   console.log('Verify: ask the host to memory_write a test fact, recall it from a second host.');
   console.log('='.repeat(72));
 };
@@ -240,7 +240,11 @@ if (ngrokBin) {
     if (!urlPrinted) console.error('remote-chain: ngrok tunnel URL not yet visible — check http://127.0.0.1:4040 for the public URL, then append ' + capabilityPath);
   }, 10000);
 } else {
-  console.error('remote-chain: ngrok not on PATH — loopback-only mode. Install ngrok or point your own tunnel/reverse-proxy at the loopback service.');
+  // hunt-s2 round-2: the fallback used to name ONLY ngrok — but cloudflared is the
+  // zero-config primary (no account, no token). Telling a binary-less user to install
+  // the account-required option first collapses the zero-commandline doctrine exactly
+  // at the fallback path. Name both, primary first.
+  console.error('remote-chain: no tunnel binary found — loopback-only mode. Zero-config path: install cloudflared (single binary, no account — https://github.com/cloudflare/cloudflared/releases). Fixed-domain path: install ngrok (account+token required). Or point your own tunnel/reverse-proxy at the loopback service.');
   printInstructions(`http://127.0.0.1:${port}`);
   console.error('NOTE: the loopback URL is for YOUR tunnel termination — never expose the token path in logs.');
 }

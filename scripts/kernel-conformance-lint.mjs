@@ -30,12 +30,31 @@ for (const m of contract.matchAll(/^### (\d+\.\d+(?:\.\d+)?)\s/gm)) clauseIds.ad
 // the trailing unnumbered purity section is covered as §P by convention
 clauseIds.add('P');
 
+// xiaoc hunt-s2 round-9: mention-is-not-coverage. The old rule counted any inline §X
+// reference anywhere in the document — a drive-by "参见 §3.1" was indistinguishable
+// from a clause-by-clause treatment. Structural rule: a clause is covered only when it
+// appears in a HEADING line (## ...) — every clause must own a section, exactly as the
+// lint's own doctrine demands ("silence on a clause is ambiguity" — and a passing
+// mention is silence wearing a citation).
 const covered = new Set();
-for (const m of conformance.matchAll(/§(\d+(?:\.\d+(?:\.\d+)?)?)/g)) covered.add(m[1]);
-for (const m of conformance.matchAll(/## §(\d+)/g)) covered.add(m[1]);
-if (/语义纯度（契约尾章）/.test(conformance)) covered.add('P');
-// subsection references like §3.1 inline
-for (const m of conformance.matchAll(/§(\d+\.\d+)/g)) covered.add(m[1]);
+const headingLines = conformance.split('\n').filter((l) => l.startsWith('##'));
+const boldItemLines = conformance.split('\n').filter((l) => /^\s*[-*]?\s*\*\*§\d/.test(l));
+headingLines.push(...boldItemLines);
+// bold clause items (- **§X.Y**) are structural per-clause treatment in list form —
+// a drive-by inline mention never starts a line as its own bold anchor (xiaoc hunt-s2 round-9)
+for (const line of headingLines) {
+  for (const m of line.matchAll(/§(\d+(?:\.\d+(?:\.\d+)?)?)/g)) covered.add(m[1]);
+  // bare-number enumeration inside headings: "（含 5.1/5.2）" style — subsection ids
+  // carried in the same heading as their parent clause
+  for (const m of line.matchAll(/[（(]含?\s*(\d+\.\d+(?:\.\d+)?)(?:\s*\/\s*(\d+\.\d+(?:\.\d+)?))*/g)) {
+    if (m[1]) covered.add(m[1]);
+    if (m[2]) covered.add(m[2]);
+  }
+  // slash-enumerated trailing ids: 5.1/5.2 — capture the post-slash id with the parent's prefix
+  const slashEnum = line.match(/(\d+)\.(\d+)\s*\/\s*(\d+)/);
+  if (slashEnum) covered.add(`${slashEnum[1]}.${slashEnum[3]}`);
+}
+if (/^## 语义纯度/m.test(conformance)) covered.add('P');
 
 const missing = [...clauseIds].filter((c) => !covered.has(c));
 if (missing.length > 0) {

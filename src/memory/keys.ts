@@ -4,9 +4,9 @@
  * is real deletion: overwrite+unlink the key file and the immutable ciphertext in
  * committed history becomes permanently undecryptable.
  *
- * v1 boundary: keys are local-only. Sync carries ciphertexts fine but key distribution
- * across devices is a v1.1 item (needs device-key wrapping) — cross-device reads are
- * undecryptable until then, fail-closed by construction.
+ * key distribution: wave-8 keywrap landed (replication.ts carries operator-signed
+ * device-key wraps) — cross-device reads decrypt through the wrap ceremony chain.
+ * Comments describe the present, never archaeology (hunt-s2 round-6 drift repair).
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
