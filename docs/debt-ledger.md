@@ -12,7 +12,6 @@
 | 16e | 会话归因 edge 侧已付（session token+ATTR-L1..L8 全绿）——余账=stdio 侧 tokenization 设计稿攻防+逐宿主实证填 ⚪ 格（正确方向=桶内归因不是拆桶，拆碎即杀死黑板） | stdio-attribution-matrix 考古 | 部分已付 |
 | 18 | 分片跨文件夹放置+迁移：stream段/sqlite/密钥强一致依赖，半迁移断电=新腐败面；片边界按什么划未定 | 用户睡前设计输入 | 未付·硬骨头 |
 | 19 | 单库分片合片：operator 可指定卷动/封口/手动合片；硬骨头=sqlite 主库单体分片+合片链式哈希证据续接 | 同上 | 未付·硬骨头 |
-| 20 | wave-B trust 继承：relocate 重执行形状 trust 不继承——搬迁后重 derive 归因破缺（响亮标注中）。起跑线：tombstone 授权 scope 转译+evidence bundle 随行+转译防伪 probe | round-3 两反咬实证 | 未付 |
 
 ## 传输层长期债（plan B 家族）
 

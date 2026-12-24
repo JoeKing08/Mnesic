@@ -26,7 +26,7 @@
 | B6 | 4 | msi installer 实测 | 小 | 已清 | 2026-12-24 全壳机械实测：msiexec静默装 rc=0→AppData/Local/Programs/mns-console 落位+cloudflared.exe在包内→启动GUI六tab全渲染（截图实证，记忆目录正确指向~/.mns-memory，服务状态诚实"未运行"）→**94文件记忆家字节级零diff**（added/removed/changed全0——"installer永不碰记忆家"纪律实测成立）→msiexec /x卸载install dir干净移除 |
 | B7 | 16e | stdio tokenization 设计稿攻防+逐宿主实证填 ⚪ 格 | 中 | 进行中 | v0.1 设计稿已被小C两杀三伤驳回（引力矛盾绝杀/birthFp货物崇拜杀/restart盲区）——v0.2 修订中，线索=进程即会话边界；机制未动工（签署纪律） |
 | B8 | 22 | 多主体架构三改造 | 大 | 已清 | MS-L1..L4（test/multi-subject.test.ts）：①stream entry speaker 全链（append/collision/index/rebuild四面+speakers.json operator绑定，credential-grade诚实代理永不猜）②蒸馏 prompt MULTI-SUBJECT RULE（per-subject抽取，融合=编造写入禁令）+transcript speaker前缀 ③recall requester行+subjects字段双面（memory_recall+memory_turn融合recall） |
-| B9 | 20 | wave-B trust 继承：tombstone 授权 scope 转译 derive 规则+目标库重 commit+evidence bundle 整链随行+转译防伪 probe | 大 | 待动 | — |
+| B9 | 20 | wave-B trust 继承：tombstone 授权 scope 转译 derive 规则+目标库重 commit+evidence bundle 整链随行+转译防伪 probe | 大 | 待动 | — | — **已清**（实证：转译derive规则 relocationProofOverride 接线 scan 主路 bank.ts:1515；evidence bundle 多跳链整链随行+目标库重commit byte-copy；防伪三件套 probe WB-L1..L5 全绿——事实上本赛季 round-1/round-2 攻防期已落地，本次为考古核销）
 | B10 | 18 | 分片跨文件夹放置+迁移：强一致依赖三件（stream段/sqlite/密钥），半迁移断电防腐面，片边界裁决 | 大·硬骨头 | 待动 | — |
 | B11 | 19 | 单库分片合片：operator 可指定卷动/封口/手动合片；sqlite 主库单体分片+合片链式哈希证据续接 | 大·硬骨头 | 待动 | — |
 | B12 | 5 | federation 编辑 GUI 化（v1 裁定 CLI-only，electron 期欠） | 中 | 待动 | — |
