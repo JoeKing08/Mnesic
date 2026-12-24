@@ -1,0 +1,58 @@
+# Mnesic 实现总计划（implementation plan）— 单一事实源
+
+> 立卷 2026-12-24，用户钦定：**散的挂账全收编进这一份，不许再散着**——"不然你俩到最后都不一定知道实现齐全了没有"。配套纪律：**不许留不需要用户的内容剩下不做**——非用户门控的账不是用来看的，是用来清的。
+>
+> 消费纪律：`docs/debt-ledger.md` 是审批级台账（为什么欠/出处/裁决），本文件是执行级队列（干什么/什么序/谁卡着）。spec 里散落的"起跑线/立案/挂账"段落是设计史档案原样保留，**执行状态以本文件为准**。每清一项：改本文件状态+probe 锁引用进 evidence 列+台账同步核销。状态词法：`待动` / `进行中` / `已清(evidence)` / `用户门控` / `条件触发`。
+
+## A. 用户门控（机器不可动，等肉身/拍板）
+
+| # | 项 | 卡点 | 出处 |
+|---|---|---|---|
+| U1 | 三宿主实测（真宿主接入+收割；autopilot v2 回执链/backfill/@mns 仪式实测并入） | 用户就位旁观+宿主账号 | round-10 |
+| U2 | npm publish（mnesic 包 404，安装第一英里未闭环） | 用户裁决发不发 | Ultra 审查 |
+| U3 | PCA §0.1.3 冻结区措辞 hygiene | 用户批准改冻结区 | Ultra 审查 |
+
+## B. 执行队列（非用户门控——按序清偿，不许躺账）
+
+排序原则：小账先清止血 → 实证类（产出真实数据）→ 架构硬骨头（大骨架先立）→ 传输终局（长工期持续推）。
+
+| 序 | # | 项 | 量级 | 状态 | evidence |
+|---|---|---|---|---|---|
+| B1 | 23 | ext-skills（Skills over MCP）分发 probe：FastMCP 4.2 级管道逐宿主实测支持度，产出真实数据——未 probe 前不作任何承诺 | 小 | 待动 | — |
+| B2 | 24 | 深水线状态 probe：replication eviction-recovery 末尾断言正对照锁位 | 小 | 待动 | — |
+| B3 | 25 | harvestSessions TTL（ceremonies 稀少但理论无界） | 小 | 待动 | — |
+| B4 | 钉5 | 三宿主 session-id 行为 probe（autopilot 钉5 立案未动；回退形状=桶键 session_id+时间片） | 中 | 待动 | — |
+| B5 | 2 | ngrok 隧道后端点火实测（降级可选后端，优先级低但该点火） | 小 | 待动 | — |
+| B6 | 4 | msi installer 实测（staged runtime 已验，installer 是壳） | 小 | 待动 | — |
+| B7 | 16e | stdio tokenization 设计稿攻防+逐宿主实证填 ⚪ 格——正确方向=桶内归因不是拆桶（拆碎即杀死黑板） | 中 | 待动 | — |
+| B8 | 22 | 多主体架构三改造：①stream entry 落 speaker 元数据（channel_label 最后一厘米）②蒸馏器提示词 subject-aware（entities 标注取代单人"user"融合）③recall requester-aware。schema 多主体就绪，病在提示词与召回框架，core 物理零改动 | 大 | 待动 | — |
+| B9 | 20 | wave-B trust 继承：tombstone 授权 scope 转译 derive 规则+目标库重 commit+evidence bundle 整链随行+转译防伪 probe | 大 | 待动 | — |
+| B10 | 18 | 分片跨文件夹放置+迁移：强一致依赖三件（stream段/sqlite/密钥），半迁移断电防腐面，片边界裁决 | 大·硬骨头 | 待动 | — |
+| B11 | 19 | 单库分片合片：operator 可指定卷动/封口/手动合片；sqlite 主库单体分片+合片链式哈希证据续接 | 大·硬骨头 | 待动 | — |
+| B12 | 5 | federation 编辑 GUI 化（v1 裁定 CLI-only，electron 期欠） | 中 | 待动 | — |
+| B13 | 8 | token-out-of-path：token 从 URL path 迁 header+宿主兼容性处理 | 中 | 待动 | — |
+| B14 | 7 | end-to-end 加密层：记忆载荷在 MCP 层之上再加密，隧道边缘只见密文 | 大 | 待动 | — |
+| B15 | 9 | self-hosted relay 传输：零第三方信任终局 | 大 | 待动 | — |
+| B16 | 26 | own VPS rendezvous（tier 2 会合点）+ multi-candidate failover 排序 | 中 | 待动 | — |
+
+## C. 条件触发（触发条件未成立，成立即升格进 B）
+
+| # | 项 | 触发条件 | 出处 |
+|---|---|---|---|
+| C1 | mesh/transitive trust 引入时 role 必须迁移上 cert scope（blocking 级） | mesh trust 立项 | asymmetric-trust-v1 |
+| C2 | write-only producers（sensor 形） | 传感器类生产者需求实到 | asymmetric-trust-v1 |
+| C3 | QuorumArbiter 未实现 | 集群建立议题前置，届时连需求一起设计 | kernel-conformance D-4 |
+| C4 | conflict-auto-arbitration R2 全形态 | 钉1钉3 落地后解除降级 | conflict-auto-arbitration-proto3 |
+| C5 | mutation-acl 字段落地（刻意未落——提前落地是期货不是资产） | operator 收紧仪式立项 | stream-memory-v03 |
+
+## D. 记录不动
+
+- #12 GPT doctrine 观察：点火源或该独立适用于所有带 TTL/恢复语义对象——PCA 冻结区，仅记录
+- bank-sovereignty spec 状态行"实现未开工"系陈旧措辞——relocate/adopt/rehome 本赛季已落地（RL 系列 probe 绿），措辞随本计划立卷修正
+
+## E. 齐全性判据（什么时候算"实现齐全"）
+
+1. B 表全 `已清`（或经用户裁决降级进 C/D）
+2. 每项已清带 probe 锁 evidence——无锁不算清
+3. 全回归绿+lint 全绿是最低心跳，不是齐全证据
+4. 本文件自身入 spec-probe-lint 新鲜度守护（describes-truth-as-of 随清偿滚动）

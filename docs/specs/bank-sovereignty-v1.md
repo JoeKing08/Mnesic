@@ -62,4 +62,4 @@ wave-A 重执行形状服役，trust 继承独立 wave-B。关键实证（小B�
 - wave-A 诚实形状签署：origin_trust_tier 纯展示冗余永不作 gating 输入——"破缺但响亮诚实，绝不撒谎"
 
 ## 状态
-设计定稿待小C 终签。实现未开工——拆活进赛制排期。
+设计定稿。relocate tombstone/adopt 领养/rehome/registry location 本赛季已落地（probe 绿）；残余=wave-B trust 继承——执行状态以 docs/implementation-plan.md 为准。
