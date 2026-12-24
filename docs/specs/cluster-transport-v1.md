@@ -48,7 +48,7 @@ the invite and pair-response carry `endpoint_candidates` (the device's interface
 ceremony time) plus the TCP port. pairing alone seeds reachability on any shared network —
 manual IP entry is the exception, not the ritual. candidates are cache: UDP discovery
 (where available) and operator override (`updatePeerEndpoint`) correct them later.
-multi-candidate failover ordering is debt (v1 uses the first candidate).
+multi-candidate failover ordering **implemented 2026-12-24** (B16): the ferry tries preferred-then-candidates in order, first success at a non-preferred promotes it (persisted+loud via updatePeerEndpoint); all-dead retains files loudly for the next cycle. probes EP-L1/L2 (test/endpoint-failover.test.ts).
 
 ## operator quick reference
 

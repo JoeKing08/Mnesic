@@ -298,22 +298,44 @@ export function startClusterBridge(
         try {
           files = fs.readdirSync(dir).filter((f) => !f.startsWith('.'));
         } catch { continue; }
+        // B16 multi-candidate failover ordering: preferred endpoint first, then every
+        // other known candidate (dedup). first success at a NON-preferred candidate
+        // promotes it to preferred via updatePeerEndpoint (loud + persisted — the same
+        // routing-authority ledger discipline as discovery updates). candidates are
+        // cache: worst case is wasted connection attempts, never wrong trust.
+        const ordered: Array<{ host: string; port: number }> = [peer.endpoint];
+        for (const c of peer.endpoint_candidates ?? []) {
+          if (!ordered.some((o) => o.host === c.host && o.port === c.port)) ordered.push(c);
+        }
         for (const f of files) {
           const fp = path.join(dir, f);
-          try {
-            const payload = fs.readFileSync(fp);
-            const ts = Date.now();
-            await pushFile(peer.endpoint.host, peer.endpoint.port, {
-              device_id: deviceId,
-              ts,
-              proof: handshakeProof(peer.pairing_secret_b64, deviceId, ts),
-              filename: f,
-              size: payload.length,
-            }, payload);
-            fs.rmSync(fp, { force: true });
-            log(`cluster-net: ferried ${f} -> ${peer.peer_device_id} (${payload.length}B)`);
-          } catch (err) {
-            log(`cluster-net: ferry to ${peer.peer_device_id} failed for ${f}: ${(err as Error).message} — file retained for next cycle (retransmission is the safe direction)`);
+          const payload = fs.readFileSync(fp);
+          const ts = Date.now();
+          let ferried = false;
+          let lastErr = '';
+          for (const cand of ordered) {
+            try {
+              await pushFile(cand.host, cand.port, {
+                device_id: deviceId,
+                ts,
+                proof: handshakeProof(peer.pairing_secret_b64, deviceId, ts),
+                filename: f,
+                size: payload.length,
+              }, payload);
+              ferried = true;
+              if (cand.host !== peer.endpoint.host || cand.port !== peer.endpoint.port) {
+                updatePeerEndpoint(homeDir, peer.peer_device_id, cand.host, cand.port);
+                log(`cluster-net: failover promoted endpoint for '${peer.peer_device_id}' -> ${cand.host}:${cand.port} (preferred was dead; candidate memory reordered loud)`);
+              }
+              fs.rmSync(fp, { force: true });
+              log(`cluster-net: ferried ${f} -> ${peer.peer_device_id} (${payload.length}B)`);
+              break;
+            } catch (err) {
+              lastErr = (err as Error).message;
+            }
+          }
+          if (!ferried) {
+            log(`cluster-net: ferry to ${peer.peer_device_id} failed for ${f} on ALL ${ordered.length} candidate(s): ${lastErr} — file retained for next cycle (retransmission is the safe direction)`);
           }
         }
       }

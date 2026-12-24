@@ -73,6 +73,12 @@ export interface ClusterPeer {
   role?: DeviceRole;
   /** last known LAN endpoint — cache, refreshed by discovery announcements; never trust input */
   endpoint?: { host: string; port: number; seen_at: string };
+  /** B16 multi-candidate failover: every endpoint this peer has ever credibly advertised
+   *  (pairing ceremony exchange + discovery-verified updates). the ferry tries them in
+   *  order — preferred endpoint first, then the rest; first success becomes the new
+   *  preferred (persisted, loud). candidates are cache like everything endpoint-shaped:
+   *  never trust input, worst case is wasted connection attempts never wrong trust. */
+  endpoint_candidates?: Array<{ host: string; port: number }>;
 }
 
 function peersPath(homeDir: string): string {
@@ -201,7 +207,10 @@ export function consumeInvite(
     role: invite.inviter_role ?? 'full',
     // seed reachability from the invite's candidates — cache only, discovery corrects
     ...(invite.endpoint_candidates && invite.endpoint_candidates.length > 0 && invite.tcp_port
-      ? { endpoint: { host: invite.endpoint_candidates[0], port: invite.tcp_port, seen_at: new Date().toISOString() } }
+      ? {
+        endpoint: { host: invite.endpoint_candidates[0], port: invite.tcp_port, seen_at: new Date().toISOString() },
+        endpoint_candidates: invite.endpoint_candidates.map((h) => ({ host: h, port: invite.tcp_port as number })),
+      }
       : {}),
   };
   const registry = loadClusterPeers(homeDir);
@@ -251,7 +260,10 @@ export function completePairing(
     invite_id: invite.invite_id,
     role: response.accepted_role ?? 'full',
     ...(response.endpoint_candidates && response.endpoint_candidates.length > 0 && response.tcp_port
-      ? { endpoint: { host: response.endpoint_candidates[0], port: response.tcp_port, seen_at: new Date().toISOString() } }
+      ? {
+        endpoint: { host: response.endpoint_candidates[0], port: response.tcp_port, seen_at: new Date().toISOString() },
+        endpoint_candidates: response.endpoint_candidates.map((h) => ({ host: h, port: response.tcp_port as number })),
+      }
       : {}),
   };
   const registry = loadClusterPeers(homeDir);
@@ -266,6 +278,15 @@ export function updatePeerEndpoint(homeDir: string, peerDeviceId: string, host: 
   const peer = registry.peers.find((p) => p.peer_device_id === peerDeviceId);
   if (!peer) return;
   peer.endpoint = { host, port, seen_at: new Date().toISOString() };
+  // B16: a verified-live endpoint is first-class candidate evidence — merge, dedupe, cap
+  // (candidate memory must never grow unboundedly with network churn; the cap is honest
+  // because stale candidates cost only wasted connection attempts, never wrong trust)
+  const CANDIDATE_CAP = 16;
+  const list = peer.endpoint_candidates ?? [];
+  if (!list.some((c) => c.host === host && c.port === port)) {
+    list.unshift({ host, port });
+    peer.endpoint_candidates = list.slice(0, CANDIDATE_CAP);
+  }
   saveClusterPeers(homeDir, registry);
 }
 
