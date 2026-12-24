@@ -636,7 +636,12 @@ function monotoneWindowFloor(homeDir: string, wallWindow: number): number {
  * it would be transport-state pollution, not evidence). Transport-local receiver state
  * (rep-*) never enters the scan domain at all — it lives outside space roots.
  */
-const NEVER_REPLICATED_RE = /(^|\/)state\.sqlite(-wal|-shm)?$|(^|\/)lineage\.json$/;
+const NEVER_REPLICATED_RE = /(^|\/)state\.sqlite(-wal|-shm)?$|(^|\/)lineage\.json$|(^|\/)session-registry\//;
+// session-registry positive-listed (xiaoc implementation-review bite ①): the scan domain
+// structurally excludes home-root runtime state today — but if enumeration is ever widened
+// home-ward, the positive list is the second wall: attribution lifelines are as local as the
+// machine the process runs on, and crossing a device boundary silently would be exactly the
+// quiet kind of replication leak this family hunts.
 
 export function scanArtifacts(spaceRootDir: string, homeDir?: string): DiscoveredArtifact[] {
   const out: DiscoveredArtifact[] = [];

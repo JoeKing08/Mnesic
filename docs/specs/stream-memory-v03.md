@@ -1,6 +1,6 @@
 # 流水记忆（stream）实现总结 v1.0
 
-describes-truth-as-of: 6d987b1f92
+describes-truth-as-of: 0795112
 generation: 纲领蜕变 capstone——本文是**实现总结**不是纲领。它描述代码实际行为，不规定行为应该是什么。真理源是 `src/memory/` 与 `test/`；本文每个行为声明锚定实证它的 probe 锁。凡声明超出 probe 覆盖处，措辞标注"推断"。lint `scripts/spec-probe-lint.mjs` 机械守护引用活性与 sha 新鲜度——过期可接受，不知过期不可接受。
 
 > 历史注：本文前身是流纲 v0.3 终稿（祈使句纲领）。蜕变时全部祈使句翻陈述句，无 probe 背书的条目已删除或降级标注。攻防判词档案（二十轮赛制）在 `docs/specs/signoff/` 原样保留——历史记录不是行为声明。

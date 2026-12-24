@@ -15,9 +15,11 @@
  * Usage:
  *   mns chain --home ~/.mns-memory --label gpt [--port 8710]
  *
- * Security shape: the capability URL embeds the high-entropy token in its PATH
- * (/mcp/<label>/<token>) — it IS the credential. Printed once here, never logged,
- * never committed. Bare /mcp/<label> is an enumerable doorplate and dies 404.
+ * Security shape (B13): bearer-in-header is the preferred credential channel;
+ * the capability URL embeds the token in its PATH (/mcp/<label>/<token>) only as
+ * the fallback for header-incapable hosts (Gemini web class). Either way it IS
+ * the credential. Printed once here, never logged, never committed.
+ * Bare /mcp/<label> is an enumerable doorplate and dies 404.
  */
 import { spawn, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -141,11 +143,19 @@ const printInstructions = (baseUrl: string): void => {
   console.log('');
   console.log(`  ${baseUrl}${capabilityPath}`);
   console.log('');
-  console.log('Host wiring:');
-  console.log('  ChatGPT:  chatgpt.com/plugins → custom MCP → paste the URL, auth NONE (uppercase)');
-  console.log('  Gemini:   gemini.google.com/customize/connectors → paste as MCP Server URL,');
-  console.log('            leave OAuth fields empty, tick the risk checkbox manually');
-  console.log('  Others:   any streamableHTTP-capable MCP client, same URL, no extra auth');
+  console.log('Host wiring (B13 — header-first: the Authorization header is the preferred');
+  console.log('credential channel; URL-path tokens are the fallback for hosts without header support):');
+  console.log('  Claude web/desktop: connectors → custom MCP server → paste base URL');
+  console.log(`    ${baseUrl}/mcp`);
+  console.log(`    auth: Bearer token  ${token}`);
+  console.log('  CLI/Harness/dev hosts (codex/claude-code/antigravity/etc): streamableHTTP config');
+  console.log(`    url ${baseUrl}/mcp  +  header  Authorization: Bearer ${token}`);
+  console.log('  ChatGPT (Business+): custom MCP → URL + bearer auth fields if offered;');
+  console.log('    if the UI exposes no auth field, fall back to the capability URL below');
+  console.log('  Gemini web (no header support — capability URL fallback, full URL is the credential):');
+  console.log(`    ${baseUrl}${capabilityPath}`);
+  console.log('    gemini.google.com/customize/connectors → paste as MCP Server URL,');
+  console.log('    leave OAuth fields empty, tick the risk checkbox manually');
   console.log('');
   if (!baseUrl.includes('127.0.0.1') && !baseUrl.includes('localhost')) {
     console.log('');

@@ -1,6 +1,6 @@
 # recorded_at 消费者全集审计表（教义 v2.2 第一个操作化产物）
 
-describes-truth-as-of: 3fd5858625b4
+describes-truth-as-of: 0795112
 generation: 纲领蜕变 capstone——本表是**防御现状审计**（描述性产物），天然符合总结形态。真理源是 src/ 与 test/；表中"已防"行的机制锚定 probe 套件（recencyAgeMs 系列见 retrieval 测试、cert 因果下界见 trust 测试、dedup 数值化见 scanAcrossBanks 实证）——锁：广谱覆盖于 `memory-bank.test.ts`/`retrieval-quality.test.ts`/`tier-federation.test.ts` 家族，逐行精确锚定在案待补（诚实记账：行级锚定精度不足处是已知缝隙不是假装不存在）。
 
 裁定来源：campaign-2 round-18 升 HIGH 时小C 处方——"recorded_at 是全系统被消费

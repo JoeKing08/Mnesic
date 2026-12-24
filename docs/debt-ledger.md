@@ -9,7 +9,6 @@
 | # | 账 | 出处 | 状态 |
 |---|---|---|---|
 | 5 | federation 编辑 GUI 化（v1 裁定 CLI-only） | electron 期 | 未付 |
-| 16e | 会话归因 edge 侧已付（session token+ATTR-L1..L8 全绿）——余账=stdio 侧 tokenization 设计稿攻防+逐宿主实证填 ⚪ 格（正确方向=桶内归因不是拆桶，拆碎即杀死黑板） | stdio-attribution-matrix 考古 | 部分已付 |
 
 ## 传输层长期债（plan B 家族）
 

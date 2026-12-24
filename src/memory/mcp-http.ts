@@ -122,11 +122,14 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
       }
       // capability-URL track (signed constraint — the path's secret segment MUST be
       // the high-entropy token itself, never a bare label): hosts that cannot attach
-      // an authorization header (Gemini/GPT web connector UIs) embed the credential
-      // in the URL instead: /mcp/<label>/<token>. Security is identical to bearer —
-      // the same unguessable string, over TLS, no shorter. A bare /mcp/<label> is an
-      // ENUMERABLE DOORPLATE, not a capability: it never matches (the token regex
-      // demands length+charset entropy) and falls through to 404 like everything else.
+      // an authorization header (Gemini web connector class) embed the credential
+      // in the URL instead: /mcp/<label>/<token>. Entropy is identical to bearer —
+      // the same unguessable string, over TLS, no shorter — but paths ride more
+      // logging surfaces than headers, so this track is the FALLBACK never the
+      // default (B13): header-capable hosts wire the Authorization header instead.
+      // A bare /mcp/<label> is an ENUMERABLE DOORPLATE, not a capability: it never
+      // matches (the token regex demands length+charset entropy) and falls through
+      // to 404 like everything else.
       // Implementation constraint: never write req.url to any log here — an access
       // log that records paths would leak the credential we just embedded.
       const capMatch = typeof req.url === 'string' ? req.url.match(/^\/mcp\/([a-z0-9][a-z0-9-]*)\/([A-Za-z0-9_-]{20,})$/) : null;
@@ -135,8 +138,19 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
         res.end(JSON.stringify({ error: 'not-found' }));
         return;
       }
+      // B13 token-out-of-path: the Authorization header is the PREFERRED credential channel —
+      // URL paths leak into intermediary access logs/analytics in ways headers never do.
+      // precedence rule: header present => header decides; capability-path is the fallback
+      // for hosts that physically cannot attach headers (Gemini web connector class).
+      // both present and DISAGREEING is an ambiguity attack surface — loud 401, never guess.
       const auth = String(req.headers.authorization ?? '');
-      const bearer = capMatch ? capMatch[2] : auth.startsWith('Bearer ') ? auth.slice(7) : '';
+      const headerBearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+      if (capMatch && headerBearer && capMatch[2] !== headerBearer) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'credential-conflict — header and URL-path credentials disagree; ambiguity is never resolved by guessing' }));
+        return;
+      }
+      const bearer = headerBearer || (capMatch ? capMatch[2] : '');
       const labelScope = capMatch ? [capMatch[1]] : labels;
       const label = labelScope.find((l) => {
         const expected = tokens[l];
