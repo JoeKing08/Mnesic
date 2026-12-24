@@ -1,6 +1,6 @@
 # 记忆自动唤起 实现总结 v1.1：自动唤起召回与轮末存记忆（MCP + Skill）
 
-describes-truth-as-of: 3fd5858625b4
+describes-truth-as-of: b7cd42325e88
 generation: 纲领蜕变 capstone——本文是**实现总结**不是纲领。真理源是 `src/memory/` 与 `test/`；行为声明锚定 probe 锁，超出覆盖处标注"推断"。lint `scripts/spec-probe-lint.mjs` 守护引用活性与新鲜度。
 
 > 历史注：前身为 PROTO-2 设计稿（2026-12-15）→ v1.0 生产纲领（2026-12-21 扶正毕业）。§7 对抗审查记录是设计史档案原样保留。蜕变时"本文档先于代码，任何实现偏离本文档的行为视为 bug"一句已**废除**——方向 inverted：代码是真理，文档是影子，实现偏离文档时先问文档是否过期。
@@ -12,14 +12,36 @@ generation: 纲领蜕变 capstone——本文是**实现总结**不是纲领。�
 3. 简约优先：宿主特异适配薄到近乎不存在。
 4. 协作模型=**黑板 only**（修正案 2026-12-20 用户钦定）：relay 连"我们"都是半人工摆渡，九成九的 AI 停下即睡死——黑板是唯一与现实兼容的形状。纪律配套：AI 养成"设提醒回来看黑板"习惯；黑板 claim/task-state 租约机器（category=claim 强制 valid_to）是承重件——锁：`memory-coordination.test.ts` 系列。
 
-## 1. 宿主能力矩阵（2026-12-14 UI 实证记录）
+## 1. 宿主能力矩阵（v2 重写 2026-12-24，官方文档+canimcp.dev 交叉实证）
 
-| 宿主 | 远程 MCP 入口 | 连接要求 | 鉴权 | 证据 |
+| 宿主 | 远程 MCP | 加载机制 | 免费档可用性 | 证据 |
 |---|---|---|---|---|
-| ChatGPT 网页 | 有（免费版可见） | URL **或官方 Secure Tunnel** | OAuth 可选/可免 | UI 实测 |
-| Grok 网页 | 有（Connect Apps） | 仅 HTTPS URL | 自定义 header（静态 token 可用） | UI 实测 |
-| Gemini 网页 | 有（Connected Apps） | 仅 HTTPS URL | OAuth Client ID/secret | UI 实测+官方文档 |
-| 应用端 harness 系 | stdio MCP | 本地进程 | 无（本地信任） | 既有知识 |
+| Claude 网页/Desktop/移动 | ✅ 自定义 connector | +菜单每聊天开关 + 三档加载 Auto/Always available/On demand | ✅ 免费限 1 个自定义 connector | 官方文档 |
+| Claude Code | ✅ spec 覆盖 50%（canimcp 最高梯队） | 配置自动挂载+真 hooks | ❌ Pro $17 起 | 官方+canimcp |
+| ChatGPT 网页 | ✅ 但分两等：目录审核 app 免费号可用；**任意 URL 自定义锁 Business/Enterprise/Edu**（2026-12 官方文档原话） | 每聊天 + 菜单开关 | 半免费 | 官方文档（7日内更新） |
+| ChatGPT Desktop / Codex CLI/IDE | ✅ stdio+Streamable HTTP，server instructions 进引导 | config.toml 自动 | Codex Free/Go 含限量 | 官方文档 |
+| Gemini 网页/移动 | ✅ Connected Apps 自定义 MCP URL（2026 新能力） | 配置后自动可用 | ✅ 免费不需订阅——但**限美区/英语/个人号/18+** 三锁 | 官方文档 |
+| Antigravity（CLI+IDE） | ✅ stdio+Streamable HTTP | Plugins 面板自动 | ✅ 免费档周配额 | 官方文档；**Gemini CLI 2026-06-18 已对个人停服并入此** |
+| Grok 网页 | ✅ Connect Apps | 连接器启用后模型调用 | ✅（未验证，Gemini 调研转述） | 待 probe |
+| Mistral Vibe | ✅ Free 档含自定义 MCP Beta（未验证） | 连接器启用后模型调用 | ✅（待验） | 待 probe |
+| DeepSeek 网页/App | ❌ 不支持（用户钦定除名维持） | — | — | — |
+| DeepSeek Harness | ✅ stdio+HTTP，server instructions 进 system prompt | 配置自动 | ✅ 开源免费 | 官方 repo 文档 |
+| 应用端 harness 系（通用） | stdio MCP | 本地进程 | 无（本地信任） | 既有知识 |
+
+机制事实记录：OpenAI Secure MCP Tunnel 纯出站轮询零入站端口；Grok/Gemini 无官方隧道走 Cloudflare Tunnel 收口；**全部 MCP 均为标准协议——无 turn 生命周期事件，机械级 turn 钩子在协议物理上不存在**（物理边界不是实现难度）。v2 新增：**工具折叠（Tool Search/延迟加载）是第二堵物理墙**——各家默认按需加载时，开局 tools/list 不全量进上下文，工具描述里的任何提示词第一轮直接不可见。冷启动由此只剩两条路：宿主档位设置（Claude Always available 类）或**用户侧明文信号**（见 §2.0）。
+
+## 2.0 @mns 中心件（v2 加冕，2026-12-24 用户钦定开干）
+
+**@mns 是用户侧机械，不是协议机械。** 协议层 turn 钩子物理不存在（§6），工具折叠又使被动注入在冷启动不可靠（§1）——用户三键明文信号是唯一跨宿主物理可靠的冷启动手段：它不走任何宿主的 mention 实现（没有一家有正式 @-invoke-MCP 机制），走的是给模型发明文信号。命名三位一体光秃 `mns`：server 名/工具前缀/@文本同形——mn 双字母在主流宿主内置项与插件名里零撞车（mem/memory 必撞 Mem0 与内置记忆），极短形态是肌肉记忆成本下限。用户仪式节奏（用户实测钦定）：**开窗首轮 `@mns` 签到 + 关键决策补敲**，不句句敲；@mns+回车实测五键无输入法障碍。
+
+围绕中心件的四件护甲（不砍不降级，各就各位）：
+
+1. **回执码+接力尾标**（同一载体，Mnesic 会话点子与 Gemini 近因偏置合并）：memory_turn 响应末枚 `[receipt: mns-rc-<8hex>]`——HMAC 链式链接前驱、逐响应轮换、模型编造不出服务器真发过的码。模型纪律（skill §一点二五）：给用户看的回复以 `[mns:xxxxxxxx]` 结尾（**用户肉眼可验打卡**+格式惯性自我强化——对话已有格式比指令更抗注意力稀释），下轮携带 `prev_receipt` 验链。链连续则无声（无声是奖励）；缺带/错配响亮标注。——锁：`RC-L1`（尾标必为响应最终 token）、`RC-L2`（连续无声+逐响应轮换）、`RC-L3`（缺带响亮）、`RC-L4`（错配响亮大写）、`RC-L5`（断后续带即愈）
+2. **补交+服务端验链另一半**：memory_turn 新增 `backfill` 参数批量携带漏网轮次重构——每项原始 turn_seq+诚实 digest，持久标注 `backfilled:true`（**重构证据等级天然低于实时暂存，设计好的不是故障**）；已实时 check-in 的轮次永不被重构覆写（幂等锚+碰撞证据家族接管）。——锁：`BF-L1`（持久标注+verbatim 诚实梯度）、`BF-L2`（未来/当下轮拒绝）、`BF-L3`（已持轮不可覆写）、`BF-L4`（畸形拒绝）。诚实边界明写：**链只能证明服务器收到的序列连续，证明不了聊天本身没漏轮**——它量的是模型纪律，不是会话完整性
+3. **白帽注入工具描述**（认知缺口框架）：memory_turn 描述已从命令式（"call once at the start of every user turn"）重写为缺失事实前提式（"用户私有背景存于此服务、不在对话里，不查直接答会与既有事实矛盾/重复已答问题"）——吃对齐训练的反幻觉/严谨奖励权重而非服从性。红线入档：**禁 IMPORTANT/CRITICAL/SYSTEM 标签与命令式元指令**——大厂反投毒分类器（OWASP MCP03）不认好人卡，撞线即清洗甚至弹高危警告吓跑用户
+4. **ext-skills 分发**（Skills over MCP，2026-11/12 新扩展，FastMCP 4.2 已支持）：远程 MCP Server 向各客户端统一分发结构化 skill 的管道——probe 项挂账，逐宿主实测支持度，产出真实数据而非假定。**未 probe 前不作任何承诺**
+
+热启动惯性维持=回执链+纪律层；漏调代价兜底=补交+验链；上限增益=白帽描述；分发管道=ext-skills。中心件不可替代的场景唯一定位：**折叠/按需加载模式下用户唯一还能打的牌**。
 
 机制事实记录：OpenAI Secure MCP Tunnel 纯出站轮询零入站端口；Grok/Gemini 无官方隧道走 Cloudflare Tunnel 收口；**全部 MCP 均为标准协议——无 turn 生命周期事件，机械级 turn 钩子在协议物理上不存在**（物理边界不是实现难度）。
 

@@ -45,6 +45,11 @@ export interface StreamEntryInput {
   event_hint?: 'task_state_change' | 'decision' | 'bugfix_green' | 'none';
   /** false when a legacy/digest-only host sent compressed input — honest degrade marker */
   verbatim: boolean;
+  /** true when the turn is a post-hoc reconstruction carried in memory_turn's backfill param —
+   *  written AFTER the fact from the model's working memory, not contemporaneously. Weaker
+   *  evidence grade by construction: distillation treats it as honest reconstruction, never
+   *  as if it had been witnessed live. */
+  backfilled?: boolean;
 }
 
 export interface StreamEntry {
@@ -54,6 +59,7 @@ export interface StreamEntry {
   received_at: string;
   verbatim: boolean;
   event_hint?: string;
+  backfilled?: boolean;
   consumed_at: string | null;
   nonce_b64: string;
   ciphertext_b64: string;
@@ -100,6 +106,7 @@ export interface StreamIndexEntry {
   received_at: string;
   verbatim: boolean;
   event_hint?: string;
+  backfilled?: boolean;
   consumed_at: string | null;
 }
 
@@ -339,6 +346,7 @@ export class StreamStore {
         received_at: new Date().toISOString(),
         verbatim: input.verbatim,
         ...(input.event_hint ? { event_hint: input.event_hint } : {}),
+        ...(input.backfilled ? { backfilled: true } : {}),
         consumed_at: null,
         ...enc,
       };
@@ -390,6 +398,7 @@ export class StreamStore {
       received_at: new Date().toISOString(),
       verbatim: input.verbatim,
       ...(input.event_hint ? { event_hint: input.event_hint } : {}),
+      ...(input.backfilled ? { backfilled: true } : {}),
       consumed_at: null,
       ...enc,
     };
@@ -410,6 +419,7 @@ export class StreamStore {
         kind: 'entry', entry_id: entryId, beacon: input.beacon, turn_seq: input.turn_seq,
         received_at: entry.received_at, verbatim: input.verbatim,
         ...(input.event_hint ? { event_hint: input.event_hint } : {}),
+        ...(input.backfilled ? { backfilled: true } : {}),
         seg_bytes: segBytes,
       });
     } catch { /* index append failure degrades to cold-path rebuild on next scan — never fatal to the truth write */ }

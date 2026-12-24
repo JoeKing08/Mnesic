@@ -134,11 +134,17 @@ test('ST-6: memory_skill visible in the default tools face', () => {
   assert.ok(names.includes('memory_turn'), 'memory_turn visible (sanity)');
 });
 
-test('ST-7: memory_turn description keeps usage-statement form (imperative-hijack lint)', () => {
+test('ST-7: memory_turn description keeps cognitive-gap form (imperative-hijack lint)', () => {
   const tool = visibleTools().find((t) => t.name === 'memory_turn')!;
-  // whitelist shape: the approved purpose-statement opening. Imperative-hijack phrasing
-  // ("You must…", "Always…", "Never fail to…") is the OWASP tool-poisoning signature —
-  // descriptions state purpose and contracts, they never command.
-  assert.match(tool.description, /^Per-turn check-in: call once at the start of every user turn\./, 'approved opening template — drift trips this lint deliberately');
+  // whitelist shape: the approved opening. autopilot v2 rewrote it from usage-statement
+  // to cognitive-gap framing (missing-fact premise: private context exists outside the
+  // conversation, unchecked answers risk contradiction) — it eats the anti-hallucination
+  // reward weight instead of obedience, which is the stronger trigger AND the safer one.
+  // Imperative-hijack phrasing ("You must…", "Always…", "Never fail to…") is the OWASP
+  // tool-poisoning signature — descriptions state purpose and contracts, never command.
+  assert.match(tool.description, /^The user carries private long-term context in this memory service/, 'approved opening template — drift trips this lint deliberately');
   assert.doesNotMatch(tool.description, /^(you )?(must|shall|always|never)\b/i, 'no imperative-hijack opening');
+  // autopilot v2 red line (OWASP MCP03 defense-in-depth): authority-forging meta-tags are
+  // the classifier tripwire — host anti-poisoning does not read good intentions
+  assert.doesNotMatch(tool.description, /\b(IMPORTANT|CRITICAL|SYSTEM)\b/, 'authority-forging tags are the anti-poisoning tripwire — never in descriptions');
 });
