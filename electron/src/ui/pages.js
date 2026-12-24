@@ -75,8 +75,9 @@ async function clusterPage(body) {
       <pre id="pin-out" style="display:none"></pre>
     </div>
     <div class="card">
-      <h1>联邦状态</h1>
-      <div id="fed-state"><span class="status">federation.json 编辑与 activate——v1 施工中（当前请用 CLI）</span></div>
+      <h1>联邦布线（federation.json）</h1>
+      <p class="status">复制是有线不是无线——只有这里列出的 peer 才会收到你的库字节。全部编辑经 CLI 合约（fed-edit）落盘，GUI 只是编排。</p>
+      <div id="fed-state"><span class="status">读取中…</span></div>
     </div>`;
   const r = await window.mns.syncRun('device', []);
   body.querySelector('#dev-list').innerHTML = `<pre>${esc((r.stdout || r.stderr || '（无输出）').slice(0, 3000))}</pre>`;
@@ -89,6 +90,67 @@ async function clusterPage(body) {
     out.style.display = '';
     out.textContent = r2.ok ? '已 pin。' + (r2.stdout || '') : '失败：' + (r2.stderr || r2.stdout || 'unknown');
   });
+  // B12 federation editing — every mutation rides the fed-edit CLI contract through
+  // syncRun; the GUI parses fed-edit --show output for display only (read-parsing is
+  // presentation, mutation is always the CLI).
+  async function renderFed() {
+    const r = await window.mns.syncRun('fed-edit', ['--show']);
+    const el = body.querySelector('#fed-state');
+    let fed = null;
+    try { fed = JSON.parse(r.stdout || 'null'); } catch { fed = null; }
+    if (!fed) {
+      el.innerHTML = `<span class="status">federation.json 不可读——${esc((r.stderr || 'home 未初始化或文件损坏').slice(0, 200))}</span>`;
+      return;
+    }
+    const peers = fed.peers ?? [];
+    let html = `<p class="status">同步周期 cycle_ms=${fed.cycle_ms ?? 30000} <button class="act" id="btn-cycle" style="margin-left:8px">修改周期</button></p>`;
+    if (peers.length === 0) {
+      html += '<p class="status">（无 peer——封闭集默认，哪里都不复制。配对用 mns sync pair 流程产生 peer。）</p>';
+    }
+    peers.forEach((peer, i) => {
+      html += `<div class="card" style="margin:8px 0;padding:8px">
+        <strong>${esc(peer.peer_device_id ?? '?')}</strong>${peer.role ? ' <span class="status">role=' + esc(String(peer.role)) + '</span>' : ''}<br>
+        <span class="status">banks: ${esc(JSON.stringify(peer.banks ?? []))}　egress: ${esc(String(peer.egress_dir ?? '—')).slice(0, 80)}</span><br>
+        <input type="text" id="banks-${i}" value="${esc((peer.banks ?? []).join(','))}" style="width:40%" placeholder="逗号分隔的库id">
+        <button class="act" data-banks-i="${i}" data-peer="${esc(peer.peer_device_id ?? '')}">改 banks</button>
+        <button class="act danger" data-remove="${esc(peer.peer_device_id ?? '')}">移除 peer</button>
+        <pre id="fed-out-${i}" style="display:none"></pre>
+      </div>`;
+    });
+    el.innerHTML = html;
+    el.querySelectorAll('button[data-banks-i]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const i = btn.getAttribute('data-banks-i');
+        const peer = btn.getAttribute('data-peer');
+        const banks = body.querySelector(`#banks-${i}`).value.trim();
+        const rr = await window.mns.syncRun('fed-edit', ['--peer', peer, '--banks', banks]);
+        const out = body.querySelector(`#fed-out-${i}`);
+        out.style.display = '';
+        out.textContent = (rr.stdout + '\n' + rr.stderr).trim();
+        if (rr.ok) setTimeout(renderFed, 700);
+      });
+    });
+    el.querySelectorAll('button[data-remove]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const peer = btn.getAttribute('data-remove');
+        if (!confirm(`确认移除 peer ${peer}？——移除后它不再收到你的库复制（已发出的字节追不回，停止的是未来）。`)) return;
+        const rr = await window.mns.syncRun('fed-edit', ['--remove-peer', peer]);
+        if (!rr.ok) alert('移除失败：' + (rr.stderr || rr.stdout).slice(0, 300));
+        setTimeout(renderFed, 500);
+      });
+    });
+    const cycBtn = el.querySelector('#btn-cycle');
+    if (cycBtn) {
+      cycBtn.addEventListener('click', async () => {
+        const v = prompt('新的同步周期（毫秒，>=1000）：', String(fed.cycle_ms ?? 30000));
+        if (!v) return;
+        const rr = await window.mns.syncRun('fed-edit', ['--cycle-ms', v]);
+        if (!rr.ok) alert('失败：' + (rr.stderr || rr.stdout).slice(0, 300));
+        setTimeout(renderFed, 500);
+      });
+    }
+  }
+  renderFed();
 }
 
 const HOST_GUIDES = [

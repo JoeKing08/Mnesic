@@ -8,7 +8,6 @@
 
 | # | 账 | 出处 | 状态 |
 |---|---|---|---|
-| 5 | federation 编辑 GUI 化（v1 裁定 CLI-only） | electron 期 | 未付 |
 
 ## 传输层长期债（plan B 家族）
 

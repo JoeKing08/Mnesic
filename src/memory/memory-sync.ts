@@ -147,7 +147,7 @@ async function main(): Promise<void> {
     console.log('usage: mns sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(verb ? 1 : 0);
   }
-  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt', 'split', 'merge', 'verify-split', 'retire', 'unretire', 'invite', 'pair', 'pair-complete', 'cluster-serve', 'cluster-status', 'revoke-key', 'bank-visibility', 'alerts'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt', 'split', 'merge', 'verify-split', 'retire', 'unretire', 'invite', 'pair', 'pair-complete', 'cluster-serve', 'cluster-status', 'revoke-key', 'bank-visibility', 'alerts', 'fed-edit'].includes(verb)) fail(`unknown verb: ${verb}`);
   // wave-8: stale wrap-destruction obligations print on every invocation — the warning
   // surface is mechanical, closure remains the operator's ritual (export-clean).
   warnStaleObligations(home);
@@ -1158,6 +1158,63 @@ async function main(): Promise<void> {
       cert_path: r.cert_path,
       next: `mns mcp-http --home <dir> --port 8710  (token label: ${label})`,
     }, null, 2));
+    return;
+  }
+
+  if (verb === 'fed-edit') {
+    // B12 federation editing CLI contract (the GUI orchestrates THIS — never re-implements):
+    // federation.json is the replication wiring manifest. Direct hand-editing is error-prone
+    // JSON surgery; every mutation here is validated loudly and written atomically.
+    //   mns sync fed-edit --home <dir> --show
+    //   mns sync fed-edit --home <dir> --remove-peer <device_id>
+    //   mns sync fed-edit --home <dir> --peer <device_id> --banks bank,vault
+    //   mns sync fed-edit --home <dir> --cycle-ms <n>
+    const fedFile = path.join(home, 'federation.json');
+    const fed = fs.existsSync(fedFile)
+      ? JSON.parse(fs.readFileSync(fedFile, 'utf8')) as { peers?: Array<Record<string, unknown>>; cycle_ms?: number }
+      : { peers: [], cycle_ms: 30000 };
+    fed.peers = fed.peers ?? [];
+    const writeFed = (): void => {
+      const tmp = `${fedFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(fed, null, 2), { mode: 0o600 });
+      fs.renameSync(tmp, fedFile);
+    };
+    if (args.includes('--show') || (!arg(args, 'remove-peer') && !arg(args, 'peer') && !arg(args, 'cycle-ms'))) {
+      console.log(JSON.stringify(fed, null, 2));
+      return;
+    }
+    const removePeer = arg(args, 'remove-peer');
+    if (removePeer) {
+      const before = fed.peers.length;
+      fed.peers = fed.peers.filter((x) => x.peer_device_id !== removePeer);
+      if (fed.peers.length === before) fail(`fed-edit: no such peer '${removePeer}' — never silently pretend a removal happened`);
+      writeFed();
+      console.log(`fed-edit: peer ${removePeer} removed (${before} -> ${fed.peers.length} peers)`);
+      return;
+    }
+    const peer = arg(args, 'peer');
+    if (peer) {
+      const entry = fed.peers.find((x) => x.peer_device_id === peer);
+      if (!entry) fail(`fed-edit: no such peer '${peer}' — peers are born by pairing (mns sync pair/pair-complete), never fabricated by editing`);
+      const banksArg = arg(args, 'banks');
+      if (banksArg !== undefined) {
+        const banks = banksArg.split(',').map((b) => b.trim()).filter(Boolean);
+        if (banks.length === 0) fail('fed-edit: --banks resolves to an empty list — a peer replicating nothing is dead wiring; remove it instead');
+        entry.banks = banks;
+      }
+      writeFed();
+      console.log(`fed-edit: peer ${peer} updated — banks=${JSON.stringify(entry.banks ?? [])}`);
+      return;
+    }
+    const cycleMs = arg(args, 'cycle-ms');
+    if (cycleMs) {
+      const n = Number(cycleMs);
+      if (!Number.isInteger(n) || n < 1000) fail('fed-edit: --cycle-ms must be an integer >= 1000 — tighter loops are churn, not sync');
+      fed.cycle_ms = n;
+      writeFed();
+      console.log(`fed-edit: cycle_ms=${n}`);
+      return;
+    }
     return;
   }
 
