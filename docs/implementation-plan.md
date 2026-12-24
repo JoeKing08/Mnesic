@@ -30,7 +30,7 @@
 | B10 | 18 | 分片跨文件夹放置+迁移：强一致依赖三件（stream段/sqlite/密钥），半迁移断电防腐面，片边界裁决 | 大·硬骨头 | 已清·架构退役 | 库内分片架构被 bank-sovereignty 签署教义废除（用户钦定"重点是不要片！而是把库劈开变成多个库"）；底层需求已被吸收——跨文件夹放置=registry location 自选放置（round-2 签署落地），半迁移断电防腐=relocate 两阶段意图账本+崩溃重放（probe 锁在案），存储增长管理=劈库+per-bank 放置。退役裁决 2026-12-24 标注可逆 |
 | B11 | 19 | 单库分片合片：operator 可指定卷动/封口/手动合片；sqlite 主库单体分片+合片链式哈希证据续接 | 大·硬骨头 | 已清·架构退役 | 库内分片架构被 bank-sovereignty 签署教义废除（用户钦定"重点是不要片！而是把库劈开变成多个库"）；底层需求已被吸收——跨文件夹放置=registry location 自选放置（round-2 签署落地），半迁移断电防腐=relocate 两阶段意图账本+崩溃重放（probe 锁在案），存储增长管理=劈库+per-bank 放置。退役裁决 2026-12-24 标注可逆 |
 | B12 | 5 | federation 编辑 GUI 化（v1 裁定 CLI-only，electron 期欠） | 中 | 待动 | — |
-| B13 | 8 | token-out-of-path：token 从 URL path 迁 header+宿主兼容性处理 | 中 | 待动 | — |
+| B13 | 8 | token-out-of-path：token 从 URL path 迁 header+宿主兼容性处理 | 中 | 已清 | TP-L1..L5 全绿：header优先+path兜底Gemini类+冲突响亮401+doorplate 404；remote-chain wiring 指导 header-first 重写 |
 | B14 | 7 | end-to-end 加密层：记忆载荷在 MCP 层之上再加密，隧道边缘只见密文 | 大 | 待动 | — |
 | B15 | 9 | self-hosted relay 传输：零第三方信任终局 | 大 | 待动 | — |
 | B16 | 26 | own VPS rendezvous（tier 2 会合点）+ multi-candidate failover 排序 | 中 | 待动 | — |

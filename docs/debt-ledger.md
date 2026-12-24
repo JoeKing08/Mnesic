@@ -15,7 +15,6 @@
 | # | 账 | 出处 | 状态 |
 |---|---|---|---|
 | 7 | end-to-end 加密层：记忆载荷在 MCP 层之上再加密，隧道边缘只见密文——信任转移问题的真解法 | round-9 咬H③ | 记账 |
-| 8 | token-out-of-path：token 在 URL path 进 CDN access log，泄漏窗口有限但存在；header 化+宿主兼容性处理 | round-9 咬H④ | 记账 |
 | 9 | self-hosted relay 传输：零第三方信任形状终局方案 | round-7 咬F③ | 记账 |
 | 26 | own VPS rendezvous（tier 2 会合点）+ multi-candidate failover 排序 | cluster-transport-v1 | 记账 |
 
