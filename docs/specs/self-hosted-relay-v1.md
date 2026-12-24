@@ -1,6 +1,6 @@
 # self-hosted-relay-v1 — tier-2 rendezvous/relay design (B15+B16-rendezvous merged arc)
 
-status: v0.1 DRAFT — awaiting adversarial rounds. merges ledger rows #9 (self-hosted relay)
+status: v0.3 — round-2 attack incorporated, awaiting round-3. merges ledger rows #9 (self-hosted relay)
 and the VPS-rendezvous body of #26: the relay software IS the tier-2 rendezvous — one
 piece of software, one arc.
 
@@ -119,3 +119,87 @@ the ferry gains a second push channel beside direct TCP:
 - RL-L5 duplicate delivery deduped (at-least-once honesty)
 - RL-L6 failover integration: direct-dead + relay-alive routes through the relay via
   the B16 candidate ordering, and recovery re-promotes direct when it heals
+
+
+---
+
+# v0.2 — round-1 攻击吸收稿（小C 一杀三伤全成立，逐条伏法/修复）
+
+## 杀①伏法：relay is cache, never durability——outbox 消费重新绑定
+
+v0.1 把 PUT 成功当 durability 转移——致命错误，与约束 2 正面撞车：对抗方的盘不是
+durability 终点，是 drop/delay/duplicate 第一嫌疑人。伏法无辩护，机制重设计：
+
+- **outbox 消费只绑定接收端 ingest 证据回流**。relay 路径与 direct 路径统一同一个
+  ack 水位机器：接收端 ingest 成功后签发 ack artifact（签名，既有机械），ack 经任何
+  可用传输回流（含 relay 自己——收件人的 ack 也可以走对方的 mailbox）
+- ferry 的 outbox 文件在 ack 抵达前**永不消费**——发送方保留字节=修复机器的原料永在
+- relay 角色降级为纯 cache：它丢邮件顶多延迟，永远不能造成损失——TTL/quota 执法
+  怎么配都诚实恰恰因为 retention 在发送方（小C 答题④的洞察并入设计本体）
+- at-least-once 语义不变但实现易位：重复无害（dedup 幂等已在）,relay 重复投递
+  与 direct 重传走同一幂等面
+- probe 修正：RL-L1 增断言 PUT 成功后 outbox 不消费；新增 RL-L7（ingest 证据回流前
+  发送方字节存活锁）
+
+## 伤①修复：per-device token——邮箱隔离记账单位
+
+- 每设备独立 mailbox token（pairing 仪式或 operator 配置分发——仍非信任根，
+  只是隔离记账单位）：LIST/GET/ACK 只认本设备 token+本设备邮箱，跨设备偷读/代删
+  在协议内不合法
+- PUT 用**发送方 token+目标邮箱声明**——投递权限依然宽松（任何人能投=可用性面，
+  配额挡滥用），但读/删严格隔离
+- token rotation 成本入表：operator 仪式逐设备轮换，无需全集群同步换锁
+- 威胁表诚实边界依然成立：token 泄漏者仍只能 vandalize 自己能看到的邮箱，
+  blast radius 从全集群缩到单设备
+
+## 伤②修复：威胁表补行——relay 本体 compromise 的元数据面
+
+| relay compromised (reader, not just vandal) | target-device id/文件名结构（含 bank/namespace 形状）/设备配对清单/流量社交图谱全裸 | 不可约但可缩——B14 sealed-envelope 上线后文件名+内部结构进盒子，relay 只剩收发对+尺寸+时序 |
+
+**B14/B15 耦合点正式成立**：v0.2 的元数据暴露面答案恰恰就是 B14 v0.2 的加密层——
+两 arc 在实施顺序上 B14 加密层先行或同期，relay 的元数据残面随之缩到物理不可约集。
+
+## 伤③修复：TLS required——token 明文互毁解除
+
+TLS 改为必需（operator 自有 cert/letsencrypt 成本已近零）；诚实备注保留：
+TLS 是卫生层不是信任根——即使 TLS 被 strip/绕过，损失上限依然是 vandalism，
+永远不会升级为 forgery/readability（签名+sealed-envelope 兜底）
+
+## 开放问题裁决吸收
+
+①pull 签署入设计本体 ②v1 单 relay，冗余记账 ③data-plane only——endpoint-hint
+经 relay 是反射投毒面，升格为独立开放议题（需要自己的一轮攻防）④64MB/7d 签署，
+前提注记：数字诚实 exactly 因为发送方 retention 是真 durability。
+
+## 状态：v0.2 待 round-2。杀①的修复改变了 ferry 侧语义重心——
+**ack 水位机器从 direct-only 升格为全传输统一机器**，这是本轮攻击最大的设计红利。
+
+
+---
+
+# v0.3 — round-2 攻击吸收（写侧过账+配额倒置两处伏法）
+
+## 写侧 blast-radius 诚实重记
+
+v0.2"blast radius 缩到单设备"对 LIST/GET/ACK 成立对 PUT 不成立——relay 不持集群秘密
+（正确设计）导致它物理上无法认证投递合法性，任何泄漏 token 持有者可向所有设备邮箱
+灌垃圾灌满配额=集群级可用性打击不可约。威胁表修正为：
+**读删侧缩到单设备；写侧集群级残余=配额内 vandalism（不可约，因 relay 无认证配对
+合法性的密钥材料——这是"relay 零秘密"设计的镜像代价，明签）**。
+
+## ack 配额优先级倒置修复
+
+ack 走对方 mailbox=与数据批次竞争同一配额——配额满时 ack 被堵数据重传继续到=倒置。
+**裁决：ack 免配额**——理由：ack 是小且自限的（每批次一 ack，体积恒小），且 ack 被堵
+的后果（发送方无限 retention+无限重传）比 ack 面被灌满的后果更差；攻击者灌 ack 面
+顶多造成……同样的话术倒置——诚实化：ack 免配额但独立小容量帽（如 1MB/设备/对），
+灌满 ack 帽的代价依然是 vandalism 级不是 loss 级（发送方 retention 在=数据不丢，
+只是重传浪费）。配额表修正：数据面 64MB/7d，ack 面 1MB 免配额但独立帽，两面执法都响亮。
+
+## 既有机械核实（小C 注水账核查要求）
+
+emitAckArtifact/signAcks 存在且为 instance-cert chain witness 签名 artifact
+（replication.ts:106/302/376 实证）——"ack 作为签名 artifact 回流"非注水。
+实施期接线验证仍入 RL-L7：ack 走 relay mailbox 回流路径端到端 probe。
+
+## 状态：v0.3 待 round-3（预计收口——写侧残余为明签代价非设计缺陷）
