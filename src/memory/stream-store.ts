@@ -50,6 +50,12 @@ export interface StreamEntryInput {
    *  evidence grade by construction: distillation treats it as honest reconstruction, never
    *  as if it had been witnessed live. */
   backfilled?: boolean;
+  /** multi-subject attribution (B8): credential-grade speaker identity — for edge channels
+   *  the channel label resolved through speakers.json (operator-curated label→person map);
+   *  absent means unattributed, NEVER guessed. The person behind a credential is
+   *  unverifiable — credential-as-speaker is the honest proxy, written into the metadata
+   *  so distillation can attribute facts to subjects instead of fusing one "user". */
+  speaker?: string;
 }
 
 export interface StreamEntry {
@@ -60,6 +66,7 @@ export interface StreamEntry {
   verbatim: boolean;
   event_hint?: string;
   backfilled?: boolean;
+  speaker?: string;
   consumed_at: string | null;
   nonce_b64: string;
   ciphertext_b64: string;
@@ -107,6 +114,7 @@ export interface StreamIndexEntry {
   verbatim: boolean;
   event_hint?: string;
   backfilled?: boolean;
+  speaker?: string;
   consumed_at: string | null;
 }
 
@@ -227,6 +235,8 @@ export class StreamStore {
           kind: 'entry', entry_id: e.entry_id, beacon, turn_seq: e.turn_seq,
           received_at: e.received_at, verbatim: e.verbatim,
           ...(e.event_hint ? { event_hint: e.event_hint } : {}),
+          ...(e.backfilled ? { backfilled: true } : {}),
+          ...(e.speaker ? { speaker: e.speaker } : {}),
           // only the final entry carries the authoritative size; intermediate sizes are
           // unknown post-hoc — validation uses the LAST record per beacon, so intermediate
           // lines carry 0 harmlessly
@@ -347,6 +357,7 @@ export class StreamStore {
         verbatim: input.verbatim,
         ...(input.event_hint ? { event_hint: input.event_hint } : {}),
         ...(input.backfilled ? { backfilled: true } : {}),
+        ...(input.speaker ? { speaker: input.speaker } : {}),
         consumed_at: null,
         ...enc,
       };
@@ -399,6 +410,7 @@ export class StreamStore {
       verbatim: input.verbatim,
       ...(input.event_hint ? { event_hint: input.event_hint } : {}),
       ...(input.backfilled ? { backfilled: true } : {}),
+      ...(input.speaker ? { speaker: input.speaker } : {}),
       consumed_at: null,
       ...enc,
     };
@@ -420,6 +432,7 @@ export class StreamStore {
         received_at: entry.received_at, verbatim: input.verbatim,
         ...(input.event_hint ? { event_hint: input.event_hint } : {}),
         ...(input.backfilled ? { backfilled: true } : {}),
+        ...(input.speaker ? { speaker: input.speaker } : {}),
         seg_bytes: segBytes,
       });
     } catch { /* index append failure degrades to cold-path rebuild on next scan — never fatal to the truth write */ }

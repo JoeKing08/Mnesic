@@ -13,7 +13,6 @@
 | 18 | 分片跨文件夹放置+迁移：stream段/sqlite/密钥强一致依赖，半迁移断电=新腐败面；片边界按什么划未定 | 用户睡前设计输入 | 未付·硬骨头 |
 | 19 | 单库分片合片：operator 可指定卷动/封口/手动合片；硬骨头=sqlite 主库单体分片+合片链式哈希证据续接 | 同上 | 未付·硬骨头 |
 | 20 | wave-B trust 继承：relocate 重执行形状 trust 不继承——搬迁后重 derive 归因破缺（响亮标注中）。起跑线：tombstone 授权 scope 转译+evidence bundle 随行+转译防伪 probe | round-3 两反咬实证 | 未付 |
-| 22 | 多主体架构三改造点：①stream entry 落 speaker 元数据（channel_label 最后一厘米）②蒸馏器提示词 subject-aware（"alice偏好X"entities 标注取代单人"user"融合）③recall requester-aware。单人假设是应用层临时状态不是设计终态——schema 本身多主体就绪（entities 字段），病在提示词与召回框架。core 物理零改动 | 2026-12-24 用户裁决对话 | 挂账·等多宿主实测后动 |
 
 ## 传输层长期债（plan B 家族）
 

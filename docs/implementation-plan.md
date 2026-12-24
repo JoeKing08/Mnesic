@@ -24,8 +24,8 @@
 | B4 | 钉5 | 传输层 session-id 回退形状：Mcp-Session-Id 桥接+birthFp 传输键 scoping 修复+显式 token 恒赢。逐宿主 echo 实测并入 U1（用户门控）——机制侧已清 | 中 | 已清 | TS-L1..L6（test/transport-session.test.ts）；probe 实证抓获 birthFp 未 scoped 真洞并修复 |
 | B5 | 2 | ngrok 隧道后端点火实测 | 小 | 已清 | 2026-12-24 实证：链机械全程验证（binary发现→spawn→cloud session建立→错误诚实浮面）；host gate 三向验证（.dev suffix收/邪恶Host拒403/bearer强制）；**probe抓获真bug已修**：suffix写ngrok-free.app实际免费域名是ngrok-free.dev——隧道真通也会全403。免费层实证约束入档：一账号一dev域名（ERR_NGROK_334 占用即冲突）+自定义子域付费-only（ERR_NGROK_313）——ngrok后端语义="operator把唯一免费域名献给mns或付费"。全程 wire 点火被用户另一在线服务占用域名外卡——非实现缺口 |
 | B6 | 4 | msi installer 实测 | 小 | 已清 | 2026-12-24 全壳机械实测：msiexec静默装 rc=0→AppData/Local/Programs/mns-console 落位+cloudflared.exe在包内→启动GUI六tab全渲染（截图实证，记忆目录正确指向~/.mns-memory，服务状态诚实"未运行"）→**94文件记忆家字节级零diff**（added/removed/changed全0——"installer永不碰记忆家"纪律实测成立）→msiexec /x卸载install dir干净移除 |
-| B7 | 16e | stdio tokenization 设计稿攻防+逐宿主实证填 ⚪ 格——正确方向=桶内归因不是拆桶（拆碎即杀死黑板） | 中 | 待动 | — |
-| B8 | 22 | 多主体架构三改造：①stream entry 落 speaker 元数据（channel_label 最后一厘米）②蒸馏器提示词 subject-aware（entities 标注取代单人"user"融合）③recall requester-aware。schema 多主体就绪，病在提示词与召回框架，core 物理零改动 | 大 | 待动 | — |
+| B7 | 16e | stdio tokenization 设计稿攻防+逐宿主实证填 ⚪ 格 | 中 | 进行中 | v0.1 设计稿已被小C两杀三伤驳回（引力矛盾绝杀/birthFp货物崇拜杀/restart盲区）——v0.2 修订中，线索=进程即会话边界；机制未动工（签署纪律） |
+| B8 | 22 | 多主体架构三改造 | 大 | 已清 | MS-L1..L4（test/multi-subject.test.ts）：①stream entry speaker 全链（append/collision/index/rebuild四面+speakers.json operator绑定，credential-grade诚实代理永不猜）②蒸馏 prompt MULTI-SUBJECT RULE（per-subject抽取，融合=编造写入禁令）+transcript speaker前缀 ③recall requester行+subjects字段双面（memory_recall+memory_turn融合recall） |
 | B9 | 20 | wave-B trust 继承：tombstone 授权 scope 转译 derive 规则+目标库重 commit+evidence bundle 整链随行+转译防伪 probe | 大 | 待动 | — |
 | B10 | 18 | 分片跨文件夹放置+迁移：强一致依赖三件（stream段/sqlite/密钥），半迁移断电防腐面，片边界裁决 | 大·硬骨头 | 待动 | — |
 | B11 | 19 | 单库分片合片：operator 可指定卷动/封口/手动合片；sqlite 主库单体分片+合片链式哈希证据续接 | 大·硬骨头 | 待动 | — |
