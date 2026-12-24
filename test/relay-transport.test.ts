@@ -1,0 +1,243 @@
+/**
+ * relay transport probe locks RL-L1..L7 (self-hosted-relay-v1 signed v0.3):
+ *  - relay is cache never durability: outbox consumption binds to ingest evidence,
+ *    never to PUT success
+ *  - quotas loud; at-least-once honest; failover integration through B16 ordering
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { startRelayServer } from '../src/memory/relay-server.js';
+import { startClusterBridge, outboxDir } from '../src/memory/cluster-net.js';
+
+function mkHome(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writePeer(home: string, peer: Record<string, unknown>): void {
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'cluster-peers.json'), JSON.stringify({ peers: [peer] }), { mode: 0o600 });
+}
+
+function relayConfig(home: string, port: number): void {
+  fs.writeFileSync(path.join(home, 'relay-config.json'), JSON.stringify({
+    port,
+    allow_insecure_plaintext: true, // probe shape — the loud dev flag, never production
+    devices: { 'dev-a': 'tok-a', 'dev-b': 'tok-b' },
+    quota_mb: 1,
+    ack_cap_mb: 1,
+    ttl_days: 7,
+  }), { mode: 0o600 });
+}
+
+function relayClientConf(home: string, port: number, token: string): void {
+  fs.writeFileSync(path.join(home, 'relay-client.json'), JSON.stringify({
+    host: '127.0.0.1', port, token,
+  }), { mode: 0o600 });
+}
+
+function fakeBatch(file: string): void {
+  fs.writeFileSync(file, JSON.stringify({
+    v: 1, batch_id: 'test-batch',
+    frames: [{ op: 'REP_BYTES', artifact_path: 'spaces/bank/history/committed/ns1/shard.jsonl', offset: 0, len: 42, bytes_b64: '' }],
+  }));
+}
+
+test('RL-L1+L6 (positive control + failover integration): direct dead + relay alive — mail lands in receiver federation-ingress byte-intact; outbox RETAINED after PUT (durability never transfers to the relay)', async () => {
+  const relayHome = mkHome('mns-rl-srv-');
+  const senderHome = mkHome('mns-rl-send-');
+  const recvHome = mkHome('mns-rl-recv-');
+  const secret = Buffer.from('relay-test-secret-32bytes-padded').toString('base64');
+  let srv: ReturnType<typeof startRelayServer> | null = null;
+  let bA: { close(): void } | null = null;
+  let bB: { close(): void } | null = null;
+  try {
+    relayConfig(relayHome, 0);
+    srv = startRelayServer(relayHome, JSON.parse(fs.readFileSync(path.join(relayHome, 'relay-config.json'), 'utf8')), { log: () => {} });
+    await new Promise((r) => setTimeout(r, 300));
+    const port = (srv.address() as { port: number }).port;
+
+    // sender dev-a: peer dev-b endpoint DEAD (nothing listens), relay configured
+    writePeer(senderHome, {
+      peer_device_id: 'dev-b', pairing_secret_b64: secret, role: 'member',
+      endpoint: { host: '127.0.0.1', port: 45991, seen_at: new Date().toISOString() },
+    });
+    relayClientConf(senderHome, port, 'tok-a');
+    // receiver dev-b: knows dev-a, polls relay for its own mail
+    writePeer(recvHome, { peer_device_id: 'dev-a', pairing_secret_b64: secret, role: 'member' });
+    relayClientConf(recvHome, port, 'tok-b');
+
+    const dir = outboxDir(senderHome, 'dev-b');
+    fs.mkdirSync(dir, { recursive: true });
+    const batchFile = path.join(dir, 'batch-relayed.json');
+    fakeBatch(batchFile);
+
+    bA = startClusterBridge(senderHome, 'dev-a', { tcpPort: 0, udpPort: 0, announce: false, log: () => {} });
+    bB = startClusterBridge(recvHome, 'dev-b', { tcpPort: 0, udpPort: 0, announce: false, log: () => {} });
+
+    // wait for: relay PUT + receiver poll + landing
+    let landed = false;
+    for (let i = 0; i < 25; i++) {
+      await new Promise((r) => setTimeout(r, 400));
+      if (fs.existsSync(path.join(recvHome, 'federation-ingress', 'dev-a', 'batch-relayed.json'))) { landed = true; break; }
+    }
+    assert.ok(landed, 'bytes ferried through the relay into receiver federation-ingress — the orchestrator cannot tell which transport carried them');
+    // RL-L3 relay positive control (xiaoc implementation-round ruling): the relay path
+    // itself is byte-exact — forgery walls live in the replication layer, but the pipe
+    // owes proof it neither mangles nor substitutes what it carries
+    const landedBytes = fs.readFileSync(path.join(recvHome, 'federation-ingress', 'dev-a', 'batch-relayed.json'));
+    assert.equal(landedBytes.toString(), fs.readFileSync(batchFile).toString(), 'relay-carried bytes byte-identical to the outbox original — the pipe neither mangles nor substitutes');
+
+    // RL-L1 reverse lock: PUT success did NOT consume the outbox — durability never
+    // transfers to the relay; consumption binds to ingest evidence only
+    assert.ok(fs.existsSync(batchFile), 'outbox file RETAINED after successful relay PUT — relay is cache never durability');
+    assert.ok(fs.existsSync(batchFile + '.relay-pending'), 'relay-pending marker tracks the in-flight bytes');
+
+    // RL-L7: retirement only after waterline covers every artifact
+    fs.writeFileSync(path.join(senderHome, 'rep-ack-ledger.jsonl'),
+      JSON.stringify({ receiver_device_id: 'dev-b', artifact_path: 'spaces/bank/history/committed/ns1/shard.jsonl', confirmed_offset: 42 }) + '\n');
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 400));
+      if (!fs.existsSync(batchFile)) break;
+    }
+    assert.ok(!fs.existsSync(batchFile), 'outbox retired once receiver ingest evidence covers every artifact — durability transferred to the RECEIVER, never the relay');
+  } finally {
+    bA?.close(); bB?.close(); srv?.close();
+    fs.rmSync(relayHome, { recursive: true, force: true });
+    fs.rmSync(senderHome, { recursive: true, force: true });
+    fs.rmSync(recvHome, { recursive: true, force: true });
+  }
+});
+
+test('RL-L2 (relay-down honesty): relay unreachable — outbox retained, no crash, recovery on return', async () => {
+  const senderHome = mkHome('mns-rl-down-');
+  const secret = Buffer.from('relay-test-secret-32bytes-padded').toString('base64');
+  let bridge: { close(): void } | null = null;
+  try {
+    writePeer(senderHome, {
+      peer_device_id: 'dev-b', pairing_secret_b64: secret, role: 'member',
+      endpoint: { host: '127.0.0.1', port: 45992, seen_at: new Date().toISOString() },
+    });
+    relayClientConf(senderHome, 45993, 'tok-a'); // nothing listens — relay dead
+    const dir = outboxDir(senderHome, 'dev-b');
+    fs.mkdirSync(dir, { recursive: true });
+    fakeBatch(path.join(dir, 'batch-stuck.json'));
+    bridge = startClusterBridge(senderHome, 'dev-a', { tcpPort: 0, udpPort: 0, announce: false, log: () => {} });
+    await new Promise((r) => setTimeout(r, 4500));
+    assert.ok(fs.existsSync(path.join(dir, 'batch-stuck.json')), 'relay dead — bytes retained loud; retransmission is the safe direction');
+  } finally {
+    bridge?.close();
+    fs.rmSync(senderHome, { recursive: true, force: true });
+  }
+});
+
+test('RL-L4 (quota loud): full mailbox refuses PUT — refusal is the honest shape, sender retention unbroken', async () => {
+  const relayHome = mkHome('mns-rl-quota-');
+  let srv: ReturnType<typeof startRelayServer> | null = null;
+  try {
+    relayConfig(relayHome, 0);
+    srv = startRelayServer(relayHome, JSON.parse(fs.readFileSync(path.join(relayHome, 'relay-config.json'), 'utf8')), { log: () => {} });
+    await new Promise((r) => setTimeout(r, 300));
+    const port = (srv.address() as { port: number }).port;
+    const { relayPut } = await import('../src/memory/relay-client.js');
+    const ep = { host: '127.0.0.1', port };
+    const big = Buffer.alloc(1024 * 1024, 1); // exactly the 1MB quota
+    const r1 = await relayPut(ep, 'tok-a', 'dev-a', 'dev-b', 'dev-a/big1.json', big);
+    assert.ok(r1.ok, 'first big PUT fits the quota');
+    const r2 = await relayPut(ep, 'tok-a', 'dev-a', 'dev-b', 'dev-a/big2.json', big);
+    assert.ok(!r2.ok && r2.quota_full, 'second PUT REFUSED loudly on quota — never a silent drop');
+    // ack-channel exemption: ctl/ack rides its own cap even when data quota is full
+    const r3 = await relayPut(ep, 'tok-a', 'dev-a', 'dev-b', 'dev-a/batch-ackonly.json', Buffer.from('{}'), 'ack');
+    assert.ok(r3.ok, 'ack-channel mail exempt from data quota — priority inversion is dead (explicit channel field, never path-sniffing)');
+    // cross-device isolation: dev-a token may not list dev-b box
+    const { relayList } = await import('../src/memory/relay-client.js');
+    let refused = false;
+    try { await relayList(ep, 'tok-a', 'dev-b'); } catch { refused = true; }
+    assert.ok(refused, 'per-device isolation: foreign token cannot read another device mailbox');
+  } finally {
+    srv?.close();
+    fs.rmSync(relayHome, { recursive: true, force: true });
+  }
+});
+
+test('RL-L5 (at-least-once honesty): duplicate PUT of same bytes is idempotent — one copy, no corruption', async () => {
+  const relayHome = mkHome('mns-rl-dup-');
+  let srv: ReturnType<typeof startRelayServer> | null = null;
+  try {
+    relayConfig(relayHome, 0);
+    srv = startRelayServer(relayHome, JSON.parse(fs.readFileSync(path.join(relayHome, 'relay-config.json'), 'utf8')), { log: () => {} });
+    await new Promise((r) => setTimeout(r, 300));
+    const port = (srv.address() as { port: number }).port;
+    const { relayPut, relayList, relayGet } = await import('../src/memory/relay-client.js');
+    const ep = { host: '127.0.0.1', port };
+    const payload = Buffer.from('duplicate-delivery-is-normal-in-at-least-once-land');
+    await relayPut(ep, 'tok-a', 'dev-a', 'dev-b', 'dev-a/dup.json', payload);
+    await relayPut(ep, 'tok-a', 'dev-a', 'dev-b', 'dev-a/dup.json', payload);
+    const mail = await relayList(ep, 'tok-b', 'dev-b');
+    const dups = mail.filter((m) => m.filename === 'dev-a/dup.json');
+    assert.equal(dups.length, 1, 'duplicate PUT collapses to one mail piece — atomic rename idempotence');
+    const got = await relayGet(ep, 'tok-b', 'dev-b', 'dev-a/dup.json');
+    assert.equal(got?.toString(), payload.toString(), 'bytes intact through duplication');
+  } finally {
+    srv?.close();
+    fs.rmSync(relayHome, { recursive: true, force: true });
+  }
+});
+
+test('RL-L8 (pre-auth hardening positive control): invalid token destroyed at header arrival — 64MB declared payload never buffered', async () => {
+  const relayHome = mkHome('mns-rl-hard-');
+  let srv: ReturnType<typeof startRelayServer> | null = null;
+  try {
+    relayConfig(relayHome, 0);
+    srv = startRelayServer(relayHome, JSON.parse(fs.readFileSync(path.join(relayHome, 'relay-config.json'), 'utf8')), { log: () => {} });
+    await new Promise((r) => setTimeout(r, 300));
+    const port = (srv.address() as { port: number }).port;
+    // hand-rolled frame: evil token, declared 64MB payload, but we trickle only the header
+    // and watch the connection die BEFORE any payload byte needs sending
+    const net = await import('node:net');
+    const evil = await new Promise<string>((resolve) => {
+      const h = Buffer.from(JSON.stringify({ op: 'put', token: 'evil-token', target_device: 'dev-b', filename: 'dev-a/x.json', size: 64 * 1024 * 1024 }), 'utf8');
+      const len = Buffer.alloc(4);
+      len.writeUInt32LE(h.length, 0);
+      const sock = net.createConnection({ host: '127.0.0.1', port }, () => {
+        sock.write(Buffer.concat([len, h])); // header only — zero payload bytes
+        // harness honesty: a paused-mode socket never surfaces close/end (windows node
+        // quirk, empirically verified) — resume so destruction is observable. this is
+        // what any real client does; the probe measures the SERVER's destruction speed
+        sock.resume();
+      });
+      let settled = false;
+      sock.on('close', () => { if (!settled) { settled = true; resolve('destroyed'); } });
+      sock.on('error', () => { if (!settled) { settled = true; resolve('destroyed'); } });
+      setTimeout(() => { if (!settled) { settled = true; sock.destroy(); resolve('survived'); } }, 2000).unref();
+    });
+    assert.equal(evil, 'destroyed', 'invalid token = connection destroyed at header arrival — internet-facing daemons never buffer unauthenticated payloads');
+  } finally {
+    srv?.close();
+    fs.rmSync(relayHome, { recursive: true, force: true });
+  }
+});
+
+test('RL-L9 (cross-sender overwrite refused): vandal cannot spoof another sender prefix', async () => {
+  const relayHome = mkHome('mns-rl-xsend-');
+  let srv: ReturnType<typeof startRelayServer> | null = null;
+  try {
+    relayConfig(relayHome, 0);
+    srv = startRelayServer(relayHome, JSON.parse(fs.readFileSync(path.join(relayHome, 'relay-config.json'), 'utf8')), { log: () => {} });
+    await new Promise((r) => setTimeout(r, 300));
+    const port = (srv.address() as { port: number }).port;
+    const { relayPut, relayGet } = await import('../src/memory/relay-client.js');
+    const ep = { host: '127.0.0.1', port };
+    await relayPut(ep, 'tok-a', 'dev-a', 'dev-b', 'dev-a/victim.json', Buffer.from('honest-bytes'));
+    // vandal holding tok-b tries to overwrite dev-a mail in flight
+    const r = await relayPut(ep, 'tok-b', 'dev-b', 'dev-b', 'dev-a/victim.json', Buffer.from('vandal-overwrite'));
+    assert.ok(!r.ok, 'cross-sender prefix spoof refused at the door');
+    const intact = await relayGet(ep, 'tok-b', 'dev-b', 'dev-a/victim.json');
+    assert.equal(intact?.toString(), 'honest-bytes', 'in-flight mail survives the overwrite attempt byte-intact');
+  } finally {
+    srv?.close();
+    fs.rmSync(relayHome, { recursive: true, force: true });
+  }
+});

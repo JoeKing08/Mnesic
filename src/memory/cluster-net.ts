@@ -24,6 +24,7 @@ import dgram from 'node:dgram';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { loadClusterPeers, updatePeerEndpoint, verifyHandshake, handshakeProof } from './cluster.js';
+import { relayPut, relayList, relayGet, relayAck, type RelayEndpoint } from './relay-client.js';
 
 export const CLUSTER_UDP_PORT = 47823;
 export const CLUSTER_TCP_PORT = 47824;
@@ -178,6 +179,72 @@ function pushFile(host: string, port: number, header: WireHeader, payload: Buffe
   });
 }
 
+
+/** relay client config at home/relay-client.json (self-hosted-relay-v1 signed v0.3):
+ *  {host, port, token, tls_ca?, tls_insecure?} — the token authenticates THIS device's
+ *  mailbox access; write-side openness within token holders is the signed residual. */
+interface RelayClientConfig extends RelayEndpoint { token: string }
+
+function loadRelayConfig(homeDir: string): RelayClientConfig | null {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(homeDir, 'relay-client.json'), 'utf8')) as RelayClientConfig;
+    return raw.host && raw.port && raw.token ? raw : null;
+  } catch { return null; }
+}
+
+/** sender-side waterline mirror for relay retirement (signed v0.3 semantics):
+ *  an outbox file ferried ONLY through the relay is consumed not on PUT success —
+ *  the relay is cache never durability — but when the receiver's ingest evidence
+ *  (rep-ack-ledger confirmed offsets) covers every artifact the batch carries. */
+function batchRequirements(filePath: string): Map<string, number> | null {
+  try {
+    const batch = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { frames?: Array<Record<string, unknown>> };
+    const req = new Map<string, number>();
+    for (const f of batch.frames ?? []) {
+      const ap = typeof f.artifact_path === 'string' ? f.artifact_path : null;
+      if (!ap) continue;
+      let need = 0;
+      if (f.op === 'REP_BYTES') need = Number(f.offset ?? 0) + Number(f.len ?? 0);
+      else if (f.op === 'REP_SEAL') need = Number(f.byte_len ?? 0);
+      else if (f.op === 'REP_ANNOUNCE') need = Number(f.declared_len ?? 0);
+      if (need > (req.get(ap) ?? 0)) req.set(ap, need);
+    }
+    return req;
+  } catch { return null; } // unreadable/foreign-shape batch — never retire what we cannot account
+}
+
+/** channel classification for the relay protocol's explicit channel field:
+ *  a batch whose frames are ALL ctl/ack artifacts rides the ack channel (exempt from
+ *  the data quota — the priority-inversion fix); any mixture is data-honest. */
+function batchChannel(filePath: string): 'ack' | 'data' {
+  try {
+    const batch = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { frames?: Array<Record<string, unknown>> };
+    const frames = batch.frames ?? [];
+    if (frames.length === 0) return 'data';
+    return frames.every((f) => typeof f.artifact_path === 'string' && f.artifact_path.startsWith('ctl/ack/')) ? 'ack' : 'data';
+  } catch { return 'data'; } // unparseable = data-honest (the safe direction for quota honesty)
+}
+
+function waterlineCovers(homeDir: string, peerId: string, req: Map<string, number>): boolean {
+  if (req.size === 0) return false;
+  let lines: string[] = [];
+  try {
+    lines = fs.readFileSync(path.join(homeDir, 'rep-ack-ledger.jsonl'), 'utf8').split('\n').filter((l) => l.trim());
+  } catch { return false; }
+  const water = new Map<string, number>();
+  for (const line of lines) {
+    try {
+      const e = JSON.parse(line) as { receiver_device_id: string; artifact_path: string; confirmed_offset: number };
+      if (e.receiver_device_id !== peerId) continue;
+      if (e.confirmed_offset > (water.get(e.artifact_path) ?? 0)) water.set(e.artifact_path, e.confirmed_offset);
+    } catch { /* ledger torn tail tolerance */ }
+  }
+  for (const [ap, need] of req) {
+    if ((water.get(ap) ?? 0) < need) return false;
+  }
+  return true;
+}
+
 export interface ClusterDaemon {
   close(): void;
 }
@@ -291,19 +358,54 @@ export function startClusterBridge(
     pushing = true;
     void (async () => {
       const registry = loadClusterPeers(homeDir);
+      const relay = loadRelayConfig(homeDir);
+      // relay mailbox poll (signed v0.3): download our own mail, land it into the SAME
+      // federation-ingress the direct transport uses — the orchestrator cannot tell which
+      // transport carried the bytes (the shared-filesystem disguise holds). ack-delete after
+      // the bytes are durable on OUR disk: the durability boundary is the receiver's disk,
+      // identical semantics to a direct push completing.
+      if (relay) {
+        try {
+          const mail = await relayList(relay, relay.token, deviceId);
+          for (const m of mail) {
+            const slash = m.filename.indexOf('/');
+            if (slash <= 0) continue; // foreign-shape name — never ours to ingest
+            const sender = m.filename.slice(0, slash);
+            const base = m.filename.slice(slash + 1);
+            try {
+              const data = await relayGet(relay, relay.token, deviceId, m.filename);
+              if (!data) continue;
+              const destDir = path.join(homeDir, 'federation-ingress', sender);
+              fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
+              const tmp = path.join(destDir, base + '.tmp');
+              const fin = path.join(destDir, base);
+              fs.writeFileSync(tmp, data, { mode: 0o600 });
+              fs.renameSync(tmp, fin);
+              await relayAck(relay, relay.token, deviceId, m.filename);
+              log(`cluster-net: relay mail landed ${m.filename} -> federation-ingress (${data.length}B) — bytes durable, ack-delete consumed the mail`);
+            } catch (err) {
+              log(`cluster-net: relay mail fetch ${m.filename} failed: ${(err as Error).message} — mail retained on relay for next cycle`);
+            }
+          }
+        } catch (err) {
+          log(`cluster-net: relay mailbox poll failed: ${(err as Error).message} — relay is cache; direct transport unaffected`);
+        }
+      }
       for (const peer of registry.peers) {
-        if (!peer.endpoint) continue;
+        if (!peer.endpoint && !relay) continue;
         const dir = outboxDir(homeDir, peer.peer_device_id);
         let files: string[] = [];
         try {
-          files = fs.readdirSync(dir).filter((f) => !f.startsWith('.'));
+          files = fs.readdirSync(dir).filter((f) => !f.startsWith('.') && !f.endsWith('.relay-pending'));
         } catch { continue; }
         // B16 multi-candidate failover ordering: preferred endpoint first, then every
         // other known candidate (dedup). first success at a NON-preferred candidate
         // promotes it to preferred via updatePeerEndpoint (loud + persisted — the same
         // routing-authority ledger discipline as discovery updates). candidates are
         // cache: worst case is wasted connection attempts, never wrong trust.
-        const ordered: Array<{ host: string; port: number }> = [peer.endpoint];
+        const ordered: Array<{ host: string; port: number }> = peer.endpoint ? [peer.endpoint] : [];
+        // endpointless peers are relay-only shapes (signed v0.3) — the relay is their
+        // entire reachability; direct candidates simply don't exist
         for (const c of peer.endpoint_candidates ?? []) {
           if (!ordered.some((o) => o.host === c.host && o.port === c.port)) ordered.push(c);
         }
@@ -323,7 +425,7 @@ export function startClusterBridge(
                 size: payload.length,
               }, payload);
               ferried = true;
-              if (cand.host !== peer.endpoint.host || cand.port !== peer.endpoint.port) {
+              if (!peer.endpoint || cand.host !== peer.endpoint.host || cand.port !== peer.endpoint.port) {
                 updatePeerEndpoint(homeDir, peer.peer_device_id, cand.host, cand.port);
                 log(`cluster-net: failover promoted endpoint for '${peer.peer_device_id}' -> ${cand.host}:${cand.port} (preferred was dead; candidate memory reordered loud)`);
               }
@@ -332,6 +434,39 @@ export function startClusterBridge(
               break;
             } catch (err) {
               lastErr = (err as Error).message;
+            }
+          }
+          if (!ferried && relay) {
+            // relay fallthrough (signed v0.3): PUT rides the mailbox — but the outbox file
+            // is NOT consumed on PUT success. relay is cache never durability: consumption
+            // binds to the receiver's ingest evidence returning through the ack waterline.
+            const markerPath = fp + '.relay-pending';
+            let pendingAge = Infinity;
+            try { pendingAge = Date.now() - fs.statSync(markerPath).mtimeMs; } catch { /* no marker */ }
+            if (pendingAge < 3600_000) {
+              // already relayed recently — retransmission throttle; duplicates are harmless
+              // but mailbox-filling spam is not free
+            } else {
+              try {
+                const r = await relayPut(relay, relay.token, deviceId, peer.peer_device_id, `${deviceId}/${f}`, payload, batchChannel(fp));
+                if (r.ok) {
+                  fs.writeFileSync(markerPath, JSON.stringify({ at: new Date().toISOString(), target: peer.peer_device_id }), { mode: 0o600 });
+                  log(`cluster-net: relayed ${f} -> ${peer.peer_device_id} mailbox (${payload.length}B) — outbox RETAINED pending ingest evidence (relay is cache, never durability)`);
+                  ferried = true; // relayed — but retention continues below via the marker path
+                } else {
+                  log(`cluster-net: relay PUT refused for ${f} (${r.error ?? 'unknown'})${r.quota_full ? ' — peer mailbox full, loud by design; retention keeps the bytes' : ''}`);
+                }
+              } catch (err) {
+                log(`cluster-net: relay PUT failed for ${f}: ${(err as Error).message} — file retained (retransmission is the safe direction)`);
+              }
+            }
+            // retirement sweep: ingest evidence covering every artifact retires the bytes
+            const req = batchRequirements(fp);
+            if (req && waterlineCovers(homeDir, peer.peer_device_id, req)) {
+              fs.rmSync(fp, { force: true });
+              fs.rmSync(markerPath, { force: true });
+              log(`cluster-net: outbox ${f} RETIRED on ingest evidence — receiver waterline covers every artifact (durability transferred to the receiver, never to the relay)`);
+              ferried = true;
             }
           }
           if (!ferried) {

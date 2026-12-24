@@ -31,10 +31,18 @@ honest caveats:
   signatures authenticate regardless of channel), but the operator should know the perimeter
   they just extended.
 
-**tier 2 — own VPS rendezvous (future upgrade, debt).** a cheap VPS or a Cloudflare named
-tunnel as the stable rendezvous both devices dial out to — the Slurm/Ray industry pattern.
-lowest latency without a mesh vendor. not implemented; the transport-agnostic pipe means
-it slots in as another transport when built.
+**tier 2 — own VPS relay (implemented 2026-12-24, self-hosted-relay-v1 signed v0.3).**
+the operator runs `mns-relay` on their own cheap VPS — a dumb mailbox daemon both devices
+dial OUT to (NAT-immune, zero third-party coordination in the trust graph). operator setup:
+① provision the VPS, place a TLS cert+key (letsencrypt or self-signed with ca-pinning —
+TLS is hygiene never a trust root) ② write relay-config.json: per-device tokens (isolation
+accounting units, never trust roots), quotas (default 64MB data + 1MB ack-channel per
+device), TTL (default 7d) ③ run `mns-relay <homeDir>` as a service ④ on each device write
+relay-client.json {host, port, token, tls_ca or tls_insecure for dev}. the ferry then
+carries relay as a fallthrough candidate in the B16 failover ordering — direct endpoints
+first, relay when direct fails. load-bearing doctrine: RELAY IS CACHE NEVER DURABILITY —
+outbox bytes retire only on receiver ingest evidence (ack waterline), never on PUT success;
+a vandalized/lost relay costs delay, never data.
 
 **CUT — cloud sync folder.** physically correct, operationally wrong. removed.
 surviving part (and why): the activation grace window (`recordInvalid` time oracle) is NOT

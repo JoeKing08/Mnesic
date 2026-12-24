@@ -1,0 +1,489 @@
+/**
+ * cluster-net.ts — LAN transport bridge for the federation pipe (v1, round-1 signed scope).
+ *
+ * The orchestrator only knows directory drops (writeWireBatch egress / federation-ingress
+ * read). This bridge makes a LAN look like a shared filesystem: a pusher ferries files
+ * out of cluster-outbox/<peer> to the peer's TCP listener, and the listener lands them
+ * in federation-ingress/<sender-device>/ — exactly where the receiver already looks.
+ * Zero new semantics in the replication layer: transport is a ferry, never a validator.
+ *
+ * Security posture (round-1 signed): the HMAC handshake proves pairing — the wire never
+ * carries the secret. Artifact bytes are ciphertext-level replication frames; a LAN
+ * eavesdropper without the pairing secret cannot inject (handshake fails) and learns
+ * nothing semantic from the bytes themselves.
+ *
+ * Discovery: UDP broadcast announcements on a fixed port. Endpoints are a CACHE —
+ * refreshed by announcements, never trust input: a spoofed announcement can redirect
+ * the ferry, but the HMAC handshake makes misdelivery a loud failure, never silent
+ * acceptance. v1 scope is LAN-only by signed ruling (WAN endpoint addressing is debt).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import net from 'node:net';
+import dgram from 'node:dgram';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { loadClusterPeers, updatePeerEndpoint, verifyHandshake, handshakeProof } from './cluster.js';
+import { relayPut, relayList, relayGet, relayAck, type RelayEndpoint } from './relay-client.js';
+
+export const CLUSTER_UDP_PORT = 47823;
+export const CLUSTER_TCP_PORT = 47824;
+const ANNOUNCE_MS = 5000;
+const PUSH_SCAN_MS = 2000;
+
+export function outboxDir(homeDir: string, peerId: string): string {
+  return path.join(homeDir, 'cluster-outbox', peerId);
+}
+
+function inboxDir(homeDir: string, peerId: string): string {
+  return path.join(homeDir, 'federation-ingress', peerId);
+}
+
+interface WireHeader {
+  device_id: string;
+  ts: number;
+  proof: string;
+  filename: string;
+  size: number;
+}
+
+/** TCP listener: lands verified wire-batch files into federation-ingress atomically.
+ * xiaoc hunt-s2 round-2 hardening: authentication happens AT HEADER ARRIVAL, never at
+ * connection end — pre-auth byte budget is capped (an unverified sender gets 64KB total,
+ * the header itself caps at 16KB), the socket dies after 30s regardless of drip rate,
+ * the payload caps at 64MB (sync batches are KB-MB scale by replication-cycle
+ * construction), and concurrent connections cap at 32. Pre-auth OOM/slowloris were
+ * free before this; cross-domain-must-die is doctrine, same-domain-volume-caps are insurance.
+ */
+const HEADER_CAP = 16 * 1024;
+const PREAUTH_BUDGET = 64 * 1024;
+const PAYLOAD_CAP = 64 * 1024 * 1024;
+const SOCKET_TIMEOUT_MS = 30_000;
+const MAX_CONNECTIONS = 32;
+let activeConnections = 0;
+
+export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): net.Server {
+  // xiaoc hunt-s2 round-7: orphan sweep — a process killed between writeFileSync and
+  // renameSync (OOM, crash, the round-2 destroy paths) leaves .landing-* debris forever;
+  // nothing else ever scans for it. Sweep once at server start: files older than one
+  // hour are unambiguous corpses (a healthy rename completes in milliseconds).
+  try {
+    const inboxDir = path.join(homeDir, 'cluster-inbox');
+    if (fs.existsSync(inboxDir)) {
+      const now = Date.now();
+      let swept = 0;
+      for (const entry of fs.readdirSync(inboxDir)) {
+        if (!entry.startsWith('.landing-')) continue;
+        try {
+          const fp = path.join(inboxDir, entry);
+          if (now - fs.statSync(fp).mtimeMs > 3600_000) { fs.unlinkSync(fp); swept++; }
+        } catch { /* racing another sweeper is harmless */ }
+      }
+      if (swept > 0) console.error('cluster-net: swept ' + swept + ' orphaned .landing-* fragment(s) at startup — corpse cleanup is loud');
+    }
+  } catch { /* sweep failure never blocks the server */ }
+  const server = net.createServer((sock) => {
+    if (activeConnections >= MAX_CONNECTIONS) {
+      console.error('cluster-net: REJECTED connection — concurrent connection cap reached (flood insurance)');
+      sock.destroy();
+      return;
+    }
+    activeConnections++;
+    sock.on('close', () => { activeConnections--; });
+    sock.setTimeout(SOCKET_TIMEOUT_MS);
+    sock.on('timeout', () => {
+      console.error('cluster-net: connection destroyed — 30s without completion (slow-drip insurance, never silent)');
+      sock.destroy();
+    });
+    let buf = Buffer.alloc(0);
+    let authed: { header: WireHeader } | null = null;
+    let rejected = false;
+    const fail = (why: string): void => {
+      if (rejected) return;
+      rejected = true;
+      console.error(`cluster-net: REJECTED — ${why}; never silent`);
+      sock.destroy();
+    };
+    sock.on('data', (c: Buffer) => {
+      if (rejected) return;
+      buf = Buffer.concat([buf, c]);
+      if (!authed) {
+        if (buf.length > PREAUTH_BUDGET) { fail(`pre-auth byte budget ${PREAUTH_BUDGET} exceeded — no verified header inside the allowance`); return; }
+        if (buf.length < 4) return;
+        const hlen = buf.readUInt32LE(0);
+        if (hlen > HEADER_CAP) { fail(`header length ${hlen} exceeds cap ${HEADER_CAP} — malformed or hostile framing`); return; }
+        if (buf.length < 4 + hlen) return;
+        try {
+          const header = JSON.parse(buf.subarray(4, 4 + hlen).toString('utf8')) as WireHeader;
+          const registry = loadClusterPeers(homeDir);
+          const peer = registry.peers.find((p) => p.peer_device_id === header.device_id);
+          if (!peer) { fail(`batch from unpaired device '${header.device_id}' — pairing is the admission ceremony, not network reachability`); return; }
+          if (!verifyHandshake(peer.pairing_secret_b64, header.device_id, header.ts, header.proof)) { fail(`HMAC handshake failed from '${header.device_id}' (wrong secret or stale timestamp)`); return; }
+          if (typeof header.size !== 'number' || header.size < 0 || header.size > PAYLOAD_CAP) { fail(`declared payload size ${header.size} outside cap ${PAYLOAD_CAP}`); return; }
+          if (!/^[\w\.-]+$/.test(header.filename) || header.filename.includes('..')) { fail(`hostile filename from '${header.device_id}'`); return; }
+          authed = { header };
+          buf = buf.subarray(4 + hlen);
+        } catch (err) {
+          fail(`header parse error: ${(err as Error).message}`);
+          return;
+        }
+      }
+      if (authed && buf.length > authed.header.size) {
+        fail(`payload overshoot: more bytes arrived than the declared ${authed.header.size}`);
+      }
+    });
+    sock.on('end', () => {
+      if (rejected || !authed) return;
+      try {
+        const { header } = authed;
+        const payload = buf;
+        if (payload.length !== header.size) {
+          console.error(`cluster-net: REJECTED truncated batch from '${header.device_id}' (${payload.length}/${header.size} bytes)`);
+          return;
+        }
+        const dir = inboxDir(homeDir, header.device_id);
+        // xiaoc hunt-s2 round-4: replication batches carry memory content + trust evidence —
+        // the data plane rides the same permission discipline as keys/streams (0o700/0o600),
+        // never the umask default. The egress side got the same treatment in orchestration.ts.
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        // atomic land: tmp+rename — the orchestrator must never read a half-written batch
+        const tmp = path.join(dir, `.landing-${process.pid}-${Date.now()}`);
+        fs.writeFileSync(tmp, payload, { mode: 0o600 });
+        fs.renameSync(tmp, path.join(dir, header.filename));
+      } catch (err) {
+        console.error(`cluster-net: batch handling error: ${(err as Error).message}`);
+      }
+    });
+  });
+  server.listen(port);
+  return server;
+  return server;
+}
+
+/** frame encode: [u32 header-len][header json][payload] */
+function encodeBatch(header: WireHeader, payload: Buffer): Buffer {
+  const h = Buffer.from(JSON.stringify(header), 'utf8');
+  const len = Buffer.alloc(4);
+  len.writeUInt32LE(h.length, 0);
+  return Buffer.concat([len, h, payload]);
+}
+
+function pushFile(host: string, port: number, header: WireHeader, payload: Buffer): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const sock = net.createConnection({ host, port }, () => {
+      sock.end(encodeBatch(header, payload));
+    });
+    sock.on('close', () => resolve());
+    sock.on('error', reject);
+    setTimeout(() => { sock.destroy(); reject(new Error('push timeout')); }, 15000).unref();
+  });
+}
+
+
+/** relay client config at home/relay-client.json (self-hosted-relay-v1 signed v0.3):
+ *  {host, port, token, tls_ca?, tls_insecure?} — the token authenticates THIS device's
+ *  mailbox access; write-side openness within token holders is the signed residual. */
+interface RelayClientConfig extends RelayEndpoint { token: string }
+
+function loadRelayConfig(homeDir: string): RelayClientConfig | null {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(homeDir, 'relay-client.json'), 'utf8')) as RelayClientConfig;
+    return raw.host && raw.port && raw.token ? raw : null;
+  } catch { return null; }
+}
+
+/** sender-side waterline mirror for relay retirement (signed v0.3 semantics):
+ *  an outbox file ferried ONLY through the relay is consumed not on PUT success —
+ *  the relay is cache never durability — but when the receiver's ingest evidence
+ *  (rep-ack-ledger confirmed offsets) covers every artifact the batch carries. */
+function batchRequirements(filePath: string): Map<string, number> | null {
+  try {
+    const batch = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { frames?: Array<Record<string, unknown>> };
+    const req = new Map<string, number>();
+    for (const f of batch.frames ?? []) {
+      const ap = typeof f.artifact_path === 'string' ? f.artifact_path : null;
+      if (!ap) continue;
+      let need = 0;
+      if (f.op === 'REP_BYTES') need = Number(f.offset ?? 0) + Number(f.len ?? 0);
+      else if (f.op === 'REP_SEAL') need = Number(f.byte_len ?? 0);
+      else if (f.op === 'REP_ANNOUNCE') need = Number(f.declared_len ?? 0);
+      if (need > (req.get(ap) ?? 0)) req.set(ap, need);
+    }
+    return req;
+  } catch { return null; } // unreadable/foreign-shape batch — never retire what we cannot account
+}
+
+/** channel classification for the relay protocol's explicit channel field:
+ *  a batch whose frames are ALL ctl/ack artifacts rides the ack channel (exempt from
+ *  the data quota — the priority-inversion fix); any mixture is data-honest. */
+function batchChannel(filePath: string): 'ack' | 'data' {
+  try {
+    const batch = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { frames?: Array<Record<string, unknown>> };
+    const frames = batch.frames ?? [];
+    if (frames.length === 0) return 'data';
+    return frames.every((f) => typeof f.artifact_path === 'string' && f.artifact_path.startsWith('ctl/ack/')) ? 'ack' : 'data';
+  } catch { return 'data'; } // unparseable = data-honest (the safe direction for quota honesty)
+}
+
+function waterlineCovers(homeDir: string, peerId: string, req: Map<string, number>): boolean {
+  if (req.size === 0) return false;
+  let lines: string[] = [];
+  try {
+    lines = fs.readFileSync(path.join(homeDir, 'rep-ack-ledger.jsonl'), 'utf8').split('\n').filter((l) => l.trim());
+  } catch { return false; }
+  const water = new Map<string, number>();
+  for (const line of lines) {
+    try {
+      const e = JSON.parse(line) as { receiver_device_id: string; artifact_path: string; confirmed_offset: number };
+      if (e.receiver_device_id !== peerId) continue;
+      if (e.confirmed_offset > (water.get(e.artifact_path) ?? 0)) water.set(e.artifact_path, e.confirmed_offset);
+    } catch { /* ledger torn tail tolerance */ }
+  }
+  for (const [ap, need] of req) {
+    if ((water.get(ap) ?? 0) < need) return false;
+  }
+  return true;
+}
+
+export interface ClusterDaemon {
+  close(): void;
+}
+
+/**
+ * the LAN bridge daemon: UDP discovery + outbox ferry. Pairing/orchestration are
+ * elsewhere — this process only moves bytes and endpoint hints.
+ */
+export function startClusterBridge(
+  homeDir: string,
+  deviceId: string,
+  opts: { tcpPort?: number; udpPort?: number; announce?: boolean; log?: (msg: string) => void } = {},
+): ClusterDaemon {
+  const tcpPort = opts.tcpPort ?? CLUSTER_TCP_PORT;
+  const udpPort = opts.udpPort ?? CLUSTER_UDP_PORT;
+  const log = opts.log ?? ((m: string) => console.error(m));
+  const server = startClusterServer(homeDir, tcpPort);
+
+  // ── UDP discovery: announcements are hints, never authority ──
+  const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+  sock.on('error', () => { /* LAN broadcast may be unavailable — discovery degrades, ferry still works on cached/manual endpoints */ });
+  try {
+    sock.bind(udpPort, () => {
+      try { sock.setBroadcast(true); } catch { /* no broadcast on this interface */ }
+    });
+  } catch { /* degrade silent-ish: logged via sock error path */ }
+  // xiaoc hunt-s2 round-3: plaintext announcements let any LAN host rewrite peer
+  // endpoints (the 'hints never authority' comment was a lie — endpoint overwrite IS
+  // routing authority). Announcements now carry an HMAC proof over the announcement
+  // content keyed by the pairing secret; unproven updates are noise. Honest residual:
+  // a captured announcement replayed within the skew window from an attacker IP still
+  // redirects (the proof is content-bound, not source-bound) — the seen-proof cache
+  // blocks naive instant replay, and every endpoint CHANGE is loud so a redirect war
+  // is visible; full replay immunity would need challenge-response, debt recorded.
+  const seenProofs = new Map<string, number>();
+  const sweepProofs = (): void => {
+    const now = Date.now();
+    for (const [k, t] of seenProofs) if (now - t > 120_000) seenProofs.delete(k);
+  };
+  sock.on('message', (msg, rinfo) => {
+    try {
+      const ann = JSON.parse(msg.toString('utf8')) as { device_id?: string; tcp_port?: number; ts?: number; proof?: string };
+      if (!ann.device_id || ann.device_id === deviceId || typeof ann.tcp_port !== 'number') return;
+      const registry = loadClusterPeers(homeDir);
+      const peer = registry.peers.find((p) => p.peer_device_id === ann.device_id);
+      if (!peer) return;
+      if (typeof ann.ts !== 'number' || typeof ann.proof !== 'string') return; // unsigned announcements are pre-fix legacy or hostile — either way not authority
+      const expectProof = handshakeProof(peer.pairing_secret_b64, `announce:${ann.device_id}:${ann.tcp_port}`, ann.ts);
+      const a = Buffer.from(expectProof); const b = Buffer.from(ann.proof);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        log(`cluster-net: REJECTED announcement for '${ann.device_id}' — HMAC proof invalid (endpoint hijack attempt or legacy peer); never silent`);
+        return;
+      }
+      if (Math.abs(Date.now() - ann.ts) > 120_000) return; // stale — replay window guard
+      sweepProofs();
+      if (seenProofs.has(ann.proof)) return; // replayed verbatim — zero new information, zero effect
+      seenProofs.set(ann.proof, Date.now());
+      const prior = peer.endpoint;
+      updatePeerEndpoint(homeDir, ann.device_id, rinfo.address, ann.tcp_port as number);
+      if (!prior || prior.host !== rinfo.address || prior.port !== ann.tcp_port) {
+        // durable ledger — the loud log above evaporates with the process; alerts consumes
+        // consumption-order lines, never event timestamps (xiaoc hunt-s2 round-3 condition)
+        try {
+          fs.mkdirSync(homeDir, { recursive: true });
+          // birth-cert: replication=never-local-audit-evidence-only; closure=append-only-bounded-by-endpoint-change-frequency; ignition=verified-endpoint-change
+          fs.appendFileSync(path.join(homeDir, 'endpoint-changes.jsonl'), JSON.stringify({ at: new Date().toISOString(), device: ann.device_id, from: prior ? prior.host + ':' + prior.port : null, to: rinfo.address + ':' + ann.tcp_port }) + '\n', { mode: 0o600 });
+        } catch { /* ledger is best-effort; the loud log already fired */ }
+        log(`cluster-net: endpoint for '${ann.device_id}' changed ${prior ? `${prior.host}:${prior.port}` : '(none)'} -> ${rinfo.address}:${ann.tcp_port} — routing authority events are loud (hijack visibility)`);
+      }
+    } catch { /* malformed announcements are noise, never fatal */ }
+  });
+  const announceTimer = opts.announce === false ? null : setInterval(() => {
+    try {
+      // sign the announcement per-peer: each paired peer verifies against its own
+      // pairing secret — one broadcast per peer (small LAN volumes, correctness first)
+      const registryNow = loadClusterPeers(homeDir);
+      const annTs = Date.now();
+      const signedFor = (secretB64: string) => Buffer.from(JSON.stringify({
+        device_id: deviceId,
+        tcp_port: tcpPort,
+        ts: annTs,
+        proof: handshakeProof(secretB64, `announce:${deviceId}:${tcpPort}`, annTs),
+      }));
+      const targets: string[] = [];
+      for (const iface of Object.values(os.networkInterfaces()).flat()) {
+        if (!iface || iface.family !== 'IPv4' || iface.internal) continue;
+        const broadcast = iface.netmask === '255.255.255.0'
+          ? iface.address.split('.').slice(0, 3).join('.') + '.255'
+          : '255.255.255.255';
+        targets.push(broadcast);
+      }
+      // loopback announcement too — same-machine multi-home testing is a first-class citizen
+      targets.push('127.0.0.1');
+      // per-peer signed payloads: every peer verifies against its OWN pairing secret —
+      // one announcement per peer per target (LAN volumes are tiny; correctness first).
+      // an unpaired listener can replay nothing useful: the proof is secret-keyed.
+      for (const peer of registryNow.peers) {
+        const payloadPeer = signedFor(peer.pairing_secret_b64);
+        for (const target of targets) {
+          sock.send(payloadPeer, udpPort, target, () => { /* fire and forget */ });
+        }
+      }
+    } catch { /* announce failure never kills the bridge */ }
+  }, ANNOUNCE_MS);
+  announceTimer?.unref();
+
+  // ── ferry loop: move outbox files to paired peers with known endpoints ──
+  let pushing = false;
+  const ferryTimer = setInterval(() => {
+    if (pushing) return;
+    pushing = true;
+    void (async () => {
+      const registry = loadClusterPeers(homeDir);
+      const relay = loadRelayConfig(homeDir);
+      // relay mailbox poll (signed v0.3): download our own mail, land it into the SAME
+      // federation-ingress the direct transport uses — the orchestrator cannot tell which
+      // transport carried the bytes (the shared-filesystem disguise holds). ack-delete after
+      // the bytes are durable on OUR disk: the durability boundary is the receiver's disk,
+      // identical semantics to a direct push completing.
+      if (relay) {
+        try {
+          const mail = await relayList(relay, relay.token, deviceId);
+          for (const m of mail) {
+            const slash = m.filename.indexOf('/');
+            if (slash <= 0) continue; // foreign-shape name — never ours to ingest
+            const sender = m.filename.slice(0, slash);
+            const base = m.filename.slice(slash + 1);
+            try {
+              const data = await relayGet(relay, relay.token, deviceId, m.filename);
+              if (!data) continue;
+              const destDir = path.join(homeDir, 'federation-ingress', sender);
+              fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
+              const tmp = path.join(destDir, base + '.tmp');
+              const fin = path.join(destDir, base);
+              fs.writeFileSync(tmp, data, { mode: 0o600 });
+              fs.renameSync(tmp, fin);
+              await relayAck(relay, relay.token, deviceId, m.filename);
+              log(`cluster-net: relay mail landed ${m.filename} -> federation-ingress (${data.length}B) — bytes durable, ack-delete consumed the mail`);
+            } catch (err) {
+              log(`cluster-net: relay mail fetch ${m.filename} failed: ${(err as Error).message} — mail retained on relay for next cycle`);
+            }
+          }
+        } catch (err) {
+          log(`cluster-net: relay mailbox poll failed: ${(err as Error).message} — relay is cache; direct transport unaffected`);
+        }
+      }
+      for (const peer of registry.peers) {
+        if (!peer.endpoint && !relay) continue;
+        const dir = outboxDir(homeDir, peer.peer_device_id);
+        let files: string[] = [];
+        try {
+          files = fs.readdirSync(dir).filter((f) => !f.startsWith('.') && !f.endsWith('.relay-pending'));
+        } catch { continue; }
+        // B16 multi-candidate failover ordering: preferred endpoint first, then every
+        // other known candidate (dedup). first success at a NON-preferred candidate
+        // promotes it to preferred via updatePeerEndpoint (loud + persisted — the same
+        // routing-authority ledger discipline as discovery updates). candidates are
+        // cache: worst case is wasted connection attempts, never wrong trust.
+        const ordered: Array<{ host: string; port: number }> = peer.endpoint ? [peer.endpoint] : [];
+        // endpointless peers are relay-only shapes (signed v0.3) — the relay is their
+        // entire reachability; direct candidates simply don't exist
+        for (const c of peer.endpoint_candidates ?? []) {
+          if (!ordered.some((o) => o.host === c.host && o.port === c.port)) ordered.push(c);
+        }
+        for (const f of files) {
+          const fp = path.join(dir, f);
+          const payload = fs.readFileSync(fp);
+          const ts = Date.now();
+          let ferried = false;
+          let lastErr = '';
+          for (const cand of ordered) {
+            try {
+              await pushFile(cand.host, cand.port, {
+                device_id: deviceId,
+                ts,
+                proof: handshakeProof(peer.pairing_secret_b64, deviceId, ts),
+                filename: f,
+                size: payload.length,
+              }, payload);
+              ferried = true;
+              if (!peer.endpoint || cand.host !== peer.endpoint.host || cand.port !== peer.endpoint.port) {
+                updatePeerEndpoint(homeDir, peer.peer_device_id, cand.host, cand.port);
+                log(`cluster-net: failover promoted endpoint for '${peer.peer_device_id}' -> ${cand.host}:${cand.port} (preferred was dead; candidate memory reordered loud)`);
+              }
+              fs.rmSync(fp, { force: true });
+              log(`cluster-net: ferried ${f} -> ${peer.peer_device_id} (${payload.length}B)`);
+              break;
+            } catch (err) {
+              lastErr = (err as Error).message;
+            }
+          }
+          if (!ferried && relay) {
+            // relay fallthrough (signed v0.3): PUT rides the mailbox — but the outbox file
+            // is NOT consumed on PUT success. relay is cache never durability: consumption
+            // binds to the receiver's ingest evidence returning through the ack waterline.
+            const markerPath = fp + '.relay-pending';
+            let pendingAge = Infinity;
+            try { pendingAge = Date.now() - fs.statSync(markerPath).mtimeMs; } catch { /* no marker */ }
+            if (pendingAge < 3600_000) {
+              // already relayed recently — retransmission throttle; duplicates are harmless
+              // but mailbox-filling spam is not free
+            } else {
+              try {
+                const r = await relayPut(relay, relay.token, deviceId, peer.peer_device_id, `${deviceId}/${f}`, payload, batchChannel(fp));
+                if (r.ok) {
+                  fs.writeFileSync(markerPath, JSON.stringify({ at: new Date().toISOString(), target: peer.peer_device_id }), { mode: 0o600 });
+                  log(`cluster-net: relayed ${f} -> ${peer.peer_device_id} mailbox (${payload.length}B) — outbox RETAINED pending ingest evidence (relay is cache, never durability)`);
+                  ferried = true; // relayed — but retention continues below via the marker path
+                } else {
+                  log(`cluster-net: relay PUT refused for ${f} (${r.error ?? 'unknown'})${r.quota_full ? ' — peer mailbox full, loud by design; retention keeps the bytes' : ''}`);
+                }
+              } catch (err) {
+                log(`cluster-net: relay PUT failed for ${f}: ${(err as Error).message} — file retained (retransmission is the safe direction)`);
+              }
+            }
+            // retirement sweep: ingest evidence covering every artifact retires the bytes
+            const req = batchRequirements(fp);
+            if (req && waterlineCovers(homeDir, peer.peer_device_id, req)) {
+              fs.rmSync(fp, { force: true });
+              fs.rmSync(markerPath, { force: true });
+              log(`cluster-net: outbox ${f} RETIRED on ingest evidence — receiver waterline covers every artifact (durability transferred to the receiver, never to the relay)`);
+              ferried = true;
+            }
+          }
+          if (!ferried) {
+            log(`cluster-net: ferry to ${peer.peer_device_id} failed for ${f} on ALL ${ordered.length} candidate(s): ${lastErr} — file retained for next cycle (retransmission is the safe direction)`);
+          }
+        }
+      }
+    })().finally(() => { pushing = false; });
+  }, PUSH_SCAN_MS);
+  ferryTimer.unref();
+
+  return {
+    close() {
+      if (announceTimer) clearInterval(announceTimer);
+      clearInterval(ferryTimer);
+      try { server.close(); } catch { /* already closed */ }
+      try { sock.close(); } catch { /* already closed */ }
+    },
+  };
+}

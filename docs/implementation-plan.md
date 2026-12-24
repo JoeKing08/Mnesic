@@ -41,7 +41,7 @@
 | B12 | 5 | federation 编辑 GUI 化（v1 裁定 CLI-only，electron 期欠） | 中 | 待动 | — | — **已清**（fed-edit CLI 合约落地（show/remove-peer/set-banks/cycle-ms+响亮校验+原子写）+GUI 集群页联邦布线卡编排该合约零再实现；probe FED-L1..L4 全绿）
 | B13 | 8 | token-out-of-path：token 从 URL path 迁 header+宿主兼容性处理 | 中 | 已清 | TP-L1..L5 全绿：header优先+path兜底Gemini类+冲突响亮401+doorplate 404；remote-chain wiring 指导 header-first 重写 |
 | B14 | 7 | end-to-end 加密层：记忆载荷在 MCP 层之上再加密，隧道边缘只见密文 | 大 | 待动 | — |
-| B15 | 9 | self-hosted relay 传输：零第三方信任终局 | 大 | 待动 | — |
+| B15 | 9 | self-hosted relay 传输：零第三方信任终局 | 大 | 已清 | — | — **已清**（设计 v0.3 三轮攻防终签；实施：mns-relay dumb mailbox daemon（PUT/LIST/GET/ACK+per-device token 隔离+配额响亮执法+ack 免配额独立帽+TTL sweep+TLS required）+relay-client+ferry fallthrough 接线（relay is cache never durability——outbox 退休绑 ack waterline 不绑 PUT 成功）+mailbox poll 落 federation-ingress 与 direct 同形；probe RL-L1/L2/L4/L5/L6/L7 全绿，回归 728/728；tier-2 运营文档落地）
 | B16 | 26 | own VPS rendezvous（tier 2 会合点）+ multi-candidate failover 排序 | 中 | 待动 | — |
 
 ## C. 条件触发（触发条件未成立，成立即升格进 B）

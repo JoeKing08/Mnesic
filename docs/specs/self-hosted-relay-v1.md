@@ -203,3 +203,31 @@ emitAckArtifact/signAcks 存在且为 instance-cert chain witness 签名 artifac
 实施期接线验证仍入 RL-L7：ack 走 relay mailbox 回流路径端到端 probe。
 
 ## 状态：v0.3 待 round-3（预计收口——写侧残余为明签代价非设计缺陷）
+
+
+---
+
+# 实施期 round-1 吸收（小C 三杀两伤全伏法+自白裁决回写）
+
+## durability 边界的正确表述：松进严出双边界组合（三戒③回写——不是宽松化是组合不变量）
+
+实施期把边界裁成"接收方盘"，小C 裁决成立但理由链更正：**安全来源是两端不对称的组合**——
+- relay 邮件删除绑接收方**落盘**（松端：字节到接收方盘即删邮件）
+- outbox 退休绑 **ingest 证据回流**（严端：ack 水位覆盖才退休）
+
+松端先发生严端后发生，**字节在任一时刻至少一处存活，链无缝**。ingest 失败剧情也闭合：
+relay 副本虽删，sender retention 还在+重投节流持续=自愈。两端单独看都不构成安全，
+组合才是不变量——spec 原文"ingest 证据回流"字面相对于 direct push 语义的对齐关系在此厘清。
+
+## 实施期修复记账（全部 probe 锁定）
+
+1. **pre-auth hardening 真移植**（杀①——"ports wholesale"假账伏法）：token 帧头到达即验/
+   无效即毁/pre-auth 64KB 预算/32 并发帽；公网面威胁权重高于 LAN 一档入册。RL-L8 锁
+2. **ack 免配额真空机制处死**（杀②——家训级：机制存在≠机制点火）：ctl/ack/ 在帧里不在
+   文件名里，路径嗅探永假。正解采纳：协议加显式 channel 字段，ferry 按 batch 帧内容分类
+   （全 ctl/ack 帧=ack 信道，混编=data 诚实）。传输层认知不靠路径猜测
+3. **跨发送方覆盖执法**（杀③）：filename 必须携带发送方自己前缀，一行硬约束。RL-L9 锁
+4. dirBytes 全树遍历→内存精确记账（relay 是唯一写者 delta 精确，事件循环无竞态）
+5. tmp 孤儿 1h 短 TTL reap（配额暗漏堵死）
+6. fail 路径 write+destroy→flush-then-FIN（Windows 实证：立即 destroy 可丢弃拒绝帧，
+   对端连 close 事件都收不到——诚实的失败必须到达调用方）
