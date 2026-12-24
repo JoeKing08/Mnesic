@@ -193,8 +193,22 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
         return;
       }
       const handler = handlers.get(label)!;
-      const out = await dispatchRpc(handler, rpc);
-      res.writeHead(200, { 'content-type': 'application/json' });
+      // nail-5 (钉5) transport session channel: MCP streamable-HTTP carries Mcp-Session-Id
+      // as a HOST-maintained header — attribution evidence that needs zero model cooperation.
+      // We mint one at initialize and pass whatever the client echoes down as a resolution
+      // HINT (never identity — client-controlled, memory-layer keyed per channel label so
+      // cross-channel collision is structural impossible). The memory layer prefers the
+      // model's explicit session token when both exist; the transport id is the fallback
+      // shape for hosts/models that drop the token. Stateless-tolerant by design: server
+      // restart loses the bridge, the next turn mints fresh — fracture, the honest direction.
+      const rawTransportId = typeof req.headers['mcp-session-id'] === 'string' ? String(req.headers['mcp-session-id']) : null;
+      const transportSessionId = rawTransportId && /^[\x21-\x7e]{1,128}$/.test(rawTransportId) ? rawTransportId : null;
+      const isInitialize = rpc && typeof rpc === 'object' && (rpc as { method?: string }).method === 'initialize';
+      const mintedTransportId = isInitialize ? `mns-ts-${crypto.randomBytes(16).toString('hex')}` : null;
+      const out = await dispatchRpc(handler, rpc, transportSessionId ? { transportSessionId } : undefined);
+      const outHeaders: Record<string, string> = { 'content-type': 'application/json' };
+      if (mintedTransportId) outHeaders['mcp-session-id'] = mintedTransportId;
+      res.writeHead(200, outHeaders);
       res.end(JSON.stringify(out ?? { jsonrpc: '2.0', id: rpc.id ?? null, result: null }));
     })().catch((err) => {
       res.writeHead(500, { 'content-type': 'application/json' });
@@ -207,7 +221,7 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
     if (opts.allowedHosts?.length) {
       console.log(`mns mcp: reverse-proxy host whitelist active: ${opts.allowedHosts.join(', ')}`);
     }
-    console.log('mns mcp: transport subset = POST+JSON stateless, no SSE, no sessions.');
+    console.log('mns mcp: transport subset = POST+JSON, no SSE; transport session ids issued at initialize (attribution fallback channel — never identity).');
     console.log('mns mcp: witness honesty — who-signed = host channel key (true), what-said = payload-bound (true), who-received = remote caller (UNPROVABLE).');
     console.log('mns mcp: trust ceiling — every write through this endpoint derives at most remote_delegated by mechanism.');
   });

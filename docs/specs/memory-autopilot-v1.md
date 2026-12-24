@@ -97,9 +97,9 @@ edge-distilled cap 500——攻击者顶格只能与有机记忆平坐——锁�
 
 三级 egress strict/standard/open，凭证注册仪式必填无缺省，egress 字段嵌入签名 cert scope——篡改即签名失效——锁：`egress-levels.test.ts`。legacy cert 缺字段 fail-closed 到 strict。诚实边界在案：strict tier ceiling 是粗粒度隐私代理不是精准机制。egress redaction 64+hex 族与系统 digest 撞型——审计交叉引用断链是**知情接受的已知成本**。等级变更=重跑 remote-init+重启两步仪式。
 
-### 钉5：三宿主 session-id 行为 probe
+### 钉5：传输层 session-id 回退形状（机制侧已落，2026-12-24）
 
-——**挂账未完成**（诚实记账：probe 未做，非"做了"）。回退形状（桶键=session_id+时间片）立案未动。
+传输层 `Mcp-Session-Id` 是**宿主自维护**的归因信号——零模型合作。机制侧已落地：initialize 铸传输 session id（`mns-ts-`）；模型显式 token 缺席时传输 id 桥接进同一套 token 生命周期机器（idle fracture/settle-on-close/TTL sweep 一规则）；**显式 token 恒赢**（声明边界是证据，传输 id 是回退）；桥键含 channel label——跨信道碰撞结构性不可能。锁：`TS-L1..L6`（test/transport-session.test.ts）。probe 实证抓到的真洞已修：birthFp 重放合并原本不感知传输会话——两个不同宿主会话 60s 内字节雷同的开局首轮会被错误重放合并（collapse 罪）——现已按传输键 scoped（跨重连重试退化为 fracture，教义方向）。**逐宿主实测**（哪家宿主真回 echo 这个 header）并入 U1 三宿主实测——未实测前不作承诺。server 重启桥丢失=fracture，与 daemon-restart-is-fracture 教义一致。
 
 ## 5. 信任模型实现行为：edge-ingress 隔离
 

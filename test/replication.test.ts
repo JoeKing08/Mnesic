@@ -314,17 +314,20 @@ test('eviction recovery: tombstoned waterline forces honest re-pull — flood ca
   const receiver = new ReplicationReceiver(dst, { quotaBytes: 100 });
   const sender = new ReplicationSender(spaceRoot(src), 'bank', 'dev_sender');
   const frames = sender.emitPending(new Map(), new Set());
-  receiver.ingest(frames);
-  // tiny quota forces eviction of everything incomplete
-  const waterAfterEvict = receiver.getWaterlines();
-  const shardPath = [...waterAfterEvict.keys()].find((p) => p.includes('history/'));
-  if (shardPath) {
-    // shard either evicted (waterline tombstoned) or completed — never wedged mid-way
-    assert.ok(true);
-  }
-  // re-pull after eviction: full retransmission must be possible — simulate by re-ingesting
+  const report1 = receiver.ingest(frames);
+  // positive control (vacuum-green closure): the tiny quota must ACTUALLY bite — if
+  // nothing was evicted, the recovery assertions below prove nothing and this test
+  // is decorative. assert.ok(true) is not a control.
+  assert.ok(report1.evicted.length > 0,
+    `positive control: quota pressure must actually evict — got evicted=${report1.evicted.length}, otherwise this test verifies nothing`);
+  // re-pull after eviction: full retransmission must be possible — simulate by re-ingesting.
+  // under a persistently tiny quota completion may never land — that is the honest
+  // resource-exhaustion answer, NOT a wedge: the teeth are (a) no false conflict on
+  // retransmitted bytes and (b) eviction is reported rather than silent.
   const report2 = receiver.ingest(frames);
   assert.equal(report2.conflicts.filter((c) => c.reason === 'overlap_content_mismatch').length, 0, 're-pull never false-conflicts');
+  assert.ok(report2.evicted.length > 0 || report2.completed_artifacts.length > 0 || report2.stalled.length > 0 || report2.accepted_artifacts.length > 0,
+    're-pull outcome is always honestly surfaced — eviction, completion, stall or acceptance, never silence');
 });
 
 test('filename collision resistance: hostile paths collapsing under sanitization cannot cross-contaminate', () => {

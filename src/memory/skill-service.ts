@@ -20,16 +20,36 @@ export interface SkillText {
 }
 
 let cached: SkillText | null = null;
+let cachedBytes: Buffer | null | undefined;
+
+function skillPath(): string {
+  // dist/src/memory/skill-service.js → package root is three levels up; the
+  // repo layout and the npm package layout (files: dist/src, skills) share
+  // this relative shape — one resolution rule serves both.
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, '../../../skills/mns-memory/SKILL.md');
+}
+
+/** raw file bytes — ext-skills digests cover raw bytes, never re-encoded text. */
+export function loadSkillBytes(): Buffer | null {
+  if (cachedBytes !== undefined) return cachedBytes;
+  try {
+    cachedBytes = fs.readFileSync(skillPath());
+    return cachedBytes;
+  } catch {
+    cachedBytes = null;
+    return null;
+  }
+}
 
 export function loadSkillText(): SkillText | null {
   if (cached) return cached;
   try {
-    // dist/src/memory/skill-service.js → package root is three levels up; the
-    // repo layout and the npm package layout (files: dist/src, skills) share
-    // this relative shape — one resolution rule serves both.
-    const here = path.dirname(fileURLToPath(import.meta.url));
-    const p = path.resolve(here, '../../../skills/mns-memory/SKILL.md');
-    const text = fs.readFileSync(p, 'utf8');
+    // single-source even at the byte level: text derives from the same bytes the
+    // ext-skills digest covers — two independent reads could catch a mid-write file
+    const bytes = loadSkillBytes();
+    if (!bytes) return null;
+    const text = bytes.toString('utf8');
     const m = /^version:\s*(\d+)\s*$/m.exec(text);
     cached = { text, version: m ? Number(m[1]) : 1 };
     return cached;

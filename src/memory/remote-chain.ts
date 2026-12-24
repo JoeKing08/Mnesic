@@ -84,7 +84,14 @@ console.error(`remote-chain: home=${home} label=${label} port=${port}`);
 // backend decided BEFORE the server spawns: the tunnel-front suffix must ride the
 // server's flags at birth (random quick-tunnel hostnames cannot be exact-matched later)
 const preBin = (argVal('tunnel') ?? process.env.MNS_TUNNEL) === 'ngrok' ? null : findBin('cloudflared');
-const tunnelSuffixArgs: string[] = preBin ? ['--allowed-host-suffix', 'trycloudflare.com'] : ['--allowed-host-suffix', 'ngrok-free.app', '--allowed-host-suffix', 'ngrok.io'];
+// probe-caught (B5 ngrok ignition, 2026-12-24): the free tier's actual domain shape is
+// <random-words>.ngrok-free.dev — the .app suffix in the old list never matches a real
+// free-tier tunnel, so a working tunnel would have 403'd every request at the host gate.
+// Empirical free-tier reality, recorded: exactly ONE static dev domain per account —
+// a second machine cannot start a tunnel while the first holds it (ERR_NGROK_334), and
+// custom subdomains are paid-only (ERR_NGROK_313). ngrok as backend therefore means
+// "the operator dedicates their one free domain to mns, or pays".
+const tunnelSuffixArgs: string[] = preBin ? ['--allowed-host-suffix', 'trycloudflare.com'] : ['--allowed-host-suffix', 'ngrok-free.dev', '--allowed-host-suffix', 'ngrok-free.app', '--allowed-host-suffix', 'ngrok.io'];
 const server = spawn(process.execPath, [serverPath, '--home', home, '--port', String(port), '--host', '127.0.0.1', '--token-file', tokenFile, ...tunnelSuffixArgs], {
   stdio: ['ignore', 'pipe', 'pipe'],
 });

@@ -18,12 +18,12 @@
 
 | 序 | # | 项 | 量级 | 状态 | evidence |
 |---|---|---|---|---|---|
-| B1 | 23 | ext-skills（Skills over MCP）分发 probe：FastMCP 4.2 级管道逐宿主实测支持度，产出真实数据——未 probe 前不作任何承诺 | 小 | 待动 | — |
-| B2 | 24 | 深水线状态 probe：replication eviction-recovery 末尾断言正对照锁位 | 小 | 待动 | — |
-| B3 | 25 | harvestSessions TTL（ceremonies 稀少但理论无界） | 小 | 待动 | — |
-| B4 | 钉5 | 三宿主 session-id 行为 probe（autopilot 钉5 立案未动；回退形状=桶键 session_id+时间片） | 中 | 待动 | — |
-| B5 | 2 | ngrok 隧道后端点火实测（降级可选后端，优先级低但该点火） | 小 | 待动 | — |
-| B6 | 4 | msi installer 实测（staged runtime 已验，installer 是壳） | 小 | 待动 | — |
+| B1 | 23 | ext-skills（Skills over MCP）分发 probe：服务端机制落地+规范符合性锁（capabilities 声明/skills/list/get/resources 字节同一律/digest 可验）。逐宿主实测数据并入 U1 三宿主实测（用户门控）——机制侧已清 | 小 | 已清 | SK-L1..L6（test/ext-skills.test.ts） |
+| B2 | 24 | 深水线状态 probe：replication eviction-recovery 末尾断言正对照锁位 | 小 | 已清 | eviction recovery 测试正对照重写（assert.ok(true) 处决，正对照=evicted>0 实证 quota 真咬） test/replication.test.ts |
+| B3 | 25 | harvestSessions TTL（ceremonies 稀少但理论无界） | 小 | 已清 | HTTL-L1..L3（test/harvest-ttl.test.ts）：活 reap+replay skip+durable ledger 不动三锁 |
+| B4 | 钉5 | 传输层 session-id 回退形状：Mcp-Session-Id 桥接+birthFp 传输键 scoping 修复+显式 token 恒赢。逐宿主 echo 实测并入 U1（用户门控）——机制侧已清 | 中 | 已清 | TS-L1..L6（test/transport-session.test.ts）；probe 实证抓获 birthFp 未 scoped 真洞并修复 |
+| B5 | 2 | ngrok 隧道后端点火实测 | 小 | 已清 | 2026-12-24 实证：链机械全程验证（binary发现→spawn→cloud session建立→错误诚实浮面）；host gate 三向验证（.dev suffix收/邪恶Host拒403/bearer强制）；**probe抓获真bug已修**：suffix写ngrok-free.app实际免费域名是ngrok-free.dev——隧道真通也会全403。免费层实证约束入档：一账号一dev域名（ERR_NGROK_334 占用即冲突）+自定义子域付费-only（ERR_NGROK_313）——ngrok后端语义="operator把唯一免费域名献给mns或付费"。全程 wire 点火被用户另一在线服务占用域名外卡——非实现缺口 |
+| B6 | 4 | msi installer 实测 | 小 | 已清 | 2026-12-24 全壳机械实测：msiexec静默装 rc=0→AppData/Local/Programs/mns-console 落位+cloudflared.exe在包内→启动GUI六tab全渲染（截图实证，记忆目录正确指向~/.mns-memory，服务状态诚实"未运行"）→**94文件记忆家字节级零diff**（added/removed/changed全0——"installer永不碰记忆家"纪律实测成立）→msiexec /x卸载install dir干净移除 |
 | B7 | 16e | stdio tokenization 设计稿攻防+逐宿主实证填 ⚪ 格——正确方向=桶内归因不是拆桶（拆碎即杀死黑板） | 中 | 待动 | — |
 | B8 | 22 | 多主体架构三改造：①stream entry 落 speaker 元数据（channel_label 最后一厘米）②蒸馏器提示词 subject-aware（entities 标注取代单人"user"融合）③recall requester-aware。schema 多主体就绪，病在提示词与召回框架，core 物理零改动 | 大 | 待动 | — |
 | B9 | 20 | wave-B trust 继承：tombstone 授权 scope 转译 derive 规则+目标库重 commit+evidence bundle 整链随行+转译防伪 probe | 大 | 待动 | — |
