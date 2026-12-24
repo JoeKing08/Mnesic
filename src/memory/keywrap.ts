@@ -45,6 +45,16 @@ export interface WrappedMemoryKey {
   signer_device_id: string;
   signature_b64: string;
   /**
+   * B14 part-2 (signed v0.6): when present, this wrap's DH partner was a one-time prekey
+   * from the recipient's signed bundle — NOT the recipient static encryption key. the
+   * receiver erases the prekey private on successful use (ordering invariant: decrypt →
+   * persist fsync-grade → erase), and recorded wrap traffic then survives a future
+   * static-key compromise unreadable: true forward secrecy exactly where key material
+   * rides. absent = the legacy static-wrapping shape (pre-prekey federation, honestly
+   * loud-logged at import — never a silent downgrade target).
+   */
+  prekey_id?: string;
+  /**
    * wave-2 W2-6: the memory's chain-tip revision at wrap time — ledger-native causal
    * evidence, replacing any wall-clock staleness judgment (ledgers have no trusted
    * clock). Import-side revocation: a forget tombstone whose forget_up_to_revision >=
@@ -95,17 +105,23 @@ export function wrapMemoryKey(params: {
   senderIdentity: LocalDeviceIdentity;
   createdAt?: string;
   keyRevision?: number;
+  /** B14 part-2: one-time prekey channel — when given, ECDH runs ephemeral×prekey instead
+   *  of ephemeral×static; the prekey public half replaces the static pub in the HKDF salt
+   *  (the salt's role is binding the DH partner's public key, and here the partner IS the
+   *  prekey). the wrap carries prekey_id so the receiver knows which private to consume. */
+  recipientPrekey?: { id: string; pub_b64: string };
 }): WrappedMemoryKey {
   if (params.rawKey.length !== KEY_LEN) {
     throw new KeyWrapError(`raw memory key must be ${KEY_LEN} bytes, got ${params.rawKey.length}`);
   }
   const ephemeral = crypto.generateKeyPairSync('x25519');
   const ephemeralPubB64 = Buffer.from(ephemeral.publicKey.export({ type: 'spki', format: 'der' })).toString('base64');
+  const dhPartnerPubB64 = params.recipientPrekey?.pub_b64 ?? params.recipientEncryptionPubB64;
   const shared = crypto.diffieHellman({
     privateKey: ephemeral.privateKey,
-    publicKey: x25519Public(params.recipientEncryptionPubB64),
+    publicKey: x25519Public(dhPartnerPubB64),
   });
-  const wrapKey = deriveWrappingKey(shared, ephemeralPubB64, params.recipientEncryptionPubB64);
+  const wrapKey = deriveWrappingKey(shared, ephemeralPubB64, dhPartnerPubB64);
   const { aad, aad_sha256 } = aadFor(params.memoryId, params.spaceId, params.targetDeviceId);
   const nonce = crypto.randomBytes(NONCE_LEN);
   const cipher = crypto.createCipheriv('aes-256-gcm', wrapKey, nonce);
@@ -124,6 +140,7 @@ export function wrapMemoryKey(params: {
     created_at: params.createdAt ?? new Date().toISOString(),
     signer_device_id: params.senderIdentity.device_id,
     ...(params.keyRevision !== undefined ? { key_revision: params.keyRevision } : {}),
+    ...(params.recipientPrekey ? { prekey_id: params.recipientPrekey.id } : {}),
   };
   return signCanonicalObject(params.senderIdentity, unsigned);
 }
@@ -138,6 +155,10 @@ export function unwrapMemoryKey(params: {
   recipientDeviceId: string;
   recipientEncryptionPrivB64: string;
   recipientEncryptionPubB64: string;
+  /** B14 part-2: required iff wrap.prekey_id present — the one-time prekey private half.
+   *  the caller (bank ingestion) resolves it via loadPrekeyPrivate and erases it ONLY
+   *  after the key persists (the erase-ordering invariant is caller discipline). */
+  prekeyPrivateB64?: string;
 }): { memory_id: string; space_id: string; rawKey: Buffer } {
   const w = params.wrap;
   if (w.version !== 1) throw new KeyWrapError(`unsupported wrap version ${w.version}`);
@@ -150,16 +171,30 @@ export function unwrapMemoryKey(params: {
   if (aad_sha256 !== w.aad_sha256) {
     throw new KeyWrapError(`wrap for ${w.memory_id} has a broken AAD binding — refusing`);
   }
+  // B14 part-2: prekey wraps decrypt against the ONE-TIME private, and the salt's
+  // partner-pub is the prekey public (derived from the prekey private — never trusted
+  // from the wire). a prekey wrap without its private is a loud stall shape, never
+  // a silent fallback to the static key (the downgrade path is constructively absent).
+  let dhPrivB64 = params.recipientEncryptionPrivB64;
+  let dhPartnerPubB64 = params.recipientEncryptionPubB64;
+  if (w.prekey_id) {
+    if (!params.prekeyPrivateB64) {
+      throw new KeyWrapError(`wrap for ${w.memory_id} rides prekey '${w.prekey_id}' whose private is absent (exhausted/never minted) — loud stall, never a static fallback`);
+    }
+    dhPrivB64 = params.prekeyPrivateB64;
+    const prekeyPub = crypto.createPublicKey(x25519Private(params.prekeyPrivateB64));
+    dhPartnerPubB64 = Buffer.from(prekeyPub.export({ type: 'spki', format: 'der' })).toString('base64');
+  }
   let shared: Buffer;
   try {
     shared = crypto.diffieHellman({
-      privateKey: x25519Private(params.recipientEncryptionPrivB64),
+      privateKey: x25519Private(dhPrivB64),
       publicKey: x25519Public(w.ephemeral_pub_b64),
     });
   } catch {
     throw new KeyWrapError(`wrap for ${w.memory_id} has malformed ephemeral key material — refusing`);
   }
-  const wrapKey = deriveWrappingKey(shared, w.ephemeral_pub_b64, params.recipientEncryptionPubB64);
+  const wrapKey = deriveWrappingKey(shared, w.ephemeral_pub_b64, dhPartnerPubB64);
   const nonce = Buffer.from(w.nonce_b64, 'base64');
   const blob = Buffer.from(w.wrapped_b64, 'base64');
   if (blob.length < 16 + KEY_LEN) throw new KeyWrapError(`wrap for ${w.memory_id} is truncated — refusing`);

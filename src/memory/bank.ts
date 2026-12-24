@@ -39,6 +39,7 @@ import {
   MemoryKeyStore,
 } from './keys.js';
 import { unwrapMemoryKey, wrapMemoryKey, type WrappedMemoryKey } from './keywrap.js';
+import { selectPrekey, markPrekeyUsed, arbitrateConsumption, loadPrekeyPrivate, erasePrekey, loadPeerBundle, bundleSeenBefore, prekeyPoolSize, mintPrekeys, publishBundle, PREKEY_POOL_TARGET, PREKEY_REPLENISH_WATERLINE } from './prekey-store.js';
 import {
   deriveMemoryTrustTier,
   loadCommitIntentProof,
@@ -2065,6 +2066,38 @@ export class MemoryBank {
       // for import-side revocation, clock-free by construction
       const chain = this.fold().revisions.get(id) ?? [];
       const tipRevision = chain.reduce((m, n) => Math.max(m, n.payload.revision), 0);
+      // B14 part-2 (signed v0.6): key material rides the one-time prekey channel when the
+      // recipient's signed bundle is known — true forward secrecy exactly here. exhaustion
+      // is a LOUD STALL (constructively never a downgrade to static wrapping). a recipient
+      // with NO bundle at all is the legacy pre-prekey federation shape — static wrapping
+      // proceeds but is loud-logged every time: legacy is a migration state, never a
+      // silent default (implementation note: the signed design is silent on never-paired-
+      // post-prekey peers; this deviation is written back for adversarial adjudication).
+      let prekey: { id: string; pub_b64: string } | null = null;
+      const bundle = loadPeerBundle(this.engine.homeDir, params.targetDeviceId);
+      if (bundle) {
+        prekey = selectPrekey(this.engine.homeDir, params.targetDeviceId, this.engine.identity.device_id);
+        if (!prekey) {
+          throw new Error(
+            `prekey pool EXHAUSTED for ${params.targetDeviceId} — loud stall by signed design (no downgrade path to static wrapping exists); the recipient must replenish+republish its bundle`,
+          );
+        }
+      } else if (bundleSeenBefore(this.engine.homeDir, params.targetDeviceId)) {
+        // xiaoc implementation-round-2 wound-1: absence-AFTER-seen is not migration pricing —
+        // a peer whose bundle verifiably existed and is now absent/unverifiable is a
+        // forward-secrecy downgrade surface. stall loud; never static-wrap into the gap.
+        throw new Error(
+          `prekey bundle for ${params.targetDeviceId} was SEEN before and is now absent or unverifiable — forward-secrecy downgrade surface, loud stall (never static-wrap into the gap); investigate bundle replication or republish`,
+        );
+      } else {
+        console.error(
+          `bank: LEGACY static-key wrap for ${params.targetDeviceId} (no prekey bundle ever seen) — forward secrecy absent on this channel; migration state, loud every time`,
+        );
+      }
+      // xiaoc impl-r2 bookkeeping: mark BEFORE wrap — a crash between wrap and mark would
+      // reuse the key and self-collide at the receiver's arbitration; inverted, the worst
+      // case is one wasted prekey (fail-safe direction).
+      if (prekey) markPrekeyUsed(this.engine.homeDir, params.targetDeviceId, prekey.id);
       out.push(
         wrapMemoryKey({
           memoryId: id,
@@ -2075,6 +2108,7 @@ export class MemoryBank {
           senderIdentity: this.engine.identity,
           createdAt: this.engine.clock.wallIso(),
           keyRevision: tipRevision > 0 ? tipRevision : undefined,
+          ...(prekey ? { recipientPrekey: prekey } : {}),
         }),
       );
     }
@@ -2158,11 +2192,42 @@ export class MemoryBank {
           `wrap for ${wrap.memory_id} belongs to bank space ${wrap.space_id}, not ${this.spaceId} — refusing cross-bank application`,
         );
       }
+      // B14 part-2 consumption discipline (signed v0.6): the receiver's consumed-ledger is
+      // the FINAL arbitration of one-key-one-use. pre-decrypt dedup absorbs idempotent
+      // redelivery; a DIFFERENT memory claiming an already-consumed prekey is the cross-sender
+      // collision (or snatch attempt) landing here — loud refusal evidence, never decrypt.
+      let prekeyPrivateB64: string | undefined;
+      let consumedPrekeyId: string | null = null;
+      if (wrap.prekey_id) {
+        const arb = arbitrateConsumption(this.engine.homeDir, wrap.prekey_id, wrap.memory_id);
+        if (arb === 'duplicate') {
+          identical.push(wrap.memory_id); // idempotent redelivery — dedup absorbs, pre-decrypt
+          continue;
+        }
+        if (arb === 'snatched') {
+          console.error(
+            `bank: SNATCH-CONSUMPTION alarm — prekey '${wrap.prekey_id}' already consumed by a different memory, now claimed for ${wrap.memory_id}; cross-sender collision or active snatch, refused WITHOUT decryption (one key one use is the entire point)`,
+          );
+          conflicts.push(`${wrap.memory_id} [snatch-consumption-alarm prekey=${wrap.prekey_id}]`);
+          continue;
+        }
+        const priv = loadPrekeyPrivate(this.engine.homeDir, wrap.prekey_id);
+        if (!priv) {
+          console.error(
+            `bank: wrap for ${wrap.memory_id} rides unknown prekey '${wrap.prekey_id}' — loud stall shape (pool exhausted before this wrap arrived, or foreign artifact); skipped, rewrap machinery is the recovery signal`,
+          );
+          skipped.push(wrap.memory_id);
+          continue;
+        }
+        prekeyPrivateB64 = priv;
+        consumedPrekeyId = wrap.prekey_id;
+      }
       const unwrapped = unwrapMemoryKey({
         wrap,
         recipientDeviceId: identity.device_id,
         recipientEncryptionPrivB64: identity.encryption_private_key_pkcs8_b64,
         recipientEncryptionPubB64: identity.encryption_public_key_spki_b64,
+        ...(prekeyPrivateB64 ? { prekeyPrivateB64 } : {}),
       });
       if (forgotten.has(unwrapped.memory_id)) {
         // an honestly-signed but STALE wrap must never resurrect a shredded key — sender
@@ -2187,7 +2252,42 @@ export class MemoryBank {
       const outcome = this.keys.writeKeyIfAbsent(this.spaceId, unwrapped.memory_id, unwrapped.rawKey);
       if (outcome === 'written') imported.push(unwrapped.memory_id);
       else if (outcome === 'identical') identical.push(unwrapped.memory_id);
-      else {
+      // THE ERASE-ORDERING INVARIANT (signed v0.6, load-bearing): the prekey private is
+      // erased ONLY here — after the entry key persisted in the key tree. every crash point
+      // is then safe: crash before persist = prekey survives, redelivery decrypts; crash
+      // after persist but before erase = redelivery absorbed by the dedup arbitration above.
+      // the conflict path below throws BEFORE this line — key unpersisted, prekey unerased,
+      // exactly as the invariant demands.
+      if (consumedPrekeyId && (outcome === 'written' || outcome === 'identical')) {
+        erasePrekey(this.engine.homeDir, consumedPrekeyId, unwrapped.memory_id);
+        // waterline replenishment (signed v0.6): consumption drains the pool — crossing
+        // the waterline re-mints and republishes the bundle so senders never hit the
+        // loud-stall wall in steady state. best-effort: a failed republish surfaces as
+        // the designed loud stall downstream, never silent.
+        try {
+          // xiaoc impl-r2 wound-2: amortized republish — every 8 consumptions the bundle
+          // re-issues minus the consumed keys, so sender-side selection rarely walks into
+          // already-consumed entries (waterline-only republication left the tail stale and
+          // systematically fed the snatch-alarm noise). 8 amortizes replication cost
+          // against staleness: per-consumption would replicate a new artifact per wrap.
+          const sinceKey = 'prekey-consumptions-since-publish';
+          const counterPath = path.join(this.engine.homeDir, 'prekey-store', 'publish-counter.json');
+          let since = 0;
+          try { since = (JSON.parse(fs.readFileSync(counterPath, 'utf8')) as Record<string, number>)[sinceKey] ?? 0; } catch { /* first use */ }
+          since++;
+          fs.mkdirSync(path.join(this.engine.homeDir, 'prekey-store'), { recursive: true, mode: 0o700 });
+          fs.writeFileSync(counterPath, JSON.stringify({ [sinceKey]: since }), { mode: 0o600 });
+          if (prekeyPoolSize(this.engine.homeDir) < PREKEY_REPLENISH_WATERLINE) {
+            mintPrekeys(this.engine.homeDir, PREKEY_POOL_TARGET - prekeyPoolSize(this.engine.homeDir));
+            publishBundle(this.engine.homeDir, identity);
+            fs.writeFileSync(counterPath, JSON.stringify({ [sinceKey]: 0 }), { mode: 0o600 });
+          } else if (since >= 8) {
+            publishBundle(this.engine.homeDir, identity);
+            fs.writeFileSync(counterPath, JSON.stringify({ [sinceKey]: 0 }), { mode: 0o600 });
+          }
+        } catch { /* replenishment failure defers to the loud stall — never silent */ }
+      }
+      if (outcome !== 'written' && outcome !== 'identical') {
         conflicts.push(unwrapped.memory_id);
         throw new Error(
           `key conflict for ${unwrapped.memory_id} — local key tree disagrees with the wrapped key; refusing to overwrite (evidence of corruption or attack, not a mergeable difference)`,

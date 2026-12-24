@@ -329,3 +329,21 @@ stall 窗口在构造上消灭（不存在"已配对但无 bundle"间隙）。pa
 probe 计划增补：EE-L12 擦除时序崩溃注入（persist 前杀进程=prekey 在可解；persist 后
 擦除前杀=dedup 吸收）；EE-L13 跨发送方碰撞终裁（两 sender 同池碰撞发生时接收方响亮
 拒绝次达者+rewrap 自愈——锁的是终裁不是不相交，不相交在数学上不存在）；EE-L14 pairing 初始 bundle 存在性。
+
+---
+
+## implementation round-1 absorption (2026-12-24, xiaoc attack + xiaob fixes — writeback per doctrine)
+
+implementation-review of part-1 (sealed-envelope) surfaced two kills and two wounds, all fixed and probe-locked; part-2 (prekey channel) implementation surfaced one design-gap deviation honestly recorded for adjudication:
+
+**kill-1 (matrix hole)**: the relay receive path was implemented with zero envelope awareness — sealed mail would have landed as ciphertext into the orchestrator, and the downgrade ratchet could be routed around by transport selection. fixed by extracting THE shared envelope pipe `processInboundPayload` — direct and relay receive paths run one implementation (never two hand-written copies that drift). relay-path rejection consumes the mail loud (permanent failure shapes: tamper/wrong-recipient/downgrade) — losslessness-safe because the sender's outbox retention carries the bytes until ingest evidence. probe: real-relay cross-cell lock (sealed through relay lands as opened plaintext; ratchet bites on the relay transport; plaintext-after-sealed rejected+consumed).
+
+**kill-2 (fail direction)**: the single-JSON ratchet failed OPEN — power loss mid-write reads back as an empty table = total amnesia = every peer's plaintext window reopens. fixed as JSONL append-only with torn-tail tolerance (the rep-ack-ledger pattern): corrosion localizes to the torn line, intact lines still bite.
+
+**wound-1 (sniff false positive)**: substring sniffing would route legitimate memory content literally containing `"mns_e2e":1` into the opening path where it dies loud and loops forever. fixed as full-shape validation (parse + all fields present). false positives are now constructively absent for accidental content.
+
+**wound-2 (post-seal inflation overflow)**: sealing inflates ~1.5-2x; a near-cap batch crosses PAYLOAD_CAP post-seal and dies at the receiver. fixed as fail-fast local loud error at egress (diagnosable at the device that can act).
+
+**part-2 implementation deviation (written back for adjudication, not silently adopted)**: the signed design is silent on peers with NO bundle at all (paired before prekeys existed / bundle not yet replicated). implementation: static wrapping proceeds but is loud-logged every time as LEGACY migration state. exhaustion of a known bundle is the signed loud stall (no downgrade). this asymmetry (legacy absence tolerates, presence-then-exhaustion stalls) is the honest reading but adversarially adjudicable.
+
+**part-2 implementation shapes**: bundle artifact rides replication as `keywrap/prekey-bundle.<device>.bundle.json` through the existing born_sealed key_wrap channel (no new ceremony). replenishment ignites at consumption time crossing the waterline (20/100). pairing ceremony mints the initial pool at both completion paths. erase-ordering invariant implemented as two-phase API (loadPrekeyPrivate side-effect-free / erasePrekey post-persist only); the conflict-throw path never reaches erase. probes EE-L7..L14 all green first-run.

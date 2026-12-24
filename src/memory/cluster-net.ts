@@ -25,6 +25,8 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { loadClusterPeers, updatePeerEndpoint, verifyHandshake, handshakeProof } from './cluster.js';
 import { relayPut, relayList, relayGet, relayAck, type RelayEndpoint } from './relay-client.js';
+import { sealEnvelope, openEnvelope, isEnvelope, EnvelopeOpenError } from './envelope.js';
+import { loadOrCreateDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
 
 export const CLUSTER_UDP_PORT = 47823;
 export const CLUSTER_TCP_PORT = 47824;
@@ -61,6 +63,70 @@ const PAYLOAD_CAP = 64 * 1024 * 1024;
 const SOCKET_TIMEOUT_MS = 30_000;
 const MAX_CONNECTIONS = 32;
 let activeConnections = 0;
+
+/** per-peer e2e ratchet (signed v0.6): once a peer's first SEALED batch arrives, plaintext
+ *  batches from that peer are loud downgrade rejects. pairing bootstrap is naturally
+ *  exempt (no ratchet entry = either shape accepted, first sealed sets the tooth).
+ *  the ratchet only moves forward — there is no unseal operation, ever.
+ *  xiaoc implementation-round-1 kill-2: the downgrade defense must never fail OPEN —
+ *  a single-JSON ratchet losing power mid-write reads back as an empty table = total
+ *  amnesia = every peer's plaintext window reopens. JSONL append-only instead (the
+ *  rep-ack-ledger torn-tail pattern): corrosion localizes to the torn tail line, every
+ *  intact line still bites. */
+function ratchetPath(homeDir: string): string { return path.join(homeDir, 'cluster-e2e-ratchet.jsonl'); }
+function loadRatchet(homeDir: string): Record<string, true> {
+  const out: Record<string, true> = {};
+  try {
+    for (const line of fs.readFileSync(ratchetPath(homeDir), 'utf8').split('\n')) {
+      if (!line) continue;
+      try {
+        const rec = JSON.parse(line) as { peer?: string };
+        if (typeof rec.peer === 'string') out[rec.peer] = true;
+      } catch { /* torn tail line — corrosion localized, intact lines still bite */ }
+    }
+  } catch { /* no ratchet file yet = bootstrap state */ }
+  return out;
+}
+function setRatchet(homeDir: string, peerId: string): void {
+  if (loadRatchet(homeDir)[peerId]) return;
+  fs.appendFileSync(ratchetPath(homeDir), JSON.stringify({ peer: peerId, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
+}
+
+/**
+ * THE shared envelope-processing pipe (xiaoc implementation-round-1 kill-1: direct and
+ * relay receive paths must run ONE implementation — two hand-written copies inevitably
+ * drift). every inbound batch — however it arrived — passes through here before landing:
+ *  - sealed → open + sender-binding to the transport claimant + ratchet bite
+ *  - plaintext from a bitten peer → loud downgrade reject, NEVER lands
+ *  - plaintext pre-ratchet → passes (pairing bootstrap is naturally exempt)
+ * returns the bytes to land, or null when rejected (reason already loud-logged).
+ */
+function processInboundPayload(homeDir: string, senderClaim: string, payload: Buffer, transportTag: string): Buffer | null {
+  if (isEnvelope(payload)) {
+    try {
+      const identity = loadOrCreateDeviceIdentity(homeDir);
+      if (!identity.encryption_private_key_pkcs8_b64) throw new EnvelopeOpenError('this device has no encryption key — cannot open envelopes');
+      const opened = openEnvelope(payload, identity.encryption_private_key_pkcs8_b64, identity.device_id) as Buffer;
+      // envelope sender must bind the transport-authenticated claimant — otherwise
+      // a peer could relay-wrap foreign envelopes under its own handshake
+      const envSender = (JSON.parse(payload.toString('utf8')) as { sender_device_id?: string }).sender_device_id;
+      if (envSender !== senderClaim) {
+        console.error(`cluster-net: REJECTED envelope sender '${envSender}' != ${transportTag} claimant '${senderClaim}' — wrapper substitution attempt, loud`);
+        return null;
+      }
+      setRatchet(homeDir, senderClaim);
+      return opened;
+    } catch (err) {
+      console.error(`cluster-net: REJECTED sealed batch from '${senderClaim}' via ${transportTag}: ${(err as Error).message} — loud, never landed`);
+      return null;
+    }
+  }
+  if (loadRatchet(homeDir)[senderClaim]) {
+    console.error(`cluster-net: REJECTED plaintext batch from '${senderClaim}' via ${transportTag} — this peer's ratchet has bitten (sealed batches accepted before); plaintext-after-sealed is a downgrade attempt, never silent`);
+    return null;
+  }
+  return payload;
+}
 
 export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): net.Server {
   // xiaoc hunt-s2 round-7: orphan sweep — a process killed between writeFileSync and
@@ -141,6 +207,10 @@ export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): ne
           console.error(`cluster-net: REJECTED truncated batch from '${header.device_id}' (${payload.length}/${header.size} bytes)`);
           return;
         }
+        // B14 e2e (signed v0.6): every inbound batch passes the shared envelope pipe —
+        // direct and relay transports run ONE implementation (never two copies that drift)
+        const landed = processInboundPayload(homeDir, header.device_id, payload, 'direct');
+        if (!landed) return;
         const dir = inboxDir(homeDir, header.device_id);
         // xiaoc hunt-s2 round-4: replication batches carry memory content + trust evidence —
         // the data plane rides the same permission discipline as keys/streams (0o700/0o600),
@@ -148,7 +218,7 @@ export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): ne
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         // atomic land: tmp+rename — the orchestrator must never read a half-written batch
         const tmp = path.join(dir, `.landing-${process.pid}-${Date.now()}`);
-        fs.writeFileSync(tmp, payload, { mode: 0o600 });
+        fs.writeFileSync(tmp, landed, { mode: 0o600 });
         fs.renameSync(tmp, path.join(dir, header.filename));
       } catch (err) {
         console.error(`cluster-net: batch handling error: ${(err as Error).message}`);
@@ -375,14 +445,28 @@ export function startClusterBridge(
             try {
               const data = await relayGet(relay, relay.token, deviceId, m.filename);
               if (!data) continue;
+              // xiaoc implementation-round-1 kill-1: the relay receive path runs the SAME
+              // envelope pipe as direct — sealed mail is opened here (never ciphertext into
+              // the orchestrator), the ratchet bites on this transport too (downgrade
+              // cannot route around it), and the claimant is the server-enforced sender
+              // prefix (the relay path's handshake-equivalent). rejected mail is permanent-
+              // failure shapes (tamper/wrong-recipient/downgrade) — ack-deleted loud: the
+              // bytes stay alive in the sender's outbox until ingest evidence, so the
+              // relay copy is pure cache and consuming poison is losslessness-safe.
+              const processed = processInboundPayload(homeDir, sender, data, 'relay');
+              if (!processed) {
+                await relayAck(relay, relay.token, deviceId, m.filename);
+                log(`cluster-net: relay mail ${m.filename} REJECTED at the envelope pipe — consumed loud, sender retention carries the bytes`);
+                continue;
+              }
               const destDir = path.join(homeDir, 'federation-ingress', sender);
               fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
               const tmp = path.join(destDir, base + '.tmp');
               const fin = path.join(destDir, base);
-              fs.writeFileSync(tmp, data, { mode: 0o600 });
+              fs.writeFileSync(tmp, processed, { mode: 0o600 });
               fs.renameSync(tmp, fin);
               await relayAck(relay, relay.token, deviceId, m.filename);
-              log(`cluster-net: relay mail landed ${m.filename} -> federation-ingress (${data.length}B) — bytes durable, ack-delete consumed the mail`);
+              log(`cluster-net: relay mail landed ${m.filename} -> federation-ingress (${processed.length}B) — bytes durable, ack-delete consumed the mail`);
             } catch (err) {
               log(`cluster-net: relay mail fetch ${m.filename} failed: ${(err as Error).message} — mail retained on relay for next cycle`);
             }
@@ -411,7 +495,23 @@ export function startClusterBridge(
         }
         for (const f of files) {
           const fp = path.join(dir, f);
-          const payload = fs.readFileSync(fp);
+          let payload: Buffer = fs.readFileSync(fp);
+          // B14 e2e (signed v0.6): seal at egress — direct and relay transports carry the
+          // SAME ciphertext (single-shape audit surface; the relay then physically cannot
+          // see manifests/filenames/structure, shrinking its metadata residual to the
+          // irreducible set: sizes, timing, sender-receiver pairs). peers paired before
+          // encryption keys existed receive plaintext honestly — their ratchet never bites.
+          if (peer.encryption_public_key_spki_b64) {
+            payload = sealEnvelope(payload, peer.encryption_public_key_spki_b64, peer.peer_device_id, deviceId) as Buffer;
+            // xiaoc implementation-round-1 wound-2: sealing inflates ~1.5-2x (JSON+base64) —
+            // a near-cap plaintext batch crosses PAYLOAD_CAP post-seal and dies at the
+            // receiver. fail FAST here with a local loud error instead (diagnosable at
+            // the device that can actually do something about it).
+            if (payload.length > PAYLOAD_CAP) {
+              console.error(`cluster-net: sealed batch '${f}' for ${peer.peer_device_id} is ${payload.length}B > cap ${PAYLOAD_CAP} — post-seal inflation overflow, batch retained local-loud (split the batch or raise the cap; never silently truncated)`);
+              continue;
+            }
+          }
           const ts = Date.now();
           let ferried = false;
           let lastErr = '';

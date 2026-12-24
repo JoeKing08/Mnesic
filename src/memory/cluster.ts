@@ -22,6 +22,8 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { mintPrekeys, publishBundle, prekeyPoolSize, PREKEY_POOL_TARGET } from './prekey-store.js';
+import { loadOrCreateDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
 
 export type DeviceRole = 'full' | 'read-only';
 
@@ -217,6 +219,16 @@ export function consumeInvite(
   registry.peers = registry.peers.filter((p) => p.peer_device_id !== invite.device_id);
   registry.peers.push(peer);
   saveClusterPeers(homeDir, registry);
+  // B14 part-2 (signed v0.6 EE-L14): the pairing ceremony mints the initial one-time
+  // prekey bundle — a fresh peer's first keywraps never hit an empty pool. best-effort:
+  // bundle machinery failure never blocks pairing itself (the loud stall at wrap time
+  // is the designed failure shape, and it is diagnosable).
+  try {
+    if (prekeyPoolSize(homeDir) < PREKEY_POOL_TARGET) {
+      mintPrekeys(homeDir, PREKEY_POOL_TARGET - prekeyPoolSize(homeDir));
+      publishBundle(homeDir, loadOrCreateDeviceIdentity(homeDir));
+    }
+  } catch { /* initial-bundle failure never vetoes a completed pairing — the stall downstream is loud */ }
   const unsigned = {
     schema: 'mns-cluster-pair-response/1' as const,
     invite_id: invite.invite_id,
@@ -270,6 +282,16 @@ export function completePairing(
   registry.peers = registry.peers.filter((p) => p.peer_device_id !== response.device_id);
   registry.peers.push(peer);
   saveClusterPeers(homeDir, registry);
+  // B14 part-2 (signed v0.6 EE-L14): the pairing ceremony mints the initial one-time
+  // prekey bundle — a fresh peer's first keywraps never hit an empty pool. best-effort:
+  // bundle machinery failure never blocks pairing itself (the loud stall at wrap time
+  // is the designed failure shape, and it is diagnosable).
+  try {
+    if (prekeyPoolSize(homeDir) < PREKEY_POOL_TARGET) {
+      mintPrekeys(homeDir, PREKEY_POOL_TARGET - prekeyPoolSize(homeDir));
+      publishBundle(homeDir, loadOrCreateDeviceIdentity(homeDir));
+    }
+  } catch { /* initial-bundle failure never vetoes a completed pairing — the stall downstream is loud */ }
   return peer;
 }
 

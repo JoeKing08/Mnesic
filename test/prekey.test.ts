@@ -1,0 +1,218 @@
+/**
+ * B14 part-2 probes EE-L7..L14 (e2e-encryption-v1 signed v0.6) — one-time prekey machinery.
+ * the erase-ordering invariant is load-bearing: decrypt → persist fsync-grade → erase.
+ * consumption uniqueness is receiver-side final arbitration; cross-sender collision is
+ * mathematically uneliminable and its cost is a rare signed rewrap roundtrip.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { mintPrekeys, publishBundle, loadPeerBundle, selectPrekey, markPrekeyUsed, arbitrateConsumption, loadPrekeyPrivate, erasePrekey, prekeyPoolSize, bundleSeenBefore, PREKEY_POOL_TARGET } from '../src/memory/prekey-store.js';
+import { wrapMemoryKey, unwrapMemoryKey } from '../src/memory/keywrap.js';
+import { loadOrCreateDeviceIdentity } from '../src/profile/local-offline/crypto-keys.js';
+
+function mkHome(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function pinTrust(home: string, deviceId: string, pubSpkiB64: string): void {
+  fs.writeFileSync(path.join(home, 'trusted-device-keys.json'), JSON.stringify({ keys: [{
+    device_id: deviceId, namespace_id: 'memory', public_key_spki_b64: pubSpkiB64, status: 'active',
+  }] }), { mode: 0o600 });
+}
+
+test('EE-L7 forward-secrecy positive lock: consumed-erased prekey makes recorded wrap traffic immune to static compromise', () => {
+  const recvHome = mkHome('mns-pk-recv-');
+  const idR = loadOrCreateDeviceIdentity(recvHome);
+  const idS = loadOrCreateDeviceIdentity(mkHome('mns-pk-send-'));
+  mintPrekeys(recvHome, 2);
+  const bundle = publishBundle(recvHome, idR)!;
+  assert.ok(bundle, 'bundle published');
+  const prekey = bundle.prekeys[0];
+  const rawKey = crypto.randomBytes(32);
+  const wrap = wrapMemoryKey({
+    memoryId: 'mem1', spaceId: 'space1', targetDeviceId: idR.device_id,
+    recipientEncryptionPubB64: idR.encryption_public_key_spki_b64!,
+    rawKey, senderIdentity: idS, recipientPrekey: prekey,
+  });
+  assert.equal(wrap.prekey_id, prekey.id, 'wrap carries the prekey binding');
+  const recordedWire = JSON.stringify(wrap); // attacker records
+  const priv = loadPrekeyPrivate(recvHome, prekey.id)!;
+  const unwrapped = unwrapMemoryKey({
+    wrap, recipientDeviceId: idR.device_id,
+    recipientEncryptionPrivB64: idR.encryption_private_key_pkcs8_b64!,
+    recipientEncryptionPubB64: idR.encryption_public_key_spki_b64!,
+    prekeyPrivateB64: priv,
+  });
+  assert.deepEqual(unwrapped.rawKey, rawKey, 'positive control: prekey wrap roundtrips');
+  erasePrekey(recvHome, prekey.id, 'mem1');
+  assert.equal(loadPrekeyPrivate(recvHome, prekey.id), null, 'prekey private erased after persist');
+  // THE LOCK: time passes, attacker compromises the device and obtains the STATIC private key.
+  // the recorded wrap is undecryptable — the prekey private is gone.
+  const recorded = JSON.parse(recordedWire);
+  assert.throws(() => unwrapMemoryKey({
+    wrap: recorded, recipientDeviceId: idR.device_id,
+    recipientEncryptionPrivB64: idR.encryption_private_key_pkcs8_b64!,
+    recipientEncryptionPubB64: idR.encryption_public_key_spki_b64!,
+    // note: no prekeyPrivateB64 — the attacker has the whole post-erasure device, nothing more
+  }), /private is absent/, 'FORWARD SECRECY LOCK: erased prekey + static compromise = recorded history unreadable');
+});
+
+test('EE-L8 exhaustion loud stall: sender hits empty pool and stalls loud — no downgrade to static exists', () => {
+  const recvHome = mkHome('mns-pk-exh-');
+  const sendHome = mkHome('mns-pk-exhs-');
+  const idR = loadOrCreateDeviceIdentity(recvHome);
+  mintPrekeys(recvHome, 1);
+  publishBundle(recvHome, idR);
+  const srcBundle = path.join(recvHome, 'keywrap', `prekey-bundle.${idR.device_id}.bundle.json`);
+  fs.mkdirSync(path.join(sendHome, 'keywrap'), { recursive: true });
+  fs.copyFileSync(srcBundle, path.join(sendHome, 'keywrap', path.basename(srcBundle)));
+  pinTrust(sendHome, idR.device_id, idR.public_key_spki_b64);
+  const first = selectPrekey(sendHome, idR.device_id);
+  assert.ok(first, 'fresh pool selectable');
+  markPrekeyUsed(sendHome, idR.device_id, first!.id);
+  assert.equal(selectPrekey(sendHome, idR.device_id), null, 'exhausted pool = null = the loud-stall signal; no silent static downgrade exists in the machinery');
+});
+
+test('EE-L9 bundle forgery rejection: unsigned/wrong-signer bundles never load', () => {
+  const victimHome = mkHome('mns-pk-forge-');
+  const idR = loadOrCreateDeviceIdentity(victimHome);
+  const attacker = loadOrCreateDeviceIdentity(mkHome('mns-pk-att-'));
+  mintPrekeys(victimHome, 1);
+  const bundle = publishBundle(victimHome, idR)!;
+  pinTrust(victimHome, idR.device_id, idR.public_key_spki_b64);
+  // attacker self-signs while naming the victim's device — signer!=device kills it
+  const forged = { ...bundle, device_id: idR.device_id, signer_device_id: attacker.device_id };
+  fs.writeFileSync(path.join(victimHome, 'keywrap', `prekey-bundle.${idR.device_id}.bundle.json`), JSON.stringify(forged));
+  assert.equal(loadPeerBundle(victimHome, idR.device_id), null, 'attacker-signed bundle rejected');
+  const stripped = { ...bundle, signature_b64: 'aaaa' };
+  fs.writeFileSync(path.join(victimHome, 'keywrap', `prekey-bundle.${idR.device_id}.bundle.json`), JSON.stringify(stripped));
+  assert.equal(loadPeerBundle(victimHome, idR.device_id), null, 'garbage-signature bundle rejected');
+});
+
+test('EE-L10 consumption uniqueness + pre-decrypt dedup: same-memory redelivery absorbs, cross-memory claim never decrypts', () => {
+  const home = mkHome('mns-pk-uniq-');
+  mintPrekeys(home, 1);
+  const id = fs.readdirSync(path.join(home, 'prekey-store', 'private'))[0].replace('.json', '');
+  assert.equal(arbitrateConsumption(home, id, 'mem-x'), null, 'unconsumed prekey clears arbitration');
+  erasePrekey(home, id, 'mem-x');
+  assert.equal(arbitrateConsumption(home, id, 'mem-x'), 'duplicate', 'same-memory redelivery = dedup absorbs (idempotent, pre-decrypt)');
+  assert.equal(arbitrateConsumption(home, id, 'mem-OTHER'), 'snatched', 'different memory claiming a consumed prekey = snatch alarm, never decrypt');
+});
+
+test('EE-L12 erase-ordering invariant: load is side-effect-free, erase is a separate explicit post-persist call', () => {
+  const home = mkHome('mns-pk-ord-');
+  mintPrekeys(home, 1);
+  const id = fs.readdirSync(path.join(home, 'prekey-store', 'private'))[0].replace('.json', '');
+  const priv1 = loadPrekeyPrivate(home, id);
+  const priv2 = loadPrekeyPrivate(home, id);
+  assert.ok(priv1 && priv2, 'load is side-effect-free — decryption failure after load never loses the prekey (crash-before-persist safety)');
+  erasePrekey(home, id, 'mem-y');
+  erasePrekey(home, id, 'mem-y'); // crash-replay idempotence
+  assert.equal(loadPrekeyPrivate(home, id), null);
+});
+
+test('EE-L13 cross-sender collision receiver arbitration: two senders picking the same prekey — first consumes, second loud-refused (NOT disjointness — mathematically absent)', () => {
+  const recvHome = mkHome('mns-pk-coll-');
+  const idR = loadOrCreateDeviceIdentity(recvHome);
+  const idS1 = loadOrCreateDeviceIdentity(mkHome('mns-pk-s1-'));
+  const idS2 = loadOrCreateDeviceIdentity(mkHome('mns-pk-s2-'));
+  mintPrekeys(recvHome, 1);
+  const bundle = publishBundle(recvHome, idR)!;
+  const samePrekey = bundle.prekeys[0]; // both senders select the same one — the birthday shape
+  const wrap1 = wrapMemoryKey({
+    memoryId: 'mem-from-s1', spaceId: 'sp', targetDeviceId: idR.device_id,
+    recipientEncryptionPubB64: idR.encryption_public_key_spki_b64!,
+    rawKey: crypto.randomBytes(32), senderIdentity: idS1, recipientPrekey: samePrekey,
+  });
+  const priv = loadPrekeyPrivate(recvHome, samePrekey.id)!;
+  unwrapMemoryKey({
+    wrap: wrap1, recipientDeviceId: idR.device_id,
+    recipientEncryptionPrivB64: idR.encryption_private_key_pkcs8_b64!,
+    recipientEncryptionPubB64: idR.encryption_public_key_spki_b64!,
+    prekeyPrivateB64: priv,
+  });
+  erasePrekey(recvHome, samePrekey.id, 'mem-from-s1');
+  const wrap2 = wrapMemoryKey({
+    memoryId: 'mem-from-s2', spaceId: 'sp', targetDeviceId: idR.device_id,
+    recipientEncryptionPubB64: idR.encryption_public_key_spki_b64!,
+    rawKey: crypto.randomBytes(32), senderIdentity: idS2, recipientPrekey: samePrekey,
+  });
+  assert.equal(arbitrateConsumption(recvHome, samePrekey.id, wrap2.memory_id), 'snatched',
+    'RECEIVER FINAL ARBITRATION: the colliding second wrap is loud-refused before decryption — safety never depended on sender selection care');
+});
+
+test('EE-L14 pairing initial bundle: minting at ceremony shape produces full pool + signed bundle artifact', () => {
+  const home = mkHome('mns-pk-pair-');
+  const id = loadOrCreateDeviceIdentity(home);
+  // the pairing paths run exactly this sequence (injected at both ceremony completion sites)
+  if (prekeyPoolSize(home) < PREKEY_POOL_TARGET) {
+    mintPrekeys(home, PREKEY_POOL_TARGET - prekeyPoolSize(home));
+    publishBundle(home, id);
+  }
+  assert.equal(prekeyPoolSize(home), PREKEY_POOL_TARGET, 'initial pool at target');
+  assert.ok(fs.existsSync(path.join(home, 'keywrap', `prekey-bundle.${id.device_id}.bundle.json`)), 'signed bundle artifact exists — EE-L14 lock');
+  // and the ceremony injection is really wired in cluster.ts — never a vacuum mechanism
+  const src = fs.readFileSync(path.join(process.cwd(), 'src', 'memory', 'cluster.ts'), 'utf8');
+  const sites = src.split('publishBundle(homeDir').length - 1;
+  assert.ok(sites >= 2, `pairing ceremony mints the initial bundle at both completion paths (${sites} sites)`);
+});
+
+test('prekey wrap without prekey private is a loud stall — never a silent static fallback', () => {
+  const recvHome = mkHome('mns-pk-nofb-');
+  const idR = loadOrCreateDeviceIdentity(recvHome);
+  const idS = loadOrCreateDeviceIdentity(mkHome('mns-pk-nofbs-'));
+  mintPrekeys(recvHome, 1);
+  const bundle = publishBundle(recvHome, idR)!;
+  const wrap = wrapMemoryKey({
+    memoryId: 'mem-z', spaceId: 'sp', targetDeviceId: idR.device_id,
+    recipientEncryptionPubB64: idR.encryption_public_key_spki_b64!,
+    rawKey: crypto.randomBytes(32), senderIdentity: idS, recipientPrekey: bundle.prekeys[0],
+  });
+  assert.throws(() => unwrapMemoryKey({
+    wrap, recipientDeviceId: idR.device_id,
+    recipientEncryptionPrivB64: idR.encryption_private_key_pkcs8_b64!,
+    recipientEncryptionPubB64: idR.encryption_public_key_spki_b64!,
+  }), /loud stall/, 'the downgrade path back to static wrapping is constructively absent');
+});
+
+test('EE-L13b hash-order selection: two senders first-pick diverge with overwhelming probability (collision 1/pool not constructed-certain)', () => {
+  const recvHome = mkHome('mns-pk-hash-');
+  const sendHome = mkHome('mns-pk-hashs-');
+  const idR = loadOrCreateDeviceIdentity(recvHome);
+  mintPrekeys(recvHome, 20);
+  publishBundle(recvHome, idR);
+  const srcBundle = path.join(recvHome, 'keywrap', `prekey-bundle.${idR.device_id}.bundle.json`);
+  fs.mkdirSync(path.join(sendHome, 'keywrap'), { recursive: true });
+  fs.copyFileSync(srcBundle, path.join(sendHome, 'keywrap', path.basename(srcBundle)));
+  pinTrust(sendHome, idR.device_id, idR.public_key_spki_b64);
+  const pickA = selectPrekey(sendHome, idR.device_id, 'dev-sender-AAAA');
+  const pickB = selectPrekey(sendHome, idR.device_id, 'dev-sender-BBBB');
+  assert.ok(pickA && pickB, 'both senders select');
+  assert.notEqual(pickA!.id, pickB!.id, 'HASH-ORDER LOCK: distinct senders walk distinct permutations — first-pick collision is no longer constructed-certain (residual 1/pool is the mathematically honest floor, receiver arbitration carries it)');
+});
+
+test('absence-after-seen is a loud stall, never migration-priced static wrapping (the bundle-layer ratchet)', () => {
+  const home = mkHome('mns-pk-seen-');
+  const idR = loadOrCreateDeviceIdentity(mkHome('mns-pk-seenr-'));
+  // never-seen: no ledger entry
+  assert.equal(bundleSeenBefore(home, idR.device_id), false, 'never-seen peer has no ledger entry');
+  // simulate a verified load marking the ledger
+  const recvHome2 = mkHome('mns-pk-seen2-');
+  const idR2 = loadOrCreateDeviceIdentity(recvHome2);
+  mintPrekeys(recvHome2, 1);
+  publishBundle(recvHome2, idR2);
+  const srcBundle = path.join(recvHome2, 'keywrap', `prekey-bundle.${idR2.device_id}.bundle.json`);
+  fs.mkdirSync(path.join(home, 'keywrap'), { recursive: true });
+  fs.copyFileSync(srcBundle, path.join(home, 'keywrap', path.basename(srcBundle)));
+  pinTrust(home, idR2.device_id, idR2.public_key_spki_b64);
+  assert.ok(loadPeerBundle(home, idR2.device_id), 'bundle loads while present');
+  assert.equal(bundleSeenBefore(home, idR2.device_id), true, 'verified load marks the seen-ledger');
+  // bundle disappears (replication gap / republish failure) — the ledger remembers
+  fs.unlinkSync(path.join(home, 'keywrap', path.basename(srcBundle)));
+  assert.equal(loadPeerBundle(home, idR2.device_id), null, 'absent bundle loads nothing');
+  assert.equal(bundleSeenBefore(home, idR2.device_id), true, 'SEEN-LEDGER LOCK: absence-after-seen is remembered — the downgrade surface stays visible');
+});

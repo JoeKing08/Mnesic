@@ -1,489 +1,370 @@
+#!/usr/bin/env node
 /**
- * cluster-net.ts — LAN transport bridge for the federation pipe (v1, round-1 signed scope).
+ * mns-relay — self-hosted relay daemon (self-hosted-relay-v1 signed v0.3):
+ * a dumb mailbox server the operator runs on their own VPS. tier-2 rendezvous body.
  *
- * The orchestrator only knows directory drops (writeWireBatch egress / federation-ingress
- * read). This bridge makes a LAN look like a shared filesystem: a pusher ferries files
- * out of cluster-outbox/<peer> to the peer's TCP listener, and the listener lands them
- * in federation-ingress/<sender-device>/ — exactly where the receiver already looks.
- * Zero new semantics in the replication layer: transport is a ferry, never a validator.
+ * Doctrine baked in:
+ *  - RELAY IS CACHE, NEVER DURABILITY: the relay holds mailboxes; senders keep their
+ *    outbox bytes until receiver ingest evidence returns. The relay losing mail costs
+ *    delay, never data. It holds NO cluster secrets — compromise buys availability
+ *    attacks and metadata, never forgery (artifact signatures) never readability
+ *    (born-sealed + e2e envelope layers).
+ *  - per-device tokens: LIST/GET/ACK require the device's OWN token (isolation
+ *    accounting unit, not a trust root). PUT accepts any valid device token —
+ *    write-side openness within token holders is the signed irreducible residual
+ *    (the relay physically cannot authenticate pairing legitimacy: it holds no secrets).
+ *  - quotas loud: a full mailbox REFUSES the put — the sender's outbox retention keeps
+ *    the bytes alive; silent drop would break the retention chain's honesty.
+ *    ack-channel artifacts (ctl/ack/ prefix) ride a separate small cap, exempt from
+ *    the data quota (priority inversion fix — otherwise acks jam behind data and
+ *    retransmission storms forever).
+ *  - TTL sweep loud: unconsumed mail expires; expiry of undelivered mail is safe
+ *    exactly because the sender still holds the bytes.
+ *  - TLS required in production (hygiene, never a trust root); plaintext exists only
+ *    for dev probes behind an explicit loud flag.
  *
- * Security posture (round-1 signed): the HMAC handshake proves pairing — the wire never
- * carries the secret. Artifact bytes are ciphertext-level replication frames; a LAN
- * eavesdropper without the pairing secret cannot inject (handshake fails) and learns
- * nothing semantic from the bytes themselves.
- *
- * Discovery: UDP broadcast announcements on a fixed port. Endpoints are a CACHE —
- * refreshed by announcements, never trust input: a spoofed announcement can redirect
- * the ferry, but the HMAC handshake makes misdelivery a loud failure, never silent
- * acceptance. v1 scope is LAN-only by signed ruling (WAN endpoint addressing is debt).
+ * Protocol: framed TCP — [4-byte LE header length][json header][payload bytes].
+ * ops: put {token, as_device, target_device, filename, size} + payload
+ *      list {token, device} -> {files: [{filename, size, at}]}
+ *      get {token, device, filename} -> payload
+ *      ack {token, device, filename} -> {} (deletes after receiver ingest — at-least-once:
+ *      deletion is the receiver's post-ingest decision, duplicates are normal downstream)
  */
+import net from 'node:net';
+import tls from 'node:tls';
 import fs from 'node:fs';
 import path from 'node:path';
-import net from 'node:net';
-import dgram from 'node:dgram';
-import os from 'node:os';
 import crypto from 'node:crypto';
-import { loadClusterPeers, updatePeerEndpoint, verifyHandshake, handshakeProof } from './cluster.js';
-import { relayPut, relayList, relayGet, relayAck, type RelayEndpoint } from './relay-client.js';
 
-export const CLUSTER_UDP_PORT = 47823;
-export const CLUSTER_TCP_PORT = 47824;
-const ANNOUNCE_MS = 5000;
-const PUSH_SCAN_MS = 2000;
-
-export function outboxDir(homeDir: string, peerId: string): string {
-  return path.join(homeDir, 'cluster-outbox', peerId);
+export interface RelayConfig {
+  port: number;
+  tls_key?: string;
+  tls_cert?: string;
+  allow_insecure_plaintext?: boolean;
+  devices: Record<string, string>;
+  quota_mb?: number;
+  ack_cap_mb?: number;
+  ttl_days?: number;
 }
 
-function inboxDir(homeDir: string, peerId: string): string {
-  return path.join(homeDir, 'federation-ingress', peerId);
-}
-
-interface WireHeader {
-  device_id: string;
-  ts: number;
-  proof: string;
-  filename: string;
-  size: number;
-}
-
-/** TCP listener: lands verified wire-batch files into federation-ingress atomically.
- * xiaoc hunt-s2 round-2 hardening: authentication happens AT HEADER ARRIVAL, never at
- * connection end — pre-auth byte budget is capped (an unverified sender gets 64KB total,
- * the header itself caps at 16KB), the socket dies after 30s regardless of drip rate,
- * the payload caps at 64MB (sync batches are KB-MB scale by replication-cycle
- * construction), and concurrent connections cap at 32. Pre-auth OOM/slowloris were
- * free before this; cross-domain-must-die is doctrine, same-domain-volume-caps are insurance.
- */
 const HEADER_CAP = 16 * 1024;
-const PREAUTH_BUDGET = 64 * 1024;
 const PAYLOAD_CAP = 64 * 1024 * 1024;
 const SOCKET_TIMEOUT_MS = 30_000;
-const MAX_CONNECTIONS = 32;
-let activeConnections = 0;
 
-export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): net.Server {
-  // xiaoc hunt-s2 round-7: orphan sweep — a process killed between writeFileSync and
-  // renameSync (OOM, crash, the round-2 destroy paths) leaves .landing-* debris forever;
-  // nothing else ever scans for it. Sweep once at server start: files older than one
-  // hour are unambiguous corpses (a healthy rename completes in milliseconds).
-  try {
-    const inboxDir = path.join(homeDir, 'cluster-inbox');
-    if (fs.existsSync(inboxDir)) {
-      const now = Date.now();
-      let swept = 0;
-      for (const entry of fs.readdirSync(inboxDir)) {
-        if (!entry.startsWith('.landing-')) continue;
-        try {
-          const fp = path.join(inboxDir, entry);
-          if (now - fs.statSync(fp).mtimeMs > 3600_000) { fs.unlinkSync(fp); swept++; }
-        } catch { /* racing another sweeper is harmless */ }
-      }
-      if (swept > 0) console.error('cluster-net: swept ' + swept + ' orphaned .landing-* fragment(s) at startup — corpse cleanup is loud');
+function mailboxDir(home: string, device: string): string {
+  return path.join(home, 'mailbox', device);
+}
+
+function safeName(name: string): boolean {
+  // filenames are replication-relative paths (may contain '/') — traversal is refused loudly
+  return typeof name === 'string' && name.length > 0 && name.length <= 512
+    && !name.includes('..') && !name.startsWith('/') && !/^[a-zA-Z]:/.test(name) && !name.includes('\\');
+}
+
+function dirBytes(dir: string): number {
+  let total = 0;
+  const walk = (d: string): void => {
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile()) { try { total += fs.statSync(p).size; } catch { /* vanished */ } }
     }
-  } catch { /* sweep failure never blocks the server */ }
-  const server = net.createServer((sock) => {
+  };
+  walk(dir);
+  return total;
+}
+
+export function startRelayServer(
+  homeDir: string,
+  config: RelayConfig,
+  opts: { log?: (m: string) => void } = {},
+): net.Server {
+  const log = opts.log ?? ((m: string) => console.error(m));
+  const quotaBytes = (config.quota_mb ?? 64) * 1024 * 1024;
+  const ackCapBytes = (config.ack_cap_mb ?? 1) * 1024 * 1024;
+  const ttlMs = (config.ttl_days ?? 7) * 24 * 3600 * 1000;
+  const tokenToDevice = new Map<string, string>();
+  for (const [dev, tok] of Object.entries(config.devices ?? {})) tokenToDevice.set(tok, dev);
+
+  // xiaoc implementation-round wound① fix: exact in-memory byte accounting — the relay
+  // is the ONLY writer, so every delta is known exactly (put +n, ack -n, sweep -n);
+  // per-PUT full-tree walks were a DoS amplifier (vandal small-file floods made each
+  // quota check pricier). initialized once by scan, exact thereafter (event-loop race-free).
+  const byteLedger = new Map<string, { data: number; ack: number }>();
+  const ledgerOf = (dev: string): { data: number; ack: number } => {
+    let l = byteLedger.get(dev);
+    if (!l) { l = { data: 0, ack: 0 }; byteLedger.set(dev, l); }
+    return l;
+  };
+  const channelOf = (filename: string, declared?: unknown): 'ack' | 'data' => {
+    // xiaoc implementation-round kill② fix: the ack exemption was a VACUUM MECHANISM —
+    // ctl/ack/ rides INSIDE wire-batch frames, never in mailbox filenames, so path-sniffing
+    // never fired (a signed design sitting in the code as decoration — the mechanism-
+    // exists-but-never-ignites family). the transport layer now carries an explicit
+    // channel field; a lying sender can mislabel at vandalism-grade bounded by the ack
+    // cap (write-side openness is the signed residual either way).
+    void filename;
+    return declared === 'ack' ? 'ack' : 'data';
+  };
+  {
+    const root = path.join(homeDir, 'mailbox');
+    let devs: string[] = [];
+    try { devs = fs.readdirSync(root); } catch { /* empty start */ }
+    for (const dev of devs) {
+      const base = mailboxDir(homeDir, dev);
+      const walk = (d: string): void => {
+        let entries: fs.Dirent[];
+        try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+        for (const e of entries) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) { walk(p); continue; }
+          if (!e.isFile() || e.name.includes('.tmp-')) continue;
+          try { ledgerOf(dev).data += fs.statSync(p).size; } catch { /* vanished */ }
+        }
+      };
+      walk(base);
+    }
+  }
+
+  // TTL sweep — expiry is loud and safe exactly because the sender retains the bytes
+  const sweep = (): void => {
+    const root = path.join(homeDir, 'mailbox');
+    let devices: string[] = [];
+    try { devices = fs.readdirSync(root); } catch { return; }
+    const now = Date.now();
+    for (const dev of devices) {
+      const walk = (d: string): void => {
+        let entries: fs.Dirent[];
+        try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+        for (const e of entries) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) { walk(p); continue; }
+          if (!e.isFile()) continue;
+          try {
+            const st = fs.statSync(p);
+            // tmp orphans (interrupted puts): invisible to list/ack but real bytes — short-TTL reaped
+            if (e.name.includes('.tmp-') && now - st.mtimeMs > 3600_000) {
+              fs.unlinkSync(p);
+              log(`mns-relay: tmp orphan reaped ${dev}/${e.name} — interrupted-put debris, never deliverable mail`);
+              continue;
+            }
+            if (!e.name.includes('.tmp-') && now - st.mtimeMs > ttlMs) {
+              const l = ledgerOf(dev);
+              l.data = Math.max(0, l.data - st.size);
+              fs.unlinkSync(p);
+              log(`mns-relay: TTL expired ${dev}/${path.relative(mailboxDir(homeDir, dev), p)} — undelivered mail reaped (sender retention holds the bytes; losslessness is not ours to break)`);
+            }
+          } catch { /* next sweep */ }
+        }
+      };
+      walk(mailboxDir(homeDir, dev));
+    }
+  };
+  const sweepTimer = setInterval(sweep, 3600_000);
+  sweepTimer.unref();
+
+  const respond = (sock: net.Socket, obj: Record<string, unknown>, payload?: Buffer): void => {
+    const h = Buffer.from(JSON.stringify(obj), 'utf8');
+    const len = Buffer.alloc(4);
+    len.writeUInt32LE(h.length, 0);
+    sock.write(Buffer.concat([len, h, payload ?? Buffer.alloc(0)]));
+  };
+
+  // xiaoc implementation-round kill(1) fix: pre-auth hardening actually ported this time —
+  // the docstring claimed "ports wholesale" while shipping ZERO of the five-piece family
+  // (a false account worse than a plain bug — this daemon is internet-facing, its threat
+  // weight is a grade ABOVE the LAN cluster-net, not below). the five pieces for real:
+  // (1) token verified AT HEADER ARRIVAL never after payload buffering (2) pre-auth byte
+  // budget 64KB total (3) concurrent connection cap 32 (4) socket timeout (already present)
+  // (5) payload cap (already present).
+  const PREAUTH_BUDGET = 64 * 1024;
+  const MAX_CONNECTIONS = 32;
+  let activeConnections = 0;
+
+  const handler = (sock: net.Socket): void => {
     if (activeConnections >= MAX_CONNECTIONS) {
-      console.error('cluster-net: REJECTED connection — concurrent connection cap reached (flood insurance)');
       sock.destroy();
+      log('mns-relay: connection refused — concurrent cap 32 reached (hardening: internet-facing daemons do not get unbounded connection state)');
       return;
     }
-    activeConnections++;
-    sock.on('close', () => { activeConnections--; });
+    activeConnections += 1;
+    sock.on('close', () => { activeConnections -= 1; });
     sock.setTimeout(SOCKET_TIMEOUT_MS);
-    sock.on('timeout', () => {
-      console.error('cluster-net: connection destroyed — 30s without completion (slow-drip insurance, never silent)');
-      sock.destroy();
-    });
     let buf = Buffer.alloc(0);
-    let authed: { header: WireHeader } | null = null;
-    let rejected = false;
-    const fail = (why: string): void => {
-      if (rejected) return;
-      rejected = true;
-      console.error(`cluster-net: REJECTED — ${why}; never silent`);
-      sock.destroy();
+    let preAuthBytes = 0;
+    let state: { header: Record<string, unknown>; headerLen: number } | null = null;
+    const fail = (msg: string): void => {
+      // flush-then-FIN, never write+destroy: an immediate destroy() can discard the
+      // refusal frame and leave the peer hanging without even a close event (observed
+      // on Windows — the honest failure must REACH the caller, not just happen locally)
+      try {
+        const h = Buffer.from(JSON.stringify({ ok: false, error: msg }), 'utf8');
+        const len = Buffer.alloc(4);
+        len.writeUInt32LE(h.length, 0);
+        sock.end(Buffer.concat([len, h]));
+      } catch { /* dying anyway */ }
+      log(`mns-relay: connection refused/destroyed — ${msg}`);
     };
-    sock.on('data', (c: Buffer) => {
-      if (rejected) return;
-      buf = Buffer.concat([buf, c]);
-      if (!authed) {
-        if (buf.length > PREAUTH_BUDGET) { fail(`pre-auth byte budget ${PREAUTH_BUDGET} exceeded — no verified header inside the allowance`); return; }
+    sock.on('data', (chunk) => {
+      const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (!state || !state.header._authed) {
+        preAuthBytes += piece.length;
+        if (preAuthBytes > PREAUTH_BUDGET) return fail('pre-auth byte budget exceeded — unauthenticated connections do not get megabytes of buffering');
+      }
+      buf = Buffer.concat([buf, piece]);
+      if (!state) {
         if (buf.length < 4) return;
         const hlen = buf.readUInt32LE(0);
-        if (hlen > HEADER_CAP) { fail(`header length ${hlen} exceeds cap ${HEADER_CAP} — malformed or hostile framing`); return; }
+        if (hlen > HEADER_CAP) return fail(`header overshoot ${hlen}>${HEADER_CAP} — pre-auth budgets are doctrine`);
         if (buf.length < 4 + hlen) return;
         try {
-          const header = JSON.parse(buf.subarray(4, 4 + hlen).toString('utf8')) as WireHeader;
-          const registry = loadClusterPeers(homeDir);
-          const peer = registry.peers.find((p) => p.peer_device_id === header.device_id);
-          if (!peer) { fail(`batch from unpaired device '${header.device_id}' — pairing is the admission ceremony, not network reachability`); return; }
-          if (!verifyHandshake(peer.pairing_secret_b64, header.device_id, header.ts, header.proof)) { fail(`HMAC handshake failed from '${header.device_id}' (wrong secret or stale timestamp)`); return; }
-          if (typeof header.size !== 'number' || header.size < 0 || header.size > PAYLOAD_CAP) { fail(`declared payload size ${header.size} outside cap ${PAYLOAD_CAP}`); return; }
-          if (!/^[\w\.-]+$/.test(header.filename) || header.filename.includes('..')) { fail(`hostile filename from '${header.device_id}'`); return; }
-          authed = { header };
-          buf = buf.subarray(4 + hlen);
-        } catch (err) {
-          fail(`header parse error: ${(err as Error).message}`);
+          state = { header: JSON.parse(buf.subarray(4, 4 + hlen).toString('utf8')), headerLen: 4 + hlen };
+        } catch { return fail('malformed header json'); }
+        // (1) token verification AT HEADER ARRIVAL — before one payload byte is buffered
+        const asDevice = tokenToDevice.get(String(state.header.token ?? ''));
+        if (!asDevice) return fail('unknown token — destroyed at header arrival, never after payload buffering');
+        state.header._authed = asDevice;
+        const need = state.header.op === 'put' ? Number(state.header.size ?? -1) : 0;
+        if (state.header.op === 'put' && (need < 0 || need > PAYLOAD_CAP)) return fail(`payload size invalid/capped ${need}`);
+        state.header._need = need;
+      }
+      const need = Number(state.header._need ?? 0);
+      if (buf.length < state.headerLen + need) return;
+      const payload = Buffer.from(buf.subarray(state.headerLen, state.headerLen + need));
+      buf = buf.subarray(state.headerLen + need);
+      const h = state.header;
+      state = null;
+
+      const op = String(h.op ?? '');
+      const asDevice = String(h._authed);
+
+      if (op === 'put') {
+        const target = String(h.target_device ?? '');
+        const filename = String(h.filename ?? '');
+        if (!target || !config.devices[target]) return fail('unknown target device');
+        if (!safeName(filename)) return fail('filename refuses traversal shapes — loudly');
+        // xiaoc implementation-round kill(3) fix: sender-prefix enforcement — the tmp+rename
+        // replacement semantics otherwise let a vandal overwrite ANOTHER sender's in-flight
+        // mail by spoofing its prefix. zero-cost containment inside the signed write-side residual.
+        if (!filename.startsWith(asDevice + '/')) return fail(`filename must carry the sender's own prefix (${asDevice}/…) — cross-sender overwrite is refused at the door`);
+        const channel = channelOf(filename, h.channel);
+        const l = ledgerOf(target);
+        if (channel === 'data' && l.data + payload.length > quotaBytes) {
+          respond(sock, { ok: false, error: 'mailbox-quota-full', quota_full: true });
+          log(`mns-relay: PUT refused for ${target} — data quota full (${(l.data / 1048576).toFixed(1)}MB/${(quotaBytes / 1048576).toFixed(0)}MB); sender retention keeps the bytes, refusal is the honest shape`);
           return;
         }
-      }
-      if (authed && buf.length > authed.header.size) {
-        fail(`payload overshoot: more bytes arrived than the declared ${authed.header.size}`);
-      }
-    });
-    sock.on('end', () => {
-      if (rejected || !authed) return;
-      try {
-        const { header } = authed;
-        const payload = buf;
-        if (payload.length !== header.size) {
-          console.error(`cluster-net: REJECTED truncated batch from '${header.device_id}' (${payload.length}/${header.size} bytes)`);
+        if (channel === 'ack' && l.ack + payload.length > ackCapBytes) {
+          respond(sock, { ok: false, error: 'ack-cap-full', quota_full: true });
+          log(`mns-relay: ACK-channel PUT refused for ${target} — ack cap full; vandalism-grade not loss-grade (sender retention stands)`);
           return;
         }
-        const dir = inboxDir(homeDir, header.device_id);
-        // xiaoc hunt-s2 round-4: replication batches carry memory content + trust evidence —
-        // the data plane rides the same permission discipline as keys/streams (0o700/0o600),
-        // never the umask default. The egress side got the same treatment in orchestration.ts.
-        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-        // atomic land: tmp+rename — the orchestrator must never read a half-written batch
-        const tmp = path.join(dir, `.landing-${process.pid}-${Date.now()}`);
-        fs.writeFileSync(tmp, payload, { mode: 0o600 });
-        fs.renameSync(tmp, path.join(dir, header.filename));
-      } catch (err) {
-        console.error(`cluster-net: batch handling error: ${(err as Error).message}`);
-      }
-    });
-  });
-  server.listen(port);
-  return server;
-  return server;
-}
-
-/** frame encode: [u32 header-len][header json][payload] */
-function encodeBatch(header: WireHeader, payload: Buffer): Buffer {
-  const h = Buffer.from(JSON.stringify(header), 'utf8');
-  const len = Buffer.alloc(4);
-  len.writeUInt32LE(h.length, 0);
-  return Buffer.concat([len, h, payload]);
-}
-
-function pushFile(host: string, port: number, header: WireHeader, payload: Buffer): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const sock = net.createConnection({ host, port }, () => {
-      sock.end(encodeBatch(header, payload));
-    });
-    sock.on('close', () => resolve());
-    sock.on('error', reject);
-    setTimeout(() => { sock.destroy(); reject(new Error('push timeout')); }, 15000).unref();
-  });
-}
-
-
-/** relay client config at home/relay-client.json (self-hosted-relay-v1 signed v0.3):
- *  {host, port, token, tls_ca?, tls_insecure?} — the token authenticates THIS device's
- *  mailbox access; write-side openness within token holders is the signed residual. */
-interface RelayClientConfig extends RelayEndpoint { token: string }
-
-function loadRelayConfig(homeDir: string): RelayClientConfig | null {
-  try {
-    const raw = JSON.parse(fs.readFileSync(path.join(homeDir, 'relay-client.json'), 'utf8')) as RelayClientConfig;
-    return raw.host && raw.port && raw.token ? raw : null;
-  } catch { return null; }
-}
-
-/** sender-side waterline mirror for relay retirement (signed v0.3 semantics):
- *  an outbox file ferried ONLY through the relay is consumed not on PUT success —
- *  the relay is cache never durability — but when the receiver's ingest evidence
- *  (rep-ack-ledger confirmed offsets) covers every artifact the batch carries. */
-function batchRequirements(filePath: string): Map<string, number> | null {
-  try {
-    const batch = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { frames?: Array<Record<string, unknown>> };
-    const req = new Map<string, number>();
-    for (const f of batch.frames ?? []) {
-      const ap = typeof f.artifact_path === 'string' ? f.artifact_path : null;
-      if (!ap) continue;
-      let need = 0;
-      if (f.op === 'REP_BYTES') need = Number(f.offset ?? 0) + Number(f.len ?? 0);
-      else if (f.op === 'REP_SEAL') need = Number(f.byte_len ?? 0);
-      else if (f.op === 'REP_ANNOUNCE') need = Number(f.declared_len ?? 0);
-      if (need > (req.get(ap) ?? 0)) req.set(ap, need);
-    }
-    return req;
-  } catch { return null; } // unreadable/foreign-shape batch — never retire what we cannot account
-}
-
-/** channel classification for the relay protocol's explicit channel field:
- *  a batch whose frames are ALL ctl/ack artifacts rides the ack channel (exempt from
- *  the data quota — the priority-inversion fix); any mixture is data-honest. */
-function batchChannel(filePath: string): 'ack' | 'data' {
-  try {
-    const batch = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { frames?: Array<Record<string, unknown>> };
-    const frames = batch.frames ?? [];
-    if (frames.length === 0) return 'data';
-    return frames.every((f) => typeof f.artifact_path === 'string' && f.artifact_path.startsWith('ctl/ack/')) ? 'ack' : 'data';
-  } catch { return 'data'; } // unparseable = data-honest (the safe direction for quota honesty)
-}
-
-function waterlineCovers(homeDir: string, peerId: string, req: Map<string, number>): boolean {
-  if (req.size === 0) return false;
-  let lines: string[] = [];
-  try {
-    lines = fs.readFileSync(path.join(homeDir, 'rep-ack-ledger.jsonl'), 'utf8').split('\n').filter((l) => l.trim());
-  } catch { return false; }
-  const water = new Map<string, number>();
-  for (const line of lines) {
-    try {
-      const e = JSON.parse(line) as { receiver_device_id: string; artifact_path: string; confirmed_offset: number };
-      if (e.receiver_device_id !== peerId) continue;
-      if (e.confirmed_offset > (water.get(e.artifact_path) ?? 0)) water.set(e.artifact_path, e.confirmed_offset);
-    } catch { /* ledger torn tail tolerance */ }
-  }
-  for (const [ap, need] of req) {
-    if ((water.get(ap) ?? 0) < need) return false;
-  }
-  return true;
-}
-
-export interface ClusterDaemon {
-  close(): void;
-}
-
-/**
- * the LAN bridge daemon: UDP discovery + outbox ferry. Pairing/orchestration are
- * elsewhere — this process only moves bytes and endpoint hints.
- */
-export function startClusterBridge(
-  homeDir: string,
-  deviceId: string,
-  opts: { tcpPort?: number; udpPort?: number; announce?: boolean; log?: (msg: string) => void } = {},
-): ClusterDaemon {
-  const tcpPort = opts.tcpPort ?? CLUSTER_TCP_PORT;
-  const udpPort = opts.udpPort ?? CLUSTER_UDP_PORT;
-  const log = opts.log ?? ((m: string) => console.error(m));
-  const server = startClusterServer(homeDir, tcpPort);
-
-  // ── UDP discovery: announcements are hints, never authority ──
-  const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-  sock.on('error', () => { /* LAN broadcast may be unavailable — discovery degrades, ferry still works on cached/manual endpoints */ });
-  try {
-    sock.bind(udpPort, () => {
-      try { sock.setBroadcast(true); } catch { /* no broadcast on this interface */ }
-    });
-  } catch { /* degrade silent-ish: logged via sock error path */ }
-  // xiaoc hunt-s2 round-3: plaintext announcements let any LAN host rewrite peer
-  // endpoints (the 'hints never authority' comment was a lie — endpoint overwrite IS
-  // routing authority). Announcements now carry an HMAC proof over the announcement
-  // content keyed by the pairing secret; unproven updates are noise. Honest residual:
-  // a captured announcement replayed within the skew window from an attacker IP still
-  // redirects (the proof is content-bound, not source-bound) — the seen-proof cache
-  // blocks naive instant replay, and every endpoint CHANGE is loud so a redirect war
-  // is visible; full replay immunity would need challenge-response, debt recorded.
-  const seenProofs = new Map<string, number>();
-  const sweepProofs = (): void => {
-    const now = Date.now();
-    for (const [k, t] of seenProofs) if (now - t > 120_000) seenProofs.delete(k);
-  };
-  sock.on('message', (msg, rinfo) => {
-    try {
-      const ann = JSON.parse(msg.toString('utf8')) as { device_id?: string; tcp_port?: number; ts?: number; proof?: string };
-      if (!ann.device_id || ann.device_id === deviceId || typeof ann.tcp_port !== 'number') return;
-      const registry = loadClusterPeers(homeDir);
-      const peer = registry.peers.find((p) => p.peer_device_id === ann.device_id);
-      if (!peer) return;
-      if (typeof ann.ts !== 'number' || typeof ann.proof !== 'string') return; // unsigned announcements are pre-fix legacy or hostile — either way not authority
-      const expectProof = handshakeProof(peer.pairing_secret_b64, `announce:${ann.device_id}:${ann.tcp_port}`, ann.ts);
-      const a = Buffer.from(expectProof); const b = Buffer.from(ann.proof);
-      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-        log(`cluster-net: REJECTED announcement for '${ann.device_id}' — HMAC proof invalid (endpoint hijack attempt or legacy peer); never silent`);
+        const dest = path.join(mailboxDir(homeDir, target), filename);
+        try {
+          fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+          // replacement accounting: an overwrite retires the prior bytes before adding new.
+          // xiaoc closing bookkeeping(1): the prior bytes' channel is unknowable once mixed —
+          // rather than mis-charging forever, same-filename overwrites always retire through
+          // the DATA ledger (the fail-safe direction: never undercount) — documented imprecision
+          try {
+            const prior = fs.statSync(dest).size;
+            l.data = Math.max(0, l.data - prior);
+          } catch { /* no prior */ }
+          const tmp = dest + '.tmp-' + crypto.randomBytes(4).toString('hex');
+          fs.writeFileSync(tmp, payload, { mode: 0o600 });
+          fs.renameSync(tmp, dest); // atomic publication — listers never see half a write
+          l[channel] += payload.length;
+          respond(sock, { ok: true });
+          log(`mns-relay: put ${asDevice} -> ${target}/${filename} (${payload.length}B, channel=${channel})`);
+        } catch (e) {
+          respond(sock, { ok: false, error: `relay-write-failed: ${(e as Error).message}` });
+        }
         return;
       }
-      if (Math.abs(Date.now() - ann.ts) > 120_000) return; // stale — replay window guard
-      sweepProofs();
-      if (seenProofs.has(ann.proof)) return; // replayed verbatim — zero new information, zero effect
-      seenProofs.set(ann.proof, Date.now());
-      const prior = peer.endpoint;
-      updatePeerEndpoint(homeDir, ann.device_id, rinfo.address, ann.tcp_port as number);
-      if (!prior || prior.host !== rinfo.address || prior.port !== ann.tcp_port) {
-        // durable ledger — the loud log above evaporates with the process; alerts consumes
-        // consumption-order lines, never event timestamps (xiaoc hunt-s2 round-3 condition)
-        try {
-          fs.mkdirSync(homeDir, { recursive: true });
-          // birth-cert: replication=never-local-audit-evidence-only; closure=append-only-bounded-by-endpoint-change-frequency; ignition=verified-endpoint-change
-          fs.appendFileSync(path.join(homeDir, 'endpoint-changes.jsonl'), JSON.stringify({ at: new Date().toISOString(), device: ann.device_id, from: prior ? prior.host + ':' + prior.port : null, to: rinfo.address + ':' + ann.tcp_port }) + '\n', { mode: 0o600 });
-        } catch { /* ledger is best-effort; the loud log already fired */ }
-        log(`cluster-net: endpoint for '${ann.device_id}' changed ${prior ? `${prior.host}:${prior.port}` : '(none)'} -> ${rinfo.address}:${ann.tcp_port} — routing authority events are loud (hijack visibility)`);
-      }
-    } catch { /* malformed announcements are noise, never fatal */ }
-  });
-  const announceTimer = opts.announce === false ? null : setInterval(() => {
-    try {
-      // sign the announcement per-peer: each paired peer verifies against its own
-      // pairing secret — one broadcast per peer (small LAN volumes, correctness first)
-      const registryNow = loadClusterPeers(homeDir);
-      const annTs = Date.now();
-      const signedFor = (secretB64: string) => Buffer.from(JSON.stringify({
-        device_id: deviceId,
-        tcp_port: tcpPort,
-        ts: annTs,
-        proof: handshakeProof(secretB64, `announce:${deviceId}:${tcpPort}`, annTs),
-      }));
-      const targets: string[] = [];
-      for (const iface of Object.values(os.networkInterfaces()).flat()) {
-        if (!iface || iface.family !== 'IPv4' || iface.internal) continue;
-        const broadcast = iface.netmask === '255.255.255.0'
-          ? iface.address.split('.').slice(0, 3).join('.') + '.255'
-          : '255.255.255.255';
-        targets.push(broadcast);
-      }
-      // loopback announcement too — same-machine multi-home testing is a first-class citizen
-      targets.push('127.0.0.1');
-      // per-peer signed payloads: every peer verifies against its OWN pairing secret —
-      // one announcement per peer per target (LAN volumes are tiny; correctness first).
-      // an unpaired listener can replay nothing useful: the proof is secret-keyed.
-      for (const peer of registryNow.peers) {
-        const payloadPeer = signedFor(peer.pairing_secret_b64);
-        for (const target of targets) {
-          sock.send(payloadPeer, udpPort, target, () => { /* fire and forget */ });
-        }
-      }
-    } catch { /* announce failure never kills the bridge */ }
-  }, ANNOUNCE_MS);
-  announceTimer?.unref();
 
-  // ── ferry loop: move outbox files to paired peers with known endpoints ──
-  let pushing = false;
-  const ferryTimer = setInterval(() => {
-    if (pushing) return;
-    pushing = true;
-    void (async () => {
-      const registry = loadClusterPeers(homeDir);
-      const relay = loadRelayConfig(homeDir);
-      // relay mailbox poll (signed v0.3): download our own mail, land it into the SAME
-      // federation-ingress the direct transport uses — the orchestrator cannot tell which
-      // transport carried the bytes (the shared-filesystem disguise holds). ack-delete after
-      // the bytes are durable on OUR disk: the durability boundary is the receiver's disk,
-      // identical semantics to a direct push completing.
-      if (relay) {
-        try {
-          const mail = await relayList(relay, relay.token, deviceId);
-          for (const m of mail) {
-            const slash = m.filename.indexOf('/');
-            if (slash <= 0) continue; // foreign-shape name — never ours to ingest
-            const sender = m.filename.slice(0, slash);
-            const base = m.filename.slice(slash + 1);
-            try {
-              const data = await relayGet(relay, relay.token, deviceId, m.filename);
-              if (!data) continue;
-              const destDir = path.join(homeDir, 'federation-ingress', sender);
-              fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
-              const tmp = path.join(destDir, base + '.tmp');
-              const fin = path.join(destDir, base);
-              fs.writeFileSync(tmp, data, { mode: 0o600 });
-              fs.renameSync(tmp, fin);
-              await relayAck(relay, relay.token, deviceId, m.filename);
-              log(`cluster-net: relay mail landed ${m.filename} -> federation-ingress (${data.length}B) — bytes durable, ack-delete consumed the mail`);
-            } catch (err) {
-              log(`cluster-net: relay mail fetch ${m.filename} failed: ${(err as Error).message} — mail retained on relay for next cycle`);
-            }
-          }
-        } catch (err) {
-          log(`cluster-net: relay mailbox poll failed: ${(err as Error).message} — relay is cache; direct transport unaffected`);
-        }
-      }
-      for (const peer of registry.peers) {
-        if (!peer.endpoint && !relay) continue;
-        const dir = outboxDir(homeDir, peer.peer_device_id);
-        let files: string[] = [];
-        try {
-          files = fs.readdirSync(dir).filter((f) => !f.startsWith('.') && !f.endsWith('.relay-pending'));
-        } catch { continue; }
-        // B16 multi-candidate failover ordering: preferred endpoint first, then every
-        // other known candidate (dedup). first success at a NON-preferred candidate
-        // promotes it to preferred via updatePeerEndpoint (loud + persisted — the same
-        // routing-authority ledger discipline as discovery updates). candidates are
-        // cache: worst case is wasted connection attempts, never wrong trust.
-        const ordered: Array<{ host: string; port: number }> = peer.endpoint ? [peer.endpoint] : [];
-        // endpointless peers are relay-only shapes (signed v0.3) — the relay is their
-        // entire reachability; direct candidates simply don't exist
-        for (const c of peer.endpoint_candidates ?? []) {
-          if (!ordered.some((o) => o.host === c.host && o.port === c.port)) ordered.push(c);
-        }
-        for (const f of files) {
-          const fp = path.join(dir, f);
-          const payload = fs.readFileSync(fp);
-          const ts = Date.now();
-          let ferried = false;
-          let lastErr = '';
-          for (const cand of ordered) {
-            try {
-              await pushFile(cand.host, cand.port, {
-                device_id: deviceId,
-                ts,
-                proof: handshakeProof(peer.pairing_secret_b64, deviceId, ts),
-                filename: f,
-                size: payload.length,
-              }, payload);
-              ferried = true;
-              if (!peer.endpoint || cand.host !== peer.endpoint.host || cand.port !== peer.endpoint.port) {
-                updatePeerEndpoint(homeDir, peer.peer_device_id, cand.host, cand.port);
-                log(`cluster-net: failover promoted endpoint for '${peer.peer_device_id}' -> ${cand.host}:${cand.port} (preferred was dead; candidate memory reordered loud)`);
-              }
-              fs.rmSync(fp, { force: true });
-              log(`cluster-net: ferried ${f} -> ${peer.peer_device_id} (${payload.length}B)`);
-              break;
-            } catch (err) {
-              lastErr = (err as Error).message;
-            }
-          }
-          if (!ferried && relay) {
-            // relay fallthrough (signed v0.3): PUT rides the mailbox — but the outbox file
-            // is NOT consumed on PUT success. relay is cache never durability: consumption
-            // binds to the receiver's ingest evidence returning through the ack waterline.
-            const markerPath = fp + '.relay-pending';
-            let pendingAge = Infinity;
-            try { pendingAge = Date.now() - fs.statSync(markerPath).mtimeMs; } catch { /* no marker */ }
-            if (pendingAge < 3600_000) {
-              // already relayed recently — retransmission throttle; duplicates are harmless
-              // but mailbox-filling spam is not free
-            } else {
-              try {
-                const r = await relayPut(relay, relay.token, deviceId, peer.peer_device_id, `${deviceId}/${f}`, payload, batchChannel(fp));
-                if (r.ok) {
-                  fs.writeFileSync(markerPath, JSON.stringify({ at: new Date().toISOString(), target: peer.peer_device_id }), { mode: 0o600 });
-                  log(`cluster-net: relayed ${f} -> ${peer.peer_device_id} mailbox (${payload.length}B) — outbox RETAINED pending ingest evidence (relay is cache, never durability)`);
-                  ferried = true; // relayed — but retention continues below via the marker path
-                } else {
-                  log(`cluster-net: relay PUT refused for ${f} (${r.error ?? 'unknown'})${r.quota_full ? ' — peer mailbox full, loud by design; retention keeps the bytes' : ''}`);
-                }
-              } catch (err) {
-                log(`cluster-net: relay PUT failed for ${f}: ${(err as Error).message} — file retained (retransmission is the safe direction)`);
-              }
-            }
-            // retirement sweep: ingest evidence covering every artifact retires the bytes
-            const req = batchRequirements(fp);
-            if (req && waterlineCovers(homeDir, peer.peer_device_id, req)) {
-              fs.rmSync(fp, { force: true });
-              fs.rmSync(markerPath, { force: true });
-              log(`cluster-net: outbox ${f} RETIRED on ingest evidence — receiver waterline covers every artifact (durability transferred to the receiver, never to the relay)`);
-              ferried = true;
-            }
-          }
-          if (!ferried) {
-            log(`cluster-net: ferry to ${peer.peer_device_id} failed for ${f} on ALL ${ordered.length} candidate(s): ${lastErr} — file retained for next cycle (retransmission is the safe direction)`);
-          }
-        }
-      }
-    })().finally(() => { pushing = false; });
-  }, PUSH_SCAN_MS);
-  ferryTimer.unref();
+      // list/get/ack: token must match the device whose box is touched — per-device isolation
+      const device = String(h.device ?? '');
+      if (device !== asDevice) return fail(`token of '${asDevice}' may not touch mailbox of '${device}' — per-device isolation is the accounting unit`);
 
-  return {
-    close() {
-      if (announceTimer) clearInterval(announceTimer);
-      clearInterval(ferryTimer);
-      try { server.close(); } catch { /* already closed */ }
-      try { sock.close(); } catch { /* already closed */ }
-    },
+      if (op === 'list') {
+        const dir = mailboxDir(homeDir, device);
+        const files: Array<{ filename: string; size: number; at: string }> = [];
+        const walk = (d: string): void => {
+          let entries: fs.Dirent[];
+          try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+          for (const e of entries) {
+            const p = path.join(d, e.name);
+            if (e.isDirectory()) { walk(p); continue; }
+            if (!e.isFile() || e.name.includes('.tmp-')) continue;
+            try {
+              const st = fs.statSync(p);
+              files.push({ filename: path.relative(dir, p).split(path.sep).join('/'), size: st.size, at: st.mtime.toISOString() });
+            } catch { /* vanished mid-list */ }
+          }
+        };
+        walk(dir);
+        respond(sock, { ok: true, files });
+        return;
+      }
+      if (op === 'get') {
+        const filename = String(h.filename ?? '');
+        if (!safeName(filename)) return fail('filename refuses traversal shapes');
+        const fp = path.join(mailboxDir(homeDir, device), filename);
+        try {
+          const data = fs.readFileSync(fp);
+          respond(sock, { ok: true, size: data.length }, data);
+        } catch {
+          respond(sock, { ok: false, error: 'not-found-or-vanished' });
+        }
+        return;
+      }
+      if (op === 'ack') {
+        const filename = String(h.filename ?? '');
+        if (!safeName(filename)) return fail('filename refuses traversal shapes');
+        const fp = path.join(mailboxDir(homeDir, device), filename);
+        try {
+          const st = fs.statSync(fp);
+          const l = ledgerOf(device);
+          l.data = Math.max(0, l.data - st.size);
+          fs.unlinkSync(fp);
+          log(`mns-relay: ack-delete ${device}/${filename} — receiver ingest evidence consumed the mail`);
+        } catch { /* already gone — ack is idempotent */ }
+        respond(sock, { ok: true });
+        return;
+      }
+      return fail(`unknown op '${op}'`);
+    });
+    sock.on('error', () => { /* destroyed */ });
+    sock.on('timeout', () => sock.destroy());
   };
+
+  let server: net.Server;
+  if (config.tls_key && config.tls_cert) {
+    server = tls.createServer({
+      key: fs.readFileSync(config.tls_key),
+      cert: fs.readFileSync(config.tls_cert),
+    }, handler) as unknown as net.Server;
+    log('mns-relay: TLS up — hygiene layer active (never a trust root: artifacts self-authenticate)');
+  } else if (config.allow_insecure_plaintext) {
+    server = net.createServer(handler);
+    log('mns-relay: PLAINTEXT dev mode — loud warning: tokens ride the wire in the clear, this shape is for probes never production');
+  } else {
+    throw new Error('mns-relay refuses to start: TLS required (hygiene so the anti-abuse token survives the wire); pass tls_key/tls_cert or the loud dev flag');
+  }
+  server.listen(config.port);
+  return server;
+}
+
+/** CLI entry: node relay-server.js <homeDir> — config at <homeDir>/relay-config.json */
+if (process.argv[1] && process.argv[1].endsWith('relay-server.js')) {
+  const home = process.argv[2];
+  if (!home) {
+    console.error('usage: mns-relay <homeDir>');
+    process.exit(1);
+  }
+  const config = JSON.parse(fs.readFileSync(path.join(home, 'relay-config.json'), 'utf8')) as RelayConfig;
+  startRelayServer(home, config);
+  console.error(`mns-relay listening on :${config.port} home=${home}`);
 }

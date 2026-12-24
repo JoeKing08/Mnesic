@@ -241,3 +241,88 @@ test('RL-L9 (cross-sender overwrite refused): vandal cannot spoof another sender
     fs.rmSync(relayHome, { recursive: true, force: true });
   }
 });
+
+test('B14 cross-cell (xiaoc impl-r1 kill-1 probe): sealed batch through the REAL relay — lands as opened plaintext, ratchet bites on the relay transport, plaintext-after-sealed rejected+consumed', async () => {
+  const { loadOrCreateDeviceIdentity } = await import('../src/profile/local-offline/crypto-keys.js');
+  const relayHome = mkHome('mns-rlx-srv-');
+  const senderHome = mkHome('mns-rlx-send-');
+  const recvHome = mkHome('mns-rlx-recv-');
+  const secret = Buffer.from('relay-crosscell-secret-32bytes!!').toString('base64');
+  let srv: ReturnType<typeof startRelayServer> | null = null;
+  let bA: { close(): void } | null = null;
+  let bB: { close(): void } | null = null;
+  try {
+    // real device identities — the envelope layer binds recipient/sender device ids,
+    // so the cluster device ids in this probe ARE the identity device ids end to end
+    const idA = loadOrCreateDeviceIdentity(senderHome);
+    const idB = loadOrCreateDeviceIdentity(recvHome);
+    fs.writeFileSync(path.join(relayHome, 'relay-config.json'), JSON.stringify({
+      port: 0, allow_insecure_plaintext: true,
+      devices: { [idA.device_id]: 'tok-a', [idB.device_id]: 'tok-b' },
+      quota_mb: 1, ack_cap_mb: 1, ttl_days: 7,
+    }), { mode: 0o600 });
+    srv = startRelayServer(relayHome, JSON.parse(fs.readFileSync(path.join(relayHome, 'relay-config.json'), 'utf8')), { log: () => {} });
+    await new Promise((r) => setTimeout(r, 300));
+    const port = (srv.address() as { port: number }).port;
+
+    writePeer(senderHome, {
+      peer_device_id: idB.device_id, pairing_secret_b64: secret, role: 'member',
+      encryption_public_key_spki_b64: idB.encryption_public_key_spki_b64,
+      endpoint: { host: '127.0.0.1', port: 45991, seen_at: new Date().toISOString() }, // dead — relay carries
+    });
+    relayClientConf(senderHome, port, 'tok-a');
+    writePeer(recvHome, {
+      peer_device_id: idA.device_id, pairing_secret_b64: secret, role: 'member',
+      encryption_public_key_spki_b64: idA.encryption_public_key_spki_b64,
+    });
+    relayClientConf(recvHome, port, 'tok-b');
+
+    const dir = outboxDir(senderHome, idB.device_id);
+    fs.mkdirSync(dir, { recursive: true });
+    const batchFile = path.join(dir, 'batch-sealed-relay.json');
+    fakeBatch(batchFile);
+    const originalBytes = fs.readFileSync(batchFile);
+
+    bA = startClusterBridge(senderHome, idA.device_id, { tcpPort: 0, udpPort: 0, announce: false, log: () => {} });
+    bB = startClusterBridge(recvHome, idB.device_id, { tcpPort: 0, udpPort: 0, announce: false, log: () => {} });
+
+    // ① sealed positive control: lands byte-identical to the ORIGINAL PLAINTEXT — opened
+    //    at the receive pipe, never ciphertext into the orchestrator
+    let landed = false;
+    for (let i = 0; i < 25; i++) {
+      await new Promise((r) => setTimeout(r, 400));
+      if (fs.existsSync(path.join(recvHome, 'federation-ingress', idA.device_id, 'batch-sealed-relay.json'))) { landed = true; break; }
+    }
+    assert.ok(landed, 'sealed batch ferried through the relay and landed');
+    const landedBytes = fs.readFileSync(path.join(recvHome, 'federation-ingress', idA.device_id, 'batch-sealed-relay.json'));
+    assert.deepEqual(landedBytes, originalBytes, 'landed bytes are the OPENED plaintext — relay never saw them, orchestrator never sees ciphertext');
+    assert.ok(!landedBytes.includes('mns_e2e'), 'no envelope material survives into the orchestrator');
+
+    // ② ratchet bit on the RELAY transport — the tooth is not direct-only
+    const ratchetRaw = fs.existsSync(path.join(recvHome, 'cluster-e2e-ratchet.jsonl'))
+      ? fs.readFileSync(path.join(recvHome, 'cluster-e2e-ratchet.jsonl'), 'utf8') : '';
+    assert.ok(ratchetRaw.includes(idA.device_id), 'ratchet bit for the relay-carried peer — downgrade protection binds the peer, not the transport');
+
+    // ③ plaintext-after-sealed through the relay = rejected at the pipe + consumed loud
+    //    (never lands, and the poison does not re-loop forever)
+    fs.unlinkSync(path.join(recvHome, 'federation-ingress', idA.device_id, 'batch-sealed-relay.json'));
+    const { relayPut } = await import('../src/memory/relay-client.js');
+    const plaintext = Buffer.from(JSON.stringify({ v: 1, batch_id: 'downgrade-attempt', frames: [] }), 'utf8');
+    await relayPut({ host: '127.0.0.1', port }, 'tok-a', idA.device_id, idB.device_id, 'batch-plaintext-downgrade.json', plaintext, 'data');
+    let poisoned = false;
+    let consumed = false;
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 400));
+      if (fs.existsSync(path.join(recvHome, 'federation-ingress', idA.device_id, 'batch-plaintext-downgrade.json'))) { poisoned = true; break; }
+      const { relayList } = await import('../src/memory/relay-client.js');
+      const mail = await relayList({ host: '127.0.0.1', port }, 'tok-b', idB.device_id);
+      if (!mail.some((m) => m.filename.endsWith('batch-plaintext-downgrade.json'))) { consumed = true; break; }
+    }
+    assert.ok(!poisoned, 'plaintext-after-sealed NEVER lands through the relay path — the ratchet cannot be routed around');
+    assert.ok(consumed, 'rejected downgrade mail consumed loud — permanent failure shapes do not re-loop');
+  } finally {
+    if (bA) bA.close();
+    if (bB) bB.close();
+    if (srv) srv.close();
+  }
+});

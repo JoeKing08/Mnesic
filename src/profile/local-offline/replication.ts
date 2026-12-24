@@ -180,6 +180,10 @@ export function classifyArtifact(relPath: string): { kind: ArtifactKind; born_se
   // artifacts (one per memory+target — same shape as the manual sibling transport, the
   // pipe is just the carrier); rewrap/ holds immutable per-cycle request broadcasts.
   if (/^keywrap\/.+\.wrap\.json$/.test(relPath)) return { kind: 'key_wrap', born_sealed: true };
+  // B14 part-2: signed one-time-prekey bundles replicate through the same born_sealed
+  // channel — distribution needs no new ceremony, and forgery refusal is import-side
+  // signature verification against pinned device keys (prekey-store.loadPeerBundle)
+  if (/^keywrap\/prekey-bundle\..+\.bundle\.json$/.test(relPath)) return { kind: 'key_wrap', born_sealed: true };
   if (/^rewrap\/.+\.seq\d+\.json$/.test(relPath)) return { kind: 'rewrap_request', born_sealed: true };
   // round-4 federation closure: stream TTL expiry tombstones — signed, immutable-at-birth,
   // peer enforcement is mechanical shredKey. Ciphertext segments classify as append-only
