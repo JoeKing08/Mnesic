@@ -1638,7 +1638,11 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
               // (never guessed). This prefix is what lets extraction attribute facts
               // to subjects instead of fusing every speaker into one "user".
               const speakerWord = e.speaker ?? 'user';
-              const head = `[turn ${e.turn_seq} @ ${e.received_at}]${roleTag} ${speakerWord}${e.verbatim ? '' : ' (digest-only, verbatim never arrived — degraded honestly)'}: `;
+              const fidelityNotes: string[] = [];
+              if (!e.verbatim) fidelityNotes.push('digest-only, verbatim never arrived — degraded honestly');
+              if (e.backfilled) fidelityNotes.push('reconstructed backfill — post-hoc recall, weaker evidence than contemporaneous witness');
+              const fidelityTag = fidelityNotes.length > 0 ? ` (${fidelityNotes.join('; ')})` : '';
+              const head = `[turn ${e.turn_seq} @ ${e.received_at}]${roleTag} ${speakerWord}${fidelityTag}: `;
               const tail = content.ai_reply ? `\n[turn ${e.turn_seq}] assistant: ${content.ai_reply}` : '';
               const full = head + content.user_msg + tail;
               if (chars + full.length <= STREAM_INPUT_CHAR_CAP) {

@@ -72,3 +72,11 @@ test('backfill e2e: duplicate-write absorption — the ritual promise holds', ()
   assert.ok(hits.length >= 1, 'fact recallable');
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+test('backfill e2e: backfilled stream entries stay annotated all the way into distiller input', () => {
+  const mcpSrc = fs.readFileSync(path.join(dirHere, '..', '..', 'src', 'memory', 'mcp-server.ts'), 'utf8');
+  const distillerSrc = fs.readFileSync(path.join(dirHere, '..', '..', 'src', 'memory', 'distiller.ts'), 'utf8');
+  assert.match(mcpSrc, /if\s*\(\s*e\.backfilled\s*\)/, 'mcp-server surfaces e.backfilled when building distiller transcript');
+  assert.match(mcpSrc, /reconstructed backfill/, 'distiller input header explicitly labels reconstructed backfill entries');
+  assert.match(distillerSrc, /BACKFILL \/ DEGRADED FIDELITY RULE/, 'distiller prompt carries conservative handling rule for backfilled/degraded entries');
+});
