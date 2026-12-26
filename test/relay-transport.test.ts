@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { startRelayServer } from '../src/memory/relay-server.js';
 import { startClusterBridge, outboxDir } from '../src/memory/cluster-net.js';
+import { ingestAcks } from '../src/profile/local-offline/replication.js';
 
 function mkHome(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -96,8 +97,16 @@ test('RL-L1+L6 (positive control + failover integration): direct dead + relay al
     assert.ok(fs.existsSync(batchFile + '.relay-pending'), 'relay-pending marker tracks the in-flight bytes');
 
     // RL-L7: retirement only after waterline covers every artifact
-    fs.writeFileSync(path.join(senderHome, 'rep-ack-ledger.jsonl'),
-      JSON.stringify({ receiver_device_id: 'dev-b', artifact_path: 'spaces/bank/history/committed/ns1/shard.jsonl', confirmed_offset: 42 }) + '\n');
+    ingestAcks(senderHome, [{
+      op: 'REP_ACK',
+      receiver_device_id: 'dev-b',
+      artifact_path: 'spaces/bank/history/committed/ns1/shard.jsonl',
+      confirmed_offset: 42,
+      bytes_sha256: '0'.repeat(64),
+      at: new Date().toISOString(),
+      signature_b64: 'fixture-witness',
+      instance_cert: { fixture: true },
+    }], { verifyWitness: () => true });
     for (let i = 0; i < 15; i++) {
       await new Promise((r) => setTimeout(r, 400));
       if (!fs.existsSync(batchFile)) break;

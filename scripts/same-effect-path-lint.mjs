@@ -52,8 +52,8 @@ const REGISTRY = [
     gate: 'verifyAckWitness',
     gateHome: 'src/profile/local-offline/replication.ts',
     rawReadPatterns: [/ctl\/ack\//, /rep-ack-ledger/],
-    exempt: ['src/profile/local-offline/orchestration.ts'],
-    exemptReason: 'orchestrator routes through drainCtlInbox whose verifyWitness IS verifyAckWitness — downstream of the gate by construction',
+    exempt: ['src/profile/local-offline/orchestration.ts', 'src/memory/cluster-net.ts', 'src/memory/relay-server.ts'],
+    exemptReason: 'orchestrator routes through drainCtlInbox whose verifyWitness IS verifyAckWitness — downstream of the gate by construction; cluster-net/relay-server are transport carriers (channel classification only, ack retirement gated via loadAckLedger)',
   },
   {
     id: 'delegation-certificate',
@@ -97,6 +97,8 @@ export const EXEMPTION_SCARS = [
   { file: 'src/memory/bank.ts', reason: 'wave-B relocation export — byte-preserving transport carrier: artifact bytes hauled verbatim for cross-space custody transfer, never consumed at the read site; ALL trust semantics verification lands in MemoryBank.relocationProofOverride (bank.ts) cryptographic walk — exemption without pointer is indulgence without parish', expires_if: null },
   { file: 'src/memory/relocate.ts', reason: 'wave-B relocation ceremony — same transport-carrier nature as bank.ts export path: bytes moved house, semantics never consumed at the read site; verification lands in MemoryBank.relocationProofOverride (bank.ts)', expires_if: null },
   { file: 'src/profile/local-offline/orchestration.ts', reason: 'downstream of gate by construction — verifyWitness IS verifyAckWitness', expires_if: null },
+  { file: 'src/memory/cluster-net.ts', reason: 'transport ferry — classifies wire channel (\'ack\' | \'data\') by ctl/ack/ path prefix for relay quota routing; outbox retirement reads ack waterlines exclusively through loadAckLedger() (hash-chain verified, fail-closed on corruption)', expires_if: null },
+  { file: 'src/memory/relay-server.ts', reason: 'transport relay — holds no keys and reads no ctl/ack/ artifacts; routes solely on explicit wire channel field (\'ack\' | \'data\') for separate mailbox quota', expires_if: null },
 ];
 
 function walk(dir, out = []) {

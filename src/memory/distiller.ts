@@ -23,11 +23,18 @@ import { MemoryBank, MemoryEntry } from './bank.js';
 import { sha256Hex } from '../core/canonical.js';
 import { rankForInput, tokenize } from './retrieval.js';
 import { SlidingWindowRedactor } from '../profile/local-offline/redaction.js';
+import {
+  CanonicalEventStream,
+  EvidenceAnchor,
+  formatEventsForDistiller,
+  sortStreamsChronologically,
+  verifyEvidenceAnchor,
+} from './event-ir.js';
 
 /** just below the critical recall floor (850) — batch-inferred importance must never ride it */
 export const DISTILLER_IMPORTANCE_CAP = 849;
 
-export interface DistilledCandidate {
+export interface DistilledCandidate extends EvidenceAnchor {
   content: string;
   category: string;
   importance: number;
@@ -168,6 +175,14 @@ async function callExtractionEndpoint(transcript: string, contextMemories: Array
         ...((c as { action?: unknown }).action === 'update' || (c as { action?: unknown }).action === 'close'
           ? { action: (c as { action: 'update' | 'close' }).action, target_id: typeof (c as { target_id?: unknown }).target_id === 'string' ? (c as { target_id: string }).target_id : undefined }
           : {}),
+        ...((c as { evidence_mode?: unknown }).evidence_mode === 'direct' || (c as { evidence_mode?: unknown }).evidence_mode === 'proposal_ratification'
+          ? { evidence_mode: (c as { evidence_mode: 'direct' | 'proposal_ratification' }).evidence_mode }
+          : {}),
+        ...(typeof c.evidence_event_id === 'string' ? { evidence_event_id: c.evidence_event_id } : {}),
+        ...(typeof c.proposal_event_id === 'string' ? { proposal_event_id: c.proposal_event_id } : {}),
+        ...(typeof c.human_quote === 'string' ? { human_quote: c.human_quote } : {}),
+        ...(typeof c.ai_proposal_quote === 'string' ? { ai_proposal_quote: c.ai_proposal_quote } : {}),
+        ...(typeof c.human_ratification_quote === 'string' ? { human_ratification_quote: c.human_ratification_quote } : {}),
       });
     }
     return { status: candidates.length > 0 ? 'ok' : 'empty', candidates };
@@ -259,6 +274,10 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
    *  distillations; in practice one host distills once and the products propagate, so
    *  the permutation case is the rare edge, honestly documented never silently assumed. */
   memoryIdSeed?: string;
+  /** Optional custom extractor seam (used by event-stream distillation and offline tests). */
+  extractor?: (transcript: string, contextMemories: Array<{ memory_id: string; content: string }>) => Promise<{ status: DistillResult['extraction_status']; candidates: DistilledCandidate[] }>;
+  /** Optional mechanical evidence-anchor filter executed before any bank mutation. */
+  candidateVerifier?: (candidate: DistilledCandidate) => { valid: boolean; reason?: string };
 } = {}): Promise<DistillResult> {
   const importanceCap = typeof options.importanceCap === 'number' ? options.importanceCap : DISTILLER_IMPORTANCE_CAP;
   const result: DistillResult = { candidates: 0, written: [], updated: [], skipped_duplicates: [], closed: [], rejected: [], extraction_status: 'empty' };
@@ -276,9 +295,25 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
   const contextMemories = rankForInput(bank.scan({}), capped, { topK: 8, minScore: 0.02 })
     .filter((hit) => hit.entry.content)
     .map((hit) => ({ memory_id: hit.entry.memory_id, content: (hit.entry.content as string).slice(0, 200) }));
-  const { status, candidates } = await callExtractionEndpoint(capped, contextMemories);
+  const { status, candidates: rawCandidates } = options.extractor
+    ? await options.extractor(capped, contextMemories)
+    : await callExtractionEndpoint(capped, contextMemories);
   result.extraction_status = status;
-  result.candidates = candidates.length;
+  result.candidates = rawCandidates.length;
+  const candidates: DistilledCandidate[] = [];
+  for (const c of rawCandidates) {
+    if (options.candidateVerifier) {
+      const verdict = options.candidateVerifier(c);
+      if (!verdict.valid) {
+        result.rejected.push({
+          content: (c.content || c.target_id || '').slice(0, 60),
+          reason: `evidence-anchor rejected: ${verdict.reason ?? 'unverified quote'}`,
+        });
+        continue;
+      }
+    }
+    candidates.push(c);
+  }
   // round-9 xiaoc HIGH-2: memory content is encrypted BEFORE commit, so the redaction layer
   // structurally cannot see inside it — the "secrets never enter the store" red line was pure
   // prompt discipline with zero mechanism on this path. This is the mechanism: extracted
@@ -544,4 +579,52 @@ export function transcriptFromHookPayload(rawStdin: string, tailLines = 80): str
   } catch {
     return null;
   }
+}
+
+/**
+ * Distill a single CanonicalEventStream with speaker-isolated formatting and mechanical
+ * evidence-anchor verification (direct human quote or bounded AI proposal + human ratification).
+ */
+export async function distillEventStream(
+  bank: MemoryBank,
+  stream: CanonicalEventStream,
+  options: Omit<NonNullable<Parameters<typeof distillTranscript>[2]>, 'candidateVerifier'> & {
+    readonly requireEvidenceAnchor?: boolean;
+    readonly maxProposalWindow?: number;
+  } = {},
+): Promise<DistillResult> {
+  const transcript = formatEventsForDistiller(stream);
+  const requireAnchor = options.requireEvidenceAnchor !== false;
+  const originTags = [
+    ...(options.originTags ?? []),
+    `ingest:${stream.source}`,
+    ...(stream.completeness === 'incomplete' ? ['ingest:incomplete'] : []),
+  ];
+  return distillTranscript(bank, transcript, {
+    ...options,
+    originTags,
+    memoryIdSeed: options.memoryIdSeed ?? `ingest:${stream.source}:${stream.session_id}`,
+    candidateVerifier: requireAnchor
+      ? (candidate) => verifyEvidenceAnchor(candidate, stream.events, { maxProposalWindow: options.maxProposalWindow })
+      : undefined,
+  });
+}
+
+/**
+ * Distill multiple CanonicalEventStreams in ascending chronological order (`session_ts`)
+ * so later decisions naturally inform retrieval-augmented extraction context without
+ * blindly overriding bitemporal conflict discipline.
+ */
+export async function distillEventStreams(
+  bank: MemoryBank,
+  streams: readonly CanonicalEventStream[],
+  options: Parameters<typeof distillEventStream>[2] = {},
+): Promise<Array<{ session_id: string; source: string; result: DistillResult }>> {
+  const ordered = sortStreamsChronologically(streams);
+  const out: Array<{ session_id: string; source: string; result: DistillResult }> = [];
+  for (const stream of ordered) {
+    const result = await distillEventStream(bank, stream, options);
+    out.push({ session_id: stream.session_id, source: stream.source, result });
+  }
+  return out;
 }

@@ -25,6 +25,7 @@ const ROUTES: Record<string, { target: string; desc: string }> = {
   attest: { target: path.join(here, 'memory-attest.js'), desc: '人证仪式 CLI' },
   'delegate-init': { target: path.join(here, 'delegate-init.js'), desc: '委派证书铸造' },
   chain: { target: path.join(here, 'remote-chain.js'), desc: '远程链路一键拉起（mcp-http+隧道+接线指引）' },
+  ingest: { target: path.join(here, 'mns-ingest.js'), desc: '批量旧会话收编（Event IR + 验证门 + 离线提炼）' },
 };
 
 const verb = process.argv[2];

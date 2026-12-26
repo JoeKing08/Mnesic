@@ -27,6 +27,7 @@ import { loadClusterPeers, updatePeerEndpoint, verifyHandshake, handshakeProof }
 import { relayPut, relayList, relayGet, relayAck, type RelayEndpoint } from './relay-client.js';
 import { sealEnvelope, openEnvelope, isEnvelope, EnvelopeOpenError } from './envelope.js';
 import { loadOrCreateDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
+import { loadAckLedger } from '../profile/local-offline/replication.js';
 
 export const CLUSTER_UDP_PORT = 47823;
 export const CLUSTER_TCP_PORT = 47824;
@@ -297,20 +298,10 @@ function batchChannel(filePath: string): 'ack' | 'data' {
 
 function waterlineCovers(homeDir: string, peerId: string, req: Map<string, number>): boolean {
   if (req.size === 0) return false;
-  let lines: string[] = [];
-  try {
-    lines = fs.readFileSync(path.join(homeDir, 'rep-ack-ledger.jsonl'), 'utf8').split('\n').filter((l) => l.trim());
-  } catch { return false; }
-  const water = new Map<string, number>();
-  for (const line of lines) {
-    try {
-      const e = JSON.parse(line) as { receiver_device_id: string; artifact_path: string; confirmed_offset: number };
-      if (e.receiver_device_id !== peerId) continue;
-      if (e.confirmed_offset > (water.get(e.artifact_path) ?? 0)) water.set(e.artifact_path, e.confirmed_offset);
-    } catch { /* ledger torn tail tolerance */ }
-  }
+  const { latest, corrupt } = loadAckLedger(homeDir);
+  if (corrupt) return false;
   for (const [ap, need] of req) {
-    if ((water.get(ap) ?? 0) < need) return false;
+    if ((latest.get(`${peerId}|${ap}`) ?? 0) < need) return false;
   }
   return true;
 }

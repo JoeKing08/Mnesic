@@ -190,6 +190,7 @@ function loadUsedByMe(homeDir: string, peerDeviceId: string): Set<string> {
 
 export function markPrekeyUsed(homeDir: string, peerDeviceId: string, prekeyId: string): void {
   ensureDirs(homeDir);
+  // birth-cert: replication=never-replicated (device-local sender prekey-selection cache); closure=bounded by peer prekey bundle rotation (receiver consumed-ledger arbitrates collisions); ignition=sender ECIES keywrap (markPrekeyUsed)
   fs.appendFileSync(path.join(usedDir(homeDir), `${peerDeviceId}.jsonl`), prekeyId + '\n', { mode: 0o600 });
 }
 
