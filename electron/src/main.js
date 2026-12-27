@@ -42,6 +42,7 @@ const cli = {
   mcpServer() { return path.join(DIST, 'mcp-server.js'); },
   memorySync() { return path.join(DIST, 'memory-sync.js'); },
   mnsIngest() { return path.join(DIST, 'mns-ingest.js'); },
+  delegateInit() { return path.join(DIST, 'delegate-init.js'); },
 };
 
 let mainWindow = null;
@@ -275,6 +276,13 @@ ipcMain.handle('ingest:run', (_e, extraArgs) => new Promise((resolve) => {
 ipcMain.handle('home:path', () => homeDir());
 ipcMain.handle('home:exists', () => fs.existsSync(homeDir()));
 ipcMain.handle('remote:initialized', () => fs.existsSync(path.join(homeDir(), 'delegate', 'remote-mcp-default-cert.json')));
+ipcMain.handle('delegate:initialized', () => fs.existsSync(path.join(homeDir(), 'delegate', 'delegate-cert.json')));
+ipcMain.handle('delegate:init', () => new Promise((resolve) => {
+  const args = [cli.delegateInit(), '--home', homeDir()];
+  execFile(resolveNode(), args, { timeout: 60000 }, (err, stdout, stderr) => {
+    resolve({ ok: !err, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), code: err && typeof err.code === 'number' ? err.code : 0 });
+  });
+}));
 
 // pin-file orchestration: the renderer pastes peer identity JSON; main writes it to a
 // temp file and runs the CLI contract — the GUI never parses or re-implements pinning

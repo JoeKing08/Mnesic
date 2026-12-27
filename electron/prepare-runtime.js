@@ -9,7 +9,11 @@ fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 
 // compiled mns — the whole dist tree (cross-imports span core/profile/memory)
-fs.cpSync(path.join(__dirname, '..', 'dist'), path.join(out, 'dist'), { recursive: true });
+const rootDist = path.join(__dirname, '..', 'dist');
+if (!fs.existsSync(path.join(rootDist, 'src', 'memory', 'memory-sync.js'))) {
+  throw new Error('Root dist/src/memory/memory-sync.js missing — run `npm run build` in the repository root before packaging Electron.');
+}
+fs.cpSync(rootDist, path.join(out, 'dist'), { recursive: true });
 
 // skill discipline single-source — skill-service.js resolves ../../../skills/mns/SKILL.md relative to dist/src/memory/
 fs.cpSync(path.join(__dirname, '..', 'skills'), path.join(out, 'skills'), { recursive: true });
@@ -32,12 +36,12 @@ if (fs.existsSync(localCf)) {
 } else {
   const { execFileSync } = require('node:child_process');
   execFileSync('powershell', ['-NoProfile', '-Command',
-    `Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/download/$\{CLOUDFLARED_VERSION}/cloudflared-windows-amd64.exe" -OutFile "$\{cfTarget}"`], { stdio: 'inherit' });
+    `Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-windows-amd64.exe" -OutFile "${cfTarget}"`], { stdio: 'inherit' });
 }
 const actualSha = require('node:crypto').createHash('sha256').update(fs.readFileSync(cfTarget)).digest('hex');
 if (actualSha !== CLOUDFLARED_SHA256) {
   fs.rmSync(cfTarget, { force: true });
-  throw new Error(`cloudflared sha256 mismatch — REFUSING to bundle a supply-chain-suspect binary (got $\{actualSha})`);
+  throw new Error(`cloudflared sha256 mismatch — REFUSING to bundle a supply-chain-suspect binary (got ${actualSha})`);
 }
 console.log('cloudflared pinned binary verified + staged');
 

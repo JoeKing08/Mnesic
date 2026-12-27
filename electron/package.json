@@ -6,6 +6,7 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
+    "predist": "node prepare-runtime.js",
     "dist": "electron-builder --win msi"
   },
   "devDependencies": {

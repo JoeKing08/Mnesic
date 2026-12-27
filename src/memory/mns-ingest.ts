@@ -19,6 +19,12 @@ import { distillEventStreams } from './distiller.js';
 import { CanonicalEventStream, CommittedBeaconRecord, EVENT_IR_SCHEMA } from './event-ir.js';
 import { StreamStore } from './stream-store.js';
 import {
+  archiveStreamsToStore,
+  loadIngestBatches,
+  recordIngestBatchCommit,
+  undoIngestBatch,
+} from './ingest-stage.js';
+import {
   formatIngestionPreview,
   ingestLocalFile,
   ingestPublicUrl,
@@ -35,18 +41,7 @@ interface DistillConfig {
   updated_at: string;
 }
 
-interface IngestBatchRecord {
-  batch_id: string;
-  created_at: string;
-  target: string;
-  source_files?: string[];
-  written_ids: string[];
-  rejected_count: number;
-  undone_at: string | null;
-}
-
 const DISTILL_CONFIG_FILE = 'distill-config.json';
-const INGEST_BATCHES_FILE = 'ingest-batches.json';
 const INGEST_CURSOR_FILE = 'ingest-cursor.json';
 
 function loadDistillConfig(homeDir: string): DistillConfig | null {
@@ -64,24 +59,6 @@ function saveDistillConfig(homeDir: string, cfg: DistillConfig): void {
   const p = path.join(homeDir, DISTILL_CONFIG_FILE);
   // birth-cert: replication=local-volatile-config; closure=single-file-per-home; ignition=operator-distiller-config
   fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
-}
-
-function loadBatches(homeDir: string): IngestBatchRecord[] {
-  const p = path.join(homeDir, INGEST_BATCHES_FILE);
-  if (!fs.existsSync(p)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
-    return Array.isArray(parsed) ? (parsed as IngestBatchRecord[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveBatches(homeDir: string, batches: IngestBatchRecord[]): void {
-  fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
-  const p = path.join(homeDir, INGEST_BATCHES_FILE);
-  // birth-cert: replication=local-volatile-cache; closure=bounded-by-operator-ingest-batches; ignition=operator-ingest-distill
-  fs.writeFileSync(p, JSON.stringify(batches, null, 2) + '\n', { mode: 0o600 });
 }
 
 function loadCursor(homeDir: string): Record<string, string> {
@@ -114,13 +91,14 @@ function applyDistillConfigToEnv(homeDir: string): boolean {
 function usage(): void {
   console.log([
     'Usage:',
-    '  mns ingest <file-or-dir-or-url> [--home <dir>] [--confirm] [--distill] [--force] [--allow-single-sided] [--sql <select> --role-col <col> --text-col <col>]',
+    '  mns ingest <file-or-dir-or-url> [--home <dir>] [--confirm] [--archive-stream] [--distill] [--force] [--allow-single-sided] [--sql <select> --role-col <col> --text-col <col>]',
     '  mns ingest config [--home <dir>] [--url <url>] [--model <model>] [--key <key>] [--show] [--test]',
     '  mns ingest batches [--home <dir>] [--json]',
     '  mns ingest undo <batch_id> [--home <dir>]',
     '',
     '  --home <dir>          Mnesic home directory (default ~/.mns)',
     '  --confirm             Confirm new format fingerprints and persist to recipe cache',
+    '  --archive-stream      Mechanically encrypt & archive cleaned turns into permanent StreamStore (zero LLM)',
     '  --distill             Run chronological offline distillation into the memory bank',
     '  --force               Re-scan files even if unchanged in the incremental cursor',
     '  --allow-single-sided  Allow single-sided partial exports without tripping canary',
@@ -150,7 +128,7 @@ function loadCommittedBeacons(homeDir: string): Map<string, CommittedBeaconRecor
   try {
     const store = new StreamStore(homeDir);
     for (const entry of store.scanAll()) {
-      if (!entry.beacon || entry.beacon.endsWith('--collision')) continue;
+      if (!entry.beacon || entry.beacon.endsWith('--collision') || entry.beacon.startsWith('ingest-')) continue;
       const key = `${entry.beacon}#${entry.turn_seq}`;
       const prev = map.get(key);
       if (!prev || (entry.verbatim === true && entry.backfilled !== true)) {
@@ -241,7 +219,7 @@ async function handleConfig(args: string[], homeDir: string): Promise<void> {
 }
 
 function handleBatches(args: string[], homeDir: string): void {
-  const batches = loadBatches(homeDir).slice().reverse();
+  const batches = loadIngestBatches(homeDir).slice().reverse();
   if (args.includes('--json')) {
     console.log(JSON.stringify(batches, null, 2));
     return;
@@ -252,7 +230,9 @@ function handleBatches(args: string[], homeDir: string): void {
   }
   for (const b of batches) {
     const status = b.undone_at ? `UNDONE@${b.undone_at}` : 'ACTIVE';
-    console.log(`${b.batch_id} | ${status} | ${b.written_ids.length} written | ${b.created_at} | ${b.target}`);
+    const archCount = b.archived_beacons?.length ?? 0;
+    const archPart = archCount > 0 ? `, ${archCount} archived` : '';
+    console.log(`${b.batch_id} | ${status} | ${b.written_ids.length} written${archPart} | ${b.created_at} | ${b.target}`);
   }
 }
 
@@ -261,38 +241,12 @@ function handleUndo(batchId: string | undefined, homeDir: string): void {
     console.error('mns ingest undo: missing <batch_id>');
     process.exit(1);
   }
-  const batches = loadBatches(homeDir);
-  const rec = batches.find((b) => b.batch_id === batchId);
-  if (!rec) {
-    console.error(`mns ingest undo: batch not found: ${batchId}`);
+  const res = undoIngestBatch(homeDir, batchId);
+  if (!res.ok) {
+    console.error(`mns ingest undo: ${res.message}`);
     process.exit(1);
   }
-  if (rec.undone_at) {
-    console.log(`Batch ${batchId} was already undone at ${rec.undone_at}.`);
-    return;
-  }
-  const engine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
-  const bank = new MemoryBank(engine);
-  let forgotten = 0;
-  for (const id of rec.written_ids) {
-    try {
-      bank.forget(id, `ingest batch undo: ${batchId}`);
-      forgotten += 1;
-    } catch { /* already forgotten or superseded */ }
-  }
-  rec.undone_at = new Date().toISOString();
-  saveBatches(homeDir, batches);
-  const cursor = loadCursor(homeDir);
-  let cursorChanged = false;
-  const resetKeys = rec.source_files && rec.source_files.length > 0 ? rec.source_files : [rec.target];
-  for (const key of resetKeys) {
-    if (key in cursor) {
-      delete cursor[key];
-      cursorChanged = true;
-    }
-  }
-  if (cursorChanged) saveCursor(homeDir, cursor);
-  console.log(`Undone batch ${batchId}: ${forgotten}/${rec.written_ids.length} memories forgotten.`);
+  console.log(res.message);
 }
 
 async function main(): Promise<void> {
@@ -318,6 +272,7 @@ async function main(): Promise<void> {
 
   const target = cmd;
   const confirm = args.includes('--confirm');
+  const doArchiveStream = args.includes('--archive-stream');
   const doDistill = args.includes('--distill');
   const force = args.includes('--force');
   const allowSingleSided = args.includes('--allow-single-sided');
@@ -434,6 +389,29 @@ async function main(): Promise<void> {
     console.log(`[OK] ${item.label} -> ${res.streams.length} stream(s), ${res.streams.reduce((n, s) => n + s.events.length, 0)} event(s)`);
   }
 
+  let archivedBeacons: string[] = [];
+  if (doArchiveStream && verifiedStreams.length > 0) {
+    const arch = archiveStreamsToStore(homeDir, verifiedStreams);
+    archivedBeacons = arch.beacons;
+    console.log(`[ARCHIVE] ${arch.archived_streams} stream(s), ${arch.archived_turns} turn(s) encrypted to StreamStore (${arch.skipped_replays} replay skipped)`);
+    if (!doDistill) {
+      if (arch.archived_turns > 0 && archivedBeacons.length > 0) {
+        const archBatchId = `ing_${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}_${crypto.randomBytes(2).toString('hex')}`;
+        recordIngestBatchCommit(homeDir, {
+          batch_id: archBatchId,
+          target: isUrl ? target : path.resolve(target),
+          source_files: pendingCursorUpdates.map(([k]) => k),
+          written_ids: [],
+          rejected_count: 0,
+          archived_beacons: archivedBeacons,
+        });
+        console.log(`Archive batch recorded [${archBatchId}] (undoable via \`mns ingest undo ${archBatchId}\`).`);
+      }
+      for (const [absPath, fileHash] of pendingCursorUpdates) cursor[absPath] = fileHash;
+      saveCursor(homeDir, cursor);
+    }
+  }
+
   if (doDistill && verifiedStreams.length > 0) {
     const hasEndpoint = applyDistillConfigToEnv(homeDir);
     if (!hasEndpoint) {
@@ -449,19 +427,21 @@ async function main(): Promise<void> {
       committedBeacons,
     });
     const writtenIds = results.flatMap((r) => r.result.written);
+    const updatedIds = results.flatMap((r) => r.result.updated);
+    const closedIds = results.flatMap((r) => r.result.closed);
     const rejected = results.reduce((n, r) => n + r.result.rejected.length, 0);
-    if (writtenIds.length > 0) {
-      const batches = loadBatches(homeDir);
-      batches.push({
+    if (writtenIds.length > 0 || updatedIds.length > 0 || closedIds.length > 0 || archivedBeacons.length > 0) {
+      recordIngestBatchCommit(homeDir, {
         batch_id: batchId,
-        created_at: new Date().toISOString(),
         target: isUrl ? target : path.resolve(target),
         source_files: pendingCursorUpdates.map(([k]) => k),
         written_ids: writtenIds,
+        written_entries: writtenIds.map((id) => ({ bank_id: 'bank', memory_id: id })),
+        updated_ids: updatedIds,
+        closed_ids: closedIds,
+        archived_beacons: archivedBeacons,
         rejected_count: rejected,
-        undone_at: null,
       });
-      saveBatches(homeDir, batches);
     }
     for (const [absPath, fileHash] of pendingCursorUpdates) cursor[absPath] = fileHash;
     saveCursor(homeDir, cursor);

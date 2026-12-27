@@ -43,6 +43,9 @@ import { LocalOfflineEngine } from '../src/profile/local-offline/txn-engine.js';
 import { MemoryBank } from '../src/memory/bank.js';
 import { memoryRegistry } from '../src/memory/schema.js';
 import { buildExtractionPrompt, distillEventStream, distillEventStreams, type DistilledCandidate } from '../src/memory/distiller.js';
+import { createMemoryMcpHandler, visibleTools } from '../src/memory/mcp-server.js';
+import { initRemoteChannel, loadRemoteChannel } from '../src/memory/delegate-init.js';
+import { loadIngestBatches, loadStagedIngest, undoIngestBatch } from '../src/memory/ingest-stage.js';
 
 const require = createRequire(import.meta.url);
 
@@ -973,6 +976,337 @@ describe('mns ingest — Canonical Event IR & acquisition invariants', () => {
     for (const name of ['initWizardPage', 'clusterPage', 'connectPage', 'ingestPage', 'harvestPage', 'browsePage', 'adoptPage']) {
       assert.equal(typeof pageModules[name], 'function', `electron pages.js missing ${name}`);
     }
+
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('Zero-Key MCP ingest loop (memory_ingest_stage + memory_ingest_commit) verifies evidence, updates cursor/batches, and blocks remote local-file reads', async () => {
+    // 1. Both tools are visible by default in tools/list
+    const toolNames = visibleTools().map((t) => t.name);
+    assert.ok(toolNames.includes('memory_ingest_stage'));
+    assert.ok(toolNames.includes('memory_ingest_commit'));
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-mcp-ingest-'));
+    const homeDir = path.join(dir, '.mns');
+    fs.mkdirSync(homeDir, { recursive: true });
+    const engine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
+    const bank = new MemoryBank(engine);
+    const handleTool = createMemoryMcpHandler(bank, homeDir, engine);
+
+    const logPath = path.join(dir, 'chat.jsonl');
+    fs.writeFileSync(logPath, [
+      JSON.stringify({ role: 'user', content: 'I always prefer dark mode and Vim keybindings in my editor.', ts: 1700000001000 }),
+      JSON.stringify({ role: 'assistant', content: 'Got it, dark mode and Vim keybindings noted.', ts: 1700000002000 }),
+    ].join('\n'), 'utf8');
+
+    // Strip any session_status header line when parsing JSON body
+    const stripHeader = (txt: string) => txt.startsWith('[session_status:') ? txt.slice(txt.indexOf('\n') + 1) : txt;
+
+    // 2. First call on unseen fingerprint returns needs_confirmation preview
+    const r1 = await handleTool('memory_ingest_stage', { source: logPath });
+    assert.notEqual(r1.isError, true);
+    const p1 = JSON.parse(stripHeader(r1.content[0].text)) as { needs_confirmation: boolean; previews: unknown[] };
+    assert.equal(p1.needs_confirmation, true);
+    assert.equal(p1.previews.length, 1);
+
+    // 3. Re-call with confirm=true stages chunk 0 with speaker-isolated DATA & ev:... tag
+    const r2 = await handleTool('memory_ingest_stage', { source: logPath, confirm: true });
+    assert.notEqual(r2.isError, true);
+    const raw2 = stripHeader(r2.content[0].text);
+    const splitIdx = raw2.indexOf('\n\n=== TRANSCRIPT CHUNK');
+    assert.ok(splitIdx > 0);
+    const meta2 = JSON.parse(raw2.slice(0, splitIdx)) as { stage_id: string; batch_id: string; total_chunks: number; has_more: boolean };
+    const transcript2 = raw2.slice(splitIdx);
+    const evMatch = transcript2.match(/\[SPEAKER=HUMAN[^\]]*\| event_id=([^\s|\]]+)/);
+    assert.ok(evMatch, 'expected human event_id tag in staged transcript');
+    const humanEvId = evMatch[1];
+
+    // 4a. Missing beacon is refused by write-interlock
+    const rNoBeacon = await handleTool('memory_ingest_commit', {
+      stage_id: meta2.stage_id,
+      chunk_index: 0,
+      candidates: [],
+    });
+    assert.equal(rNoBeacon.isError, true);
+    assert.match(rNoBeacon.content[0].text, /beacon/i);
+
+    // 4b. Obtain legal beacon via memory_turn, then commit 1 valid anchored candidate + 1 hallucinated candidate (no external API key!)
+    const turn0 = await handleTool('memory_turn', { turn_seq: 1, user_msg_digest: 'stage ingest commit', user_msg: 'stage ingest commit' });
+    assert.notEqual(turn0.isError, true);
+    const beaconMatch = turn0.content[0].text.match(/beacon:\s*([a-zA-Z0-9_-]+)/);
+    assert.ok(beaconMatch, `expected beacon from memory_turn, got: ${turn0.content[0].text.slice(0, 300)}`);
+    const legalBeacon = beaconMatch[1];
+
+    const r3 = await handleTool('memory_ingest_commit', {
+      stage_id: meta2.stage_id,
+      chunk_index: 0,
+      beacon: legalBeacon,
+      candidates: [
+        {
+          content: 'User prefers dark mode and Vim keybindings in editor',
+          category: 'preference',
+          importance: 600,
+          tags: ['editor'],
+          evidence_event_id: humanEvId,
+          human_quote: 'I always prefer dark mode and Vim keybindings',
+        },
+        {
+          content: 'User lives on Mars',
+          category: 'fact',
+          importance: 500,
+          tags: ['bogus'],
+          evidence_event_id: humanEvId,
+          human_quote: 'I live on Mars',
+        },
+      ],
+    });
+    assert.notEqual(r3.isError, true);
+    const res3 = JSON.parse(stripHeader(r3.content[0].text)) as {
+      batch_id: string;
+      written: string[];
+      rejected: Array<{ reason: string }>;
+      cursor_updated: boolean;
+      stage_cleaned: boolean;
+    };
+    assert.equal(res3.written.length, 1);
+    assert.equal(res3.rejected.length, 1);
+    assert.match(res3.rejected[0].reason, /evidence-anchor/i);
+    assert.equal(res3.cursor_updated, true);
+    assert.equal(res3.stage_cleaned, true);
+    // Completed stage file is auto-deleted after all chunks commit
+    assert.equal(loadStagedIngest(homeDir, meta2.stage_id), null);
+
+    // 5. Batch is recorded in ingest-batches.json for `mns ingest undo <batch_id>`
+    const batches = loadIngestBatches(homeDir);
+    assert.equal(batches.length, 1);
+    assert.equal(batches[0].batch_id, res3.batch_id);
+    assert.deepEqual(batches[0].written_ids, res3.written);
+
+    // 6. Re-staging unchanged file skips automatically via incremental cursor
+    const r4 = await handleTool('memory_ingest_stage', { source: logPath });
+    assert.notEqual(r4.isError, true);
+    const p4 = JSON.parse(stripHeader(r4.content[0].text)) as { skipped_unchanged: boolean };
+    assert.equal(p4.skipped_unchanged, true);
+
+    // 7. Remote edge channel is refused from reading local filesystem paths
+    const edgeHandler = createMemoryMcpHandler(bank, homeDir, engine, undefined, {
+      cert: { scope: { channel_class: 'remote-mcp', channel_label: 'web', egress_level: 'standard' } },
+    } as never);
+    const r5 = await edgeHandler('memory_ingest_stage', { source: logPath });
+    assert.equal(r5.isError, true);
+    assert.match(r5.content[0].text, /remote MCP channels cannot read local filesystem paths/i);
+
+    // 8. Pure mechanical stream archival (archive_only=true): encrypts to StreamStore with zero LLM calls,
+    //    is idempotent on force replay, and never crowds live memory_turn stream projection.
+    const logPath2 = path.join(dir, 'archive-only.jsonl');
+    fs.writeFileSync(logPath2, [
+      JSON.stringify({ role: 'user', content: 'Archive this raw turn mechanically without LLM.', ts: 1700000010000 }),
+      JSON.stringify({ role: 'assistant', content: 'Acknowledged, pure mechanical encryption.', ts: 1700000011000 }),
+    ].join('\n'), 'utf8');
+    const rArch = await handleTool('memory_ingest_stage', { source: logPath2, confirm: true, archive_only: true });
+    assert.notEqual(rArch.isError, true);
+    const archRes = JSON.parse(stripHeader(rArch.content[0].text)) as {
+      archived_only: boolean;
+      archive: { archived_streams: number; archived_turns: number; skipped_replays: number; beacons: string[] };
+      cursor_updated: boolean;
+    };
+    assert.equal(archRes.archived_only, true);
+    assert.equal(archRes.archive.archived_streams, 1);
+    assert.equal(archRes.archive.archived_turns, 1);
+    assert.equal(archRes.cursor_updated, true);
+    assert.ok(archRes.archive.beacons[0].startsWith('ingest-'));
+
+    // Verify encrypted payload is decryptable from StreamStore
+    const store = new StreamStore(homeDir);
+    const entries = store.entriesOf(archRes.archive.beacons[0]);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].backfilled, true);
+    const dec = store.readVerbatim(entries[0]);
+    assert.equal(dec.user_msg, 'Archive this raw turn mechanically without LLM.');
+    assert.equal(dec.ai_reply, 'Acknowledged, pure mechanical encryption.');
+
+    // Force replay is idempotent (0 new turns minted, 1 replay skipped)
+    const rArch2 = await handleTool('memory_ingest_stage', { source: logPath2, confirm: true, archive_only: true, force: true });
+    const archRes2 = JSON.parse(stripHeader(rArch2.content[0].text)) as { archive: { archived_turns: number; skipped_replays: number } };
+    assert.equal(archRes2.archive.archived_turns, 0);
+    assert.equal(archRes2.archive.skipped_replays, 1);
+
+    // Live memory_turn stream projection does NOT project ingest-* archived beacons
+    const turnRes = await handleTool('memory_turn', { turn_seq: 2, user_msg_digest: 'hello live turn', user_msg: 'hello live turn' });
+    assert.notEqual(turnRes.isError, true);
+    assert.doesNotMatch(turnRes.content[0].text, /Archive this raw turn mechanically without LLM/);
+
+    // 9. Undo archive_only batch cryptographically shreds archived_beacons and resets cursor
+    const archBatches = loadIngestBatches(homeDir);
+    const archBatch = archBatches.find((b) => b.archived_beacons?.includes(archRes.archive.beacons[0]));
+    assert.ok(archBatch, 'expected archive_only batch recorded in ingest-batches.json');
+    const undoArch = undoIngestBatch(homeDir, archBatch.batch_id);
+    assert.equal(undoArch.ok, true);
+    assert.ok(undoArch.shredded_stream_entries >= 1);
+    const entriesAfterShred = store.entriesOf(archRes.archive.beacons[0]);
+    assert.throws(() => store.readVerbatim(entriesAfterShred[0]), /key|shred|missing|ENOENT/i);
+
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('Enforces edge visibility boundary, importance cap, strict egress, cross-channel stage isolation, cross-chunk proposal anchoring, and multi-bank undo', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-ingest-audit-'));
+    const homeDir = path.join(dir, '.mns');
+    fs.mkdirSync(homeDir, { recursive: true });
+
+    // Multi-bank setup: owner-only "private" + edge-visible "shared" via spaces-meta.json
+    const sharedEngine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
+    const privBank = new MemoryBank(sharedEngine, { spaceId: 'private' });
+    const sharedBank = new MemoryBank(sharedEngine, { spaceId: 'shared' });
+    fs.writeFileSync(path.join(homeDir, 'bank-spaces.json'), JSON.stringify({
+      private: { visibility: 'owner' },
+      shared: { visibility: 'edge' },
+    }, null, 2), 'utf8');
+    const scanSpaces = ['private', 'shared'] as const;
+
+    const stripHeader = (txt: string) => txt.startsWith('[session_status:') ? txt.slice(txt.indexOf('\n') + 1) : txt;
+
+    // 1. Local stdio handler stages a file with heavy tool noise + multi-chunk cross-boundary proposal/ratification
+    const logPath = path.join(dir, 'noisy-cross-chunk.jsonl');
+    const pad = 'Background architecture notes for project Aurora migration planning. '.repeat(12);
+    const rows = [
+      JSON.stringify({ role: 'tool', content: 'HUGE_TOOL_NOISE_'.repeat(300), ts: 1700000000000 }),
+      JSON.stringify({ role: 'user', content: `Please propose a database migration plan for project Aurora. ${pad}`, ts: 1700000001000 }),
+      JSON.stringify({ role: 'assistant', content: `Proposal: migrate project Aurora from SQLite to PostgreSQL 17 with zero-downtime dual-write. ${pad}`, ts: 1700000002000 }),
+      JSON.stringify({ role: 'tool', content: 'MORE_TOOL_NOISE_'.repeat(300), ts: 1700000003000 }),
+      JSON.stringify({ role: 'user', content: `Yes, approved! Go ahead with that exact plan. ${pad}`, ts: 1700000004000 }),
+      JSON.stringify({ role: 'assistant', content: 'Locked in PostgreSQL 17 dual-write migration.', ts: 1700000005000 }),
+    ];
+    fs.writeFileSync(logPath, rows.join('\n'), 'utf8');
+
+    const localHandler = createMemoryMcpHandler(privBank, homeDir, sharedEngine, scanSpaces);
+    // Use chunk_max_chars=2000 so proposal lands in chunk 0 and human ratification lands in chunk 1
+    const st0 = await localHandler('memory_ingest_stage', { source: logPath, confirm: true, chunk_max_chars: 2000 });
+    assert.notEqual(st0.isError, true);
+    const raw0 = stripHeader(st0.content[0].text);
+    const split0 = raw0.indexOf('\n\n=== TRANSCRIPT CHUNK');
+    const meta0 = JSON.parse(raw0.slice(0, split0)) as { stage_id: string; total_chunks: number; has_more: boolean };
+    assert.ok(meta0.total_chunks >= 2, `expected >=2 chunks, got ${meta0.total_chunks}`);
+    // Verify no tool noise leaked into chunk 0 transcript
+    assert.doesNotMatch(raw0.slice(split0), /HUGE_TOOL_NOISE_/);
+
+    // 2. Cross-channel stage_id isolation: remote edge handler cannot read or commit a stdio-local stage
+    initRemoteChannel(homeDir, 'webstrict', { egress: 'strict' });
+    const edgeStrictDel = loadRemoteChannel(homeDir, 'webstrict');
+    const edgeStrictHandler = createMemoryMcpHandler(privBank, homeDir, sharedEngine, scanSpaces, edgeStrictDel);
+    const strictRes = await edgeStrictHandler('memory_ingest_stage', { stage_id: meta0.stage_id, chunk_index: 0 });
+    assert.equal(strictRes.isError, true);
+    assert.match(strictRes.content[0].text, /strict egress/i);
+
+    initRemoteChannel(homeDir, 'web', { egress: 'standard' });
+    const edgeStdDel = loadRemoteChannel(homeDir, 'web');
+    const edgeStdHandler = createMemoryMcpHandler(privBank, homeDir, sharedEngine, scanSpaces, edgeStdDel);
+    const crossStageRes = await edgeStdHandler('memory_ingest_stage', { stage_id: meta0.stage_id, chunk_index: 0 });
+    assert.equal(crossStageRes.isError, true);
+    assert.match(crossStageRes.content[0].text, /belongs to a different channel/i);
+
+    // 3. Local handler pulls chunk 1 and verifies PRIOR_CHUNK_CONTEXT carries the AI proposal for cross-chunk ratification
+    const st1 = await localHandler('memory_ingest_stage', { stage_id: meta0.stage_id, chunk_index: 1 });
+    assert.notEqual(st1.isError, true);
+    const raw1 = stripHeader(st1.content[0].text);
+    const split1 = raw1.indexOf('\n\n=== TRANSCRIPT CHUNK');
+    const transcript1 = raw1.slice(split1);
+    assert.match(transcript1, /PRIOR_CHUNK_CONTEXT/);
+    const aiPropMatch = transcript1.match(/\[SPEAKER=AI_ASSISTANT[^\]]*\| event_id=([^\s|\]]+)[^\]]*\]\s*Proposal: migrate project Aurora/);
+    const humanRatMatch = transcript1.match(/\[SPEAKER=HUMAN[^\]]*\| event_id=([^\s|\]]+)[^\]]*\]\s*Yes, approved!/);
+    assert.ok(aiPropMatch, `expected prior-chunk AI proposal in chunk 1 context, got: ${transcript1.slice(0, 400)}`);
+    assert.ok(humanRatMatch, 'expected human ratification in chunk 1');
+
+    // Commit cross-chunk ratified proposal into BOTH banks via targets: ['private', 'shared']
+    const localTurn = await localHandler('memory_turn', { turn_seq: 1, user_msg_digest: 'commit multi bank', user_msg: 'commit multi bank' });
+    const localBeacon = localTurn.content[0].text.match(/beacon:\s*([a-zA-Z0-9_-]+)/)![1];
+    const commitRes = await localHandler('memory_ingest_commit', {
+      stage_id: meta0.stage_id,
+      chunk_index: 1,
+      beacon: localBeacon,
+      targets: ['private', 'shared'],
+      candidates: [
+        {
+          content: 'Project Aurora will migrate from SQLite to PostgreSQL 17 with zero-downtime dual-write',
+          category: 'decision',
+          importance: 750,
+          tags: ['aurora'],
+          evidence_kind: 'proposal_ratification',
+          proposal_event_id: aiPropMatch[1],
+          ai_proposal_quote: 'migrate project Aurora from SQLite to PostgreSQL 17',
+          evidence_event_id: humanRatMatch[1],
+          human_ratification_quote: 'Yes, approved!',
+        },
+      ],
+    });
+    assert.notEqual(commitRes.isError, true);
+    const parsedCommit = JSON.parse(stripHeader(commitRes.content[0].text)) as { batch_id: string; written: string[]; targets: string[] };
+    assert.equal(parsedCommit.written.length, 2, 'expected 1 memory written to each of the 2 target banks');
+    assert.deepEqual(parsedCommit.targets, ['private', 'shared']);
+    assert.equal(privBank.scan().filter((e) => !e.forgotten).length, 1);
+    assert.equal(sharedBank.scan().filter((e) => !e.forgotten).length, 1);
+
+    // 4. Multi-bank undo forgets from BOTH private and shared banks
+    const undoRes = undoIngestBatch(homeDir, parsedCommit.batch_id);
+    assert.equal(undoRes.ok, true);
+    assert.equal(undoRes.forgotten_memories, 2);
+    assert.equal(privBank.scan().filter((e) => !e.forgotten).length, 0);
+    assert.equal(sharedBank.scan().filter((e) => !e.forgotten).length, 0);
+
+    // 5. Edge channel write-side visibility wall + importanceCap=500 + edge-ingest tag
+    const postUndoEngine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
+    const postUndoPrivBank = new MemoryBank(postUndoEngine, { spaceId: 'private' });
+    const postUndoSharedBank = new MemoryBank(postUndoEngine, { spaceId: 'shared' });
+    const edgeStdHandler2 = createMemoryMcpHandler(postUndoPrivBank, homeDir, postUndoEngine, scanSpaces, edgeStdDel);
+
+    const edgeStage = loadStagedIngest(homeDir, meta0.stage_id);
+    assert.ok(edgeStage);
+    edgeStage.owner_channel = 'edge-web';
+    edgeStage.is_edge = true;
+    edgeStage.batch_id = 'batch_edge_retest';
+    fs.writeFileSync(path.join(homeDir, 'ingest-stages', `${meta0.stage_id}.json`), JSON.stringify(edgeStage, null, 2), 'utf8');
+
+    const edgeTurn = await edgeStdHandler2('memory_turn', { turn_seq: 1, user_msg_digest: 'edge commit', user_msg: 'edge commit' });
+    const edgeBeacon = edgeTurn.content[0].text.match(/beacon:\s*([a-zA-Z0-9_-]+)/)![1];
+
+    // 5a. Edge trying to write owner-only 'private' bank MUST fail-closed
+    const edgePrivRes = await edgeStdHandler2('memory_ingest_commit', {
+      stage_id: meta0.stage_id,
+      chunk_index: 1,
+      beacon: edgeBeacon,
+      targets: ['private'],
+      candidates: [],
+    });
+    assert.equal(edgePrivRes.isError, true);
+    assert.match(edgePrivRes.content[0].text, /unknown target bank|not addressable|private/i);
+
+    // 5b. Edge writing to edge-visible 'shared' bank caps importance at 500 and adds edge-ingest tag
+    const edgeSharedRes = await edgeStdHandler2('memory_ingest_commit', {
+      stage_id: meta0.stage_id,
+      chunk_index: 1,
+      beacon: edgeBeacon,
+      targets: ['shared'],
+      candidates: [
+        {
+          content: 'Project Aurora uses PostgreSQL 17',
+          category: 'decision',
+          importance: 900,
+          tags: ['aurora'],
+          evidence_kind: 'proposal_ratification',
+          proposal_event_id: aiPropMatch[1],
+          ai_proposal_quote: 'migrate project Aurora from SQLite to PostgreSQL 17',
+          evidence_event_id: humanRatMatch[1],
+          human_ratification_quote: 'Yes, approved!',
+        },
+      ],
+    });
+    assert.notEqual(edgeSharedRes.isError, true, `edgeSharedRes error: ${edgeSharedRes.content[0].text}`);
+    const parsedEdgeShared = JSON.parse(stripHeader(edgeSharedRes.content[0].text)) as { written: string[] };
+    assert.equal(parsedEdgeShared.written.length, 1);
+    const sharedActive = postUndoSharedBank.scan().filter((e) => !e.forgotten);
+    assert.equal(sharedActive.length, 1, `expected 1 active in sharedBank, got ${sharedActive.length}; read=${JSON.stringify(postUndoSharedBank.read(parsedEdgeShared.written[0]))}; all=${JSON.stringify(postUndoSharedBank.scan())}`);
+    assert.ok(sharedActive[0].importance <= 500, `expected edge importance <= 500, got ${sharedActive[0].importance}`);
+    assert.ok(sharedActive[0].tags.includes('edge-ingest'), `expected edge-ingest tag, got ${sharedActive[0].tags.join(',')}`);
 
     fs.rmSync(dir, { recursive: true, force: true });
   });

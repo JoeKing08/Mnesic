@@ -27,12 +27,21 @@ async function initWizardPage(body) {
   // serve. egress is an operator-sovereignty decision — the GUI presents the honest
   // tradeoff and the operator picks explicitly; there is no default.
   const hasChannel = await window.mns.remoteInitialized();
+  const hasDelegate = await window.mns.delegateInitialized();
   const r = await window.mns.syncRun('device', []);
   body.innerHTML = `
     <p>记忆库已初始化。</p>
     <pre>${esc((r.stdout || r.stderr || '').slice(0, 1200))}</pre>
     <div class="card" style="margin-top:12px">
-      <h1>远程通道（接入宿主前必须）</h1>
+      <h1>本机代理宿主委托证书（delegate-init，推荐）</h1>
+      ${hasDelegate
+        ? '<p class="status">本机代理委托证书已就绪——Antigravity / Cursor / Claude Code 等本机 stdio 宿主将使用 <code>owner_delegated</code>（重要度封顶 800）安全签名，不直接动用主私钥。</p>'
+        : `<p class="status">铸造本机代理宿主委托证书后，本机 stdio 宿主（反重力 / Cursor / Claude Code）写入的记忆会以 <code>owner_delegated</code>（重要度上限 800）签章，与操作者亲签（1000）隔离。</p>
+      <button class="act" id="btn-delegate-init">铸造本机委托证书</button>
+      <pre id="di-out" style="display:none"></pre>`}
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h1>远程通道（接入网页宿主前必须）</h1>
       ${hasChannel
         ? '<p class="status">远程通道 default 已就绪——总览页可直接启动服务。</p>'
         : `<p class="status">选择 egress 纪律（出站内容的审查强度——这是你的主权裁决，无默认值）：</p>
@@ -42,7 +51,19 @@ async function initWizardPage(body) {
       <button class="act" id="btn-remote-init" disabled style="margin-top:8px">铸造远程通道证书</button>
       <pre id="ri-out" style="display:none"></pre>`}
     </div>
-    <p class="status" style="margin-top:8px">下一步：集群页 pin 信任对端，或宿主接入页接线第一个宿主。</p>`;
+    <p class="status" style="margin-top:8px">下一步：集群页配对/pin 信任对端，或宿主接入页接线第一个宿主。</p>`;
+  const delBtn = body.querySelector('#btn-delegate-init');
+  if (delBtn) {
+    delBtn.addEventListener('click', async () => {
+      delBtn.disabled = true;
+      const dr = await window.mns.delegateInit();
+      const out = body.querySelector('#di-out');
+      out.style.display = '';
+      out.textContent = (dr.stdout + '\n' + dr.stderr).trim().slice(0, 1500);
+      if (dr.ok) setTimeout(() => initWizardPage(body), 1200);
+      else delBtn.disabled = false;
+    });
+  }
   const btn = body.querySelector('#btn-remote-init');
   if (btn) {
     body.querySelectorAll('input[name=egress]').forEach((radio) => {
@@ -75,6 +96,23 @@ async function clusterPage(body) {
       <pre id="pin-out" style="display:none"></pre>
     </div>
     <div class="card">
+      <h1>设备配对编排（invite / pair / pair-complete）</h1>
+      <p class="status">多机同步支持三步配对：主端生成邀请令牌（<code>invite</code>）→ 对端持令牌执行 <code>pair</code> 并产生回执 → 主端录入回执执行 <code>pair-complete</code>。所有步骤均经 CLI 合约执行。</p>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0">
+        <input type="text" id="pair-banks" placeholder="共享库列表，如 default" value="default" style="width:200px;padding:4px">
+        <button class="act" id="btn-invite">1. 生成邀请令牌（invite）</button>
+      </div>
+      <div style="margin:8px 0">
+        <textarea id="pair-token" rows="3" style="width:100%" placeholder="粘贴邀请令牌（执行 pair）或对端回执（执行 pair-complete）"></textarea><br>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+          <button class="act" id="btn-pair">2. 使用令牌配对（pair）</button>
+          <button class="act" id="btn-pair-complete">3. 完成配对（pair-complete）</button>
+        </div>
+      </div>
+      <pre id="pair-out" style="display:none"></pre>
+      <p class="status" style="margin-top:8px">多机持续同步服务：配对完成后，在后台终端运行 <code>mns sync cluster-serve --home ~/.mns</code> 启动双向复制守护进程。</p>
+    </div>
+    <div class="card">
       <h1>联邦布线（federation.json）</h1>
       <p class="status">复制是有线不是无线——只有这里列出的 peer 才会收到你的库字节。全部编辑经 CLI 合约（fed-edit）落盘，GUI 只是编排。</p>
       <div id="fed-state"><span class="status">读取中…</span></div>
@@ -89,6 +127,33 @@ async function clusterPage(body) {
     const out = body.querySelector('#pin-out');
     out.style.display = '';
     out.textContent = r2.ok ? '已 pin。' + (r2.stdout || '') : '失败：' + (r2.stderr || r2.stdout || 'unknown');
+  });
+  const pairOut = body.querySelector('#pair-out');
+  body.querySelector('#btn-invite').addEventListener('click', async () => {
+    const banks = body.querySelector('#pair-banks').value.trim();
+    const args = banks ? ['--banks', banks] : [];
+    pairOut.style.display = '';
+    pairOut.textContent = '生成邀请令牌中…';
+    const ri = await window.mns.syncRun('invite', args);
+    pairOut.textContent = (ri.stdout + '\n' + ri.stderr).trim().slice(0, 3000);
+  });
+  body.querySelector('#btn-pair').addEventListener('click', async () => {
+    const tok = body.querySelector('#pair-token').value.trim();
+    if (!tok) { alert('请先粘贴邀请令牌'); return; }
+    pairOut.style.display = '';
+    pairOut.textContent = '执行配对中…';
+    const rp = await window.mns.syncRun('pair', [tok]);
+    pairOut.textContent = (rp.stdout + '\n' + rp.stderr).trim().slice(0, 3000);
+    if (rp.ok) setTimeout(renderFed, 600);
+  });
+  body.querySelector('#btn-pair-complete').addEventListener('click', async () => {
+    const ack = body.querySelector('#pair-token').value.trim();
+    if (!ack) { alert('请先粘贴对端配对回执'); return; }
+    pairOut.style.display = '';
+    pairOut.textContent = '完成配对中…';
+    const rc = await window.mns.syncRun('pair-complete', [ack]);
+    pairOut.textContent = (rc.stdout + '\n' + rc.stderr).trim().slice(0, 3000);
+    if (rc.ok) setTimeout(renderFed, 600);
   });
   // B12 federation editing — every mutation rides the fed-edit CLI contract through
   // syncRun; the GUI parses fed-edit --show output for display only (read-parsing is
@@ -157,19 +222,19 @@ const HOST_GUIDES = [
   {
     id: 'chatgpt', name: 'ChatGPT 网页',
     steps: [
-      '启动记忆服务（总览页大按钮），等 capability URL 出现并复制',
-      '打开 chatgpt.com/plugins → 添加自定义 MCP 服务器',
-      '粘贴 capability URL，身份验证选 NONE（大写）',
-      '勾选风险提示 → 创建为插件 → 连接（纯接 MCP，服务端自教会，免装泛 Skill）',
+      '启动记忆服务（总览页大按钮），等下方标准 URL / Capability URL 出现并复制',
+      '打开 ChatGPT → Settings → Connectors（需开启 Developer Mode）→ 创建自定义 MCP 连接器',
+      '优先填 Header-first 标准形态（URL + Authorization: Bearer）；若界面仅支持单 URL，则粘贴 Capability URL 并将身份验证选为 NONE',
+      '勾选风险提示 → 创建并连接（纯接 MCP，服务端自教会，免装泛 Skill）',
       '验证：日常开窗首轮 @mns 写一条测试记忆，换宿主召回它',
     ],
   },
   {
     id: 'gemini', name: 'Gemini 网页',
     steps: [
-      '启动记忆服务并复制 capability URL',
-      'gemini.google.com/customize/connectors → 粘贴为 MCP Server URL',
-      'OAuth Client ID/secret 留空 → 手点风险复选框（自定义控件）→ Connect',
+      '启动记忆服务并复制下方接入凭证（支持自定义 Header 时优先 Header-first，否则用 Capability URL）',
+      '打开 gemini.google.com/customize/connectors → 粘贴为 MCP Server URL',
+      'OAuth Client ID/secret 留空 → 手点风险复选框 → Connect',
       '纯接 MCP，免装泛 Skill；日常开窗首轮 @mns 调用即可',
       '注意：18+/美国/个人账号/仅英文/须开 History',
     ],
@@ -177,19 +242,18 @@ const HOST_GUIDES = [
   {
     id: 'grok', name: 'Grok 网页',
     steps: [
-      '启动记忆服务并复制 capability URL',
-      'Grok Connect Apps → 添加自定义连接器，粘贴 URL',
-      '自定义 header 可放静态 token（capability URL 本身已含凭证，无需额外）',
+      '启动记忆服务并复制下方 Header-first 标准形态（推荐）或 Capability URL',
+      'Grok Connect Apps → 添加自定义连接器，填 Endpoint URL 与 Authorization: Bearer Header',
       '纯接 MCP，免装泛 Skill；日常开窗首轮 @mns 验证同上',
     ],
   },
   {
-    id: 'harness', name: '应用端 harness 系（Claude Code / Codex / Desktop 等）',
+    id: 'harness', name: '本机代理宿主（Antigravity / Cursor / Claude Code / Codex）',
     steps: [
-      'harness 系走 stdio 本地直连，不需要隧道：',
-      'MCP 配置加：node <repo>/dist/src/memory/mcp-server.js --home ~/.mns',
-      '纯接 MCP 即可（服务端工具描述自带完整行为规范，无需手工装泛 Skill）',
-      '本地信任无鉴权——物理边界诚实：字节是否到云不在服务端射程',
+      '本机宿主走 stdio 本地直连，不需要公网隧道（先在初始化向导铸造本机委托证书 delegate-init）：',
+      'MCP 配置命令：node <repo>/dist/src/memory/mcp-server.js --home ~/.mns',
+      '（打包版直接指向安装目录下 resources/mns-runtime/node-runtime/node.exe 与 dist/src/memory/mcp-server.js）',
+      '纯接 MCP 即可（服务端工具描述自带完整行为规范，无需手工装泛 Skill）；本机旧会话收编可直接把文件路径交给宿主调 memory_ingest_stage',
     ],
   },
 ];
@@ -201,7 +265,7 @@ const HOST_GUIDES = [
 // zero-config, and the operator must see it BEFORE wiring, not discover it after.
 const TRUST_TRANSFER_NOTE = '接入前必读的信任声明：经云隧道（cloudflare）中转时，传输加密在 cloudflare 边缘终止——cloudflare 技术上能看到传输内容（你的记忆条目与接入凭证）。' +
   'egress-redact 防的是 AI 宿主乱说话，管不到隧道中转这一段，两件事别混。' +
-  '介意者：用 harness 系本地直连（不经过任何第三方），或高级用户自备隧道/中继。这个选择权是你的，不是产品的。';
+  '介意者：用本机代理宿主 stdio 直连（不经过任何第三方），或高级用户自备隧道/中继。这个选择权是你的，不是产品的。';
 
 function connectPage(body) {
   body.innerHTML = `<div class="card" style="border:1px solid #e65100">
@@ -212,11 +276,31 @@ function connectPage(body) {
       <ol>${h.steps.map((s) => `<li style="margin:6px 0">${esc(s)}</li>`).join('')}</ol>
     </div>`).join('') + `
     <div class="card">
-      <h1>当前 capability URL</h1>
-      <div id="conn-url" class="status">服务未运行——总览页启动后此处显示</div>
+      <h1>当前远程接入凭证</h1>
+      <div id="conn-header-box" style="margin-bottom:10px">
+        <div class="status"><b>① Header-first 标准形态（推荐，避免令牌进入 URL 日志）：</b></div>
+        <div id="conn-endpoint" class="status" style="margin-top:4px">服务未运行——总览页启动后此处显示</div>
+        <div id="conn-auth" class="status" style="margin-top:2px;word-break:break-all"></div>
+      </div>
+      <div>
+        <div class="status"><b>② Capability URL（兜底，仅不支持自定义 Header 的宿主使用）：</b></div>
+        <div id="conn-url" class="status" style="margin-top:4px;word-break:break-all">服务未运行——总览页启动后此处显示</div>
+      </div>
     </div>`;
   window.mns.chainStatus().then((st) => {
-    if (st.capabilityUrl) body.querySelector('#conn-url').textContent = st.capabilityUrl;
+    if (!st.capabilityUrl) return;
+    body.querySelector('#conn-url').textContent = st.capabilityUrl;
+    try {
+      const u = new URL(st.capabilityUrl);
+      const token = u.searchParams.get('token') || u.searchParams.get('t') || '';
+      const cleanEndpoint = `${u.origin}${u.pathname}`;
+      body.querySelector('#conn-endpoint').textContent = `Endpoint URL: ${cleanEndpoint}`;
+      body.querySelector('#conn-auth').textContent = token
+        ? `Header: Authorization: Bearer ${token}`
+        : '（当前 URL 未携带 query token，直接使用上方 Endpoint URL 即可）';
+    } catch {
+      body.querySelector('#conn-endpoint').textContent = st.capabilityUrl;
+    }
   });
 }
 
@@ -337,24 +421,10 @@ async function adoptPage(body) {
 async function ingestPage(body) {
   body.innerHTML = `
     <div class="card">
-      <h1>1. Distiller 离线提炼端点配置</h1>
-      <p class="status">采集与提炼物理分离：解析仅用确定性/声明式配方，不向原对话宿主请求摘要；仅在需要离线提炼成长期记忆时调用你配置的 OpenAI 兼容端点。</p>
-      <div id="ing-cfg-status" class="status" style="margin:6px 0">读取配置中…</div>
-      <div style="display:grid;gap:8px;max-width:640px">
-        <label class="status">API Endpoint URL：<br><input type="text" id="ing-url" placeholder="https://api.openai.com/v1/chat/completions" style="width:100%;padding:5px"></label>
-        <label class="status">Model：<br><input type="text" id="ing-model" placeholder="gpt-4o-mini" style="width:100%;padding:5px"></label>
-        <label class="status">API Key（留空表示保留已存密钥）：<br><input type="password" id="ing-key" placeholder="sk-..." style="width:100%;padding:5px"></label>
-      </div>
-      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-        <button class="act" id="btn-ing-save">保存配置</button>
-        <button class="act" id="btn-ing-test">连通性自检</button>
-      </div>
-      <pre id="ing-cfg-out" style="display:none"></pre>
-    </div>
-    <div class="card">
-      <h1>2. 选择来源、异构预检与批量收编（mns ingest）</h1>
-      <p class="status">支持本地导出文件（<code>.jsonl/.json/.html/.txt/.md</code>）、目录、SQLite 数据库（<code>.vscdb/.sqlite/.db</code>）或公开 <code>https://</code> 分享链接。首次遇到新格式指纹会强制展示按角色抽样的预览确认。</p>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <h1>1. 零 Key 收编旧会话（推荐：直接通过 MCP 借宿主模型提炼）</h1>
+      <p class="status"><b>不需要额外配置任何 API Key</b>：接入 <code>@mns</code> 后，直接在你的对话宿主（反重力 / Gemini / Claude / ChatGPT / Cursor）里把旧日志路径或分享链接发给它，让它调用 <code>memory_ingest_stage</code> + <code>memory_ingest_commit</code>——Mnesic 负责清洗、防幻觉原文核对与批次记账，宿主用它自己的模型提炼。</p>
+      <p class="status" style="margin-top:6px">你也可以在这里先选文件做<b>本地预检与格式指纹确认</b>（纯离线确定性解析，同样零 Key）：</p>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
         <input type="text" id="ing-target" placeholder="输入文件/目录路径，或 https:// 公开链接" style="flex:1;min-width:260px;padding:6px">
         <button class="act" id="btn-pick-file">选文件</button>
         <button class="act" id="btn-pick-dir">选文件夹</button>
@@ -375,17 +445,36 @@ async function ingestPage(body) {
       </details>
       <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
         <button class="act" id="btn-ing-preview">1. 预检与预览样本</button>
-        <button class="act" id="btn-ing-confirm">2. 确认指纹（仅缓存配方）</button>
-        <button class="act" id="btn-ing-distill">3. 确认并离线提炼入库</button>
+        <button class="act" id="btn-ing-confirm">2. 确认格式指纹（缓存配方）</button>
+        <button class="act" id="btn-ing-archive">3. 纯机械加密存流水（零 AI）</button>
       </div>
       <div id="ing-run-hint" class="status" style="margin-top:8px"></div>
       <pre id="ing-run-out" style="display:none"></pre>
     </div>
     <div class="card">
-      <h1>3. 收编批次记录与一键撤回</h1>
-      <p class="status">每批离线提炼都会分配唯一 <code>batch_id</code>；发现误提取可一键整批遗忘并重置对应文件增量游标。</p>
+      <h1>2. 收编批次记录与一键撤回</h1>
+      <p class="status">无论通过 MCP 宿主提炼还是离线命令行导入，每批写入都会分配唯一 <code>batch_id</code>；发现误提取可一键整批遗忘并重置对应文件增量游标。</p>
       <div id="ing-batches"><span class="status">加载批次中…</span></div>
       <pre id="ing-undo-out" style="display:none"></pre>
+    </div>
+    <div class="card">
+      <details>
+        <summary style="cursor:pointer;font-weight:bold">高级选配：外部离线提炼端点（仅无人值守后台批处理 --distill 需要，日常用 MCP 无需配置）</summary>
+        <div style="margin-top:10px">
+          <div id="ing-cfg-status" class="status" style="margin:6px 0">读取配置中…</div>
+          <div style="display:grid;gap:8px;max-width:640px">
+            <label class="status">API Endpoint URL：<br><input type="text" id="ing-url" placeholder="http://localhost:11434/v1/chat/completions" style="width:100%;padding:5px"></label>
+            <label class="status">Model：<br><input type="text" id="ing-model" placeholder="qwen2.5:14b" style="width:100%;padding:5px"></label>
+            <label class="status">API Key（本地模型可留空）：<br><input type="password" id="ing-key" placeholder="可选" style="width:100%;padding:5px"></label>
+          </div>
+          <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+            <button class="act" id="btn-ing-save">保存端点</button>
+            <button class="act" id="btn-ing-test">连通性自检</button>
+            <button class="act" id="btn-ing-distill">使用外部端点离线提炼</button>
+          </div>
+          <pre id="ing-cfg-out" style="display:none"></pre>
+        </div>
+      </details>
     </div>`;
 
   const cfgStatus = body.querySelector('#ing-cfg-status');
@@ -420,10 +509,12 @@ async function ingestPage(body) {
     box.innerHTML = list.map((b) => {
       const active = !b.undone_at;
       const count = Array.isArray(b.written_ids) ? b.written_ids.length : 0;
+      const archCount = Array.isArray(b.archived_beacons) ? b.archived_beacons.length : 0;
+      const archText = archCount > 0 ? ` · 归档 ${archCount} 组流水` : '';
       const badge = active ? '<span class="pill on">ACTIVE</span>' : `<span class="pill off">UNDONE ${esc(String(b.undone_at))}</span>`;
       const btn = active ? `<button class="act stop" data-undo-batch="${esc(String(b.batch_id))}">撤回此批</button>` : '';
       return `<div class="card" style="margin:8px 0;padding:10px">
-        <div><strong>${esc(String(b.batch_id))}</strong> ${badge}　<span class="status">写入 ${count} 条 · ${esc(String(b.created_at || ''))}</span></div>
+        <div><strong>${esc(String(b.batch_id))}</strong> ${badge}　<span class="status">写入 ${count} 条${archText} · ${esc(String(b.created_at || ''))}</span></div>
         <div class="status" style="margin:4px 0;word-break:break-all">${esc(String(b.target || ''))}</div>
         ${btn}
       </div>`;
@@ -478,7 +569,8 @@ async function ingestPage(body) {
     const target = targetInput.value.trim();
     if (!target) { alert('请先选择文件/目录或输入公开链接'); return; }
     const args = [target];
-    if (mode === 'confirm' || mode === 'distill') args.push('--confirm');
+    if (mode === 'confirm' || mode === 'archive' || mode === 'distill') args.push('--confirm');
+    if (mode === 'archive') args.push('--archive-stream');
     if (mode === 'distill') args.push('--distill');
     if (body.querySelector('#ing-force').checked) args.push('--force');
     if (body.querySelector('#ing-single').checked) args.push('--allow-single-sided');
@@ -497,17 +589,22 @@ async function ingestPage(body) {
     const r = await window.mns.ingestRun(args);
     out.textContent = (r.stdout + '\n' + r.stderr).trim().slice(0, 8000);
     if (r.code === 2) {
-      hint.textContent = '检测到未确认的新格式指纹：请核对下方按角色抽样的预览确认归属无误，再点击「2. 确认指纹」或「3. 确认并离线提炼入库」。';
+      hint.textContent = '检测到未确认的新格式指纹：请核对下方按角色抽样的预览确认归属无误，再点击「2. 确认格式指纹」或「3. 纯机械加密存流水」。';
     } else if (r.ok) {
-      hint.textContent = mode === 'distill' ? '批量收编与离线提炼完成。' : '验证门通过。';
+      hint.textContent = mode === 'distill'
+        ? '批量收编与离线提炼完成。'
+        : mode === 'archive'
+          ? '已纯机械加密归档至永久流水库（零 AI / 零 Key）。'
+          : '验证门通过。';
     } else {
       hint.textContent = `执行失败（exit ${r.code}），请查看下方详细诊断。`;
     }
-    if (mode === 'distill') await loadBatches();
+    if (mode === 'distill' || mode === 'archive') await loadBatches();
   }
 
   body.querySelector('#btn-ing-preview').addEventListener('click', () => runIngest('preview'));
   body.querySelector('#btn-ing-confirm').addEventListener('click', () => runIngest('confirm'));
+  body.querySelector('#btn-ing-archive').addEventListener('click', () => runIngest('archive'));
   body.querySelector('#btn-ing-distill').addEventListener('click', () => runIngest('distill'));
 
   await loadCfg();

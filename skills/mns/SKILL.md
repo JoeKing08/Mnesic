@@ -42,12 +42,13 @@ version: 3
 
 **会话结束、任务收口、或用户说再见时，调用一次 `memory_close`** 带上你最后一轮回复的摘要。它关闭暂存桶并触发会话提炼——你的 digests 在这时变成持久记忆。漏调 close 的代价只是末轮回复摘要丢失（诚实残余损失），但整段会话都不调 close，提炼只能等空闲超时兜底，时效差一个量级。
 
-### 老会话收编分流（视宿主环境而定）
+### 老会话收编分流（零外部 API Key，直接借当前宿主模型）
 
-需要把“已经聊了很久、甚至已经触发过宿主上下文压缩”的既有会话收编进记忆库时，按宿主能力分流，绝不硬背：
-1. **本地 CLI / IDE 宿主（Claude Code / Codex / Antigravity / Cursor 等）**：有本地磁盘权限时，优先定位本机原生会话日志（如 `.jsonl`）交由本地导入，逐字无损入库，不靠模型在窗口里口述回填。
-2. **纯云端 Web / Mobile 宿主（Gemini / ChatGPT / Claude Web 等）**：新对话靠每轮 `memory_turn` 实时落盘；已经压缩过的老长会话不要让模型凭记忆复述，请用户导出对话或生成整段分享链接交由离线导入（导入完成后及时撤销公开链接）。
-3. **拿不到原文的已压缩早期轮次 → 诚实留白（fail-closed）**：`memory_turn.backfill` 仅用于补录上下文里**依然能看到原文**的断链轮次；已经被宿主压成摘要的早期轮次**禁止填 `user_msg` 伪装原文**，也不要凭印象硬凑——缺轮是诚实，瞎编是污染。
+需要把“已经聊了很久、甚至已经触发过宿主上下文压缩”的既有会话收编进记忆库时，优先走 **MCP 原生两步收编**（`memory_ingest_stage` → `memory_ingest_commit`），无需用户额外配置任何外部 API Key：
+1. **本地 CLI / IDE 宿主（Claude Code / Codex / Antigravity / Cursor 等）**：直接把本机原生会话日志路径（如 `.jsonl` / `.json` / `.vscdb`）传给 `memory_ingest_stage(source)`；服务端会确定性清洗去噪并按块吐出带 `[SPEAKER=... | event_id=<id>]` 编号的干净分片。如果用户只要纯机械加密归档原对话而不提炼，传 `archive_only: true` 即可（零模型额度）。
+2. **纯云端 Web / Mobile 宿主（Gemini / ChatGPT / Claude Web 等）**：新对话靠每轮 `memory_turn` 实时落盘；已压缩的老长会话请用户导出文件（交给本地宿主）或生成整段公开分享链接传给 `memory_ingest_stage(source="https://...")`（收编完成后提醒用户撤销公开链接）。
+3. **逐块提炼与机械防幻觉提交**：若 `memory_ingest_stage` 返回 `needs_confirmation: true`，先把角色抽样预览展示给用户确认无误后再带 `confirm: true` 重调。随后你直接用自己当前模型从 `[CURRENT_CHUNK]` DATA 中提炼最多 20 条高价值耐久记忆，每条必须**原样照抄**分片头里的 `event_id=<id>`（不要加 `ev:` 前缀）填入 `evidence_event_id` 并附逐字 `human_quote`（或使用 `proposal_ratification` 提案+确认模式），带上本会话的 `beacon`（以及多库时的 `targets`）调用 `memory_ingest_commit(stage_id, chunk_index, beacon, candidates)`——服务端会机械核对原文证据、拦截秘密与高风险覆盖、并挂 `batch_id`（支持随时 `mns ingest undo <batch_id>` 一键回滚）。若 `has_more: true`，用 `memory_ingest_stage(stage_id, chunk_index: next_chunk_index)` 拉下一块直至全部提交。
+4. **拿不到原文的已压缩早期轮次 → 诚实留白（fail-closed）**：`memory_turn.backfill` 仅用于补录上下文里**依然能看到原文**的断链轮次；已经被宿主压成摘要的早期轮次**禁止填 `user_msg` 伪装原文**，也不要凭印象硬凑——缺轮是诚实，瞎编是污染。
 
 ## 二、写入纪律（存）
 
