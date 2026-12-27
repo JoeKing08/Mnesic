@@ -3,7 +3,7 @@
  * server — hosts that cannot carry skill files (GPT-free-grade web hosts) still
  * receive the full text through the one channel they do have: tool calls.
  *
- * Single-source doctrine: skills/mns-memory/SKILL.md in the repo/package IS the
+ * Single-source doctrine: skills/mns/SKILL.md in the repo/package IS the
  * text — the server reads that file, never a copy. Copies drift; the byte-identity
  * probe locks this. The response is a PURE STATIC resource: no memory or session
  * content is ever interpolated into it — byte-identity is not just drift armor,
@@ -27,7 +27,7 @@ function skillPath(): string {
   // repo layout and the npm package layout (files: dist/src, skills) share
   // this relative shape — one resolution rule serves both.
   const here = path.dirname(fileURLToPath(import.meta.url));
-  return path.resolve(here, '../../../skills/mns-memory/SKILL.md');
+  return path.resolve(here, '../../../skills/mns/SKILL.md');
 }
 
 /** raw file bytes — ext-skills digests cover raw bytes, never re-encoded text. */

@@ -22,9 +22,10 @@ test('EP-L1 (failover ordering): dead preferred falls through to live candidate;
   const senderHome = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-ep-send-'));
   const secret = Buffer.from('failover-test-secret-32bytes-pad!').toString('base64');
   let bridge: { close(): void } | null = null;
+  let receiver: ReturnType<typeof startClusterServer> | null = null;
   try {
     // receiver: live server on an ephemeral port
-    const receiver = startClusterServer(receiverHome, 0);
+    receiver = startClusterServer(receiverHome, 0);
     await new Promise((r) => setTimeout(r, 250));
     const livePort = (receiver.address() as { port: number }).port;
     // dead endpoint: a port nothing listens on (high port, loopback)
@@ -46,9 +47,9 @@ test('EP-L1 (failover ordering): dead preferred falls through to live candidate;
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'batch-failover.json'), 'failover-payload');
     bridge = startClusterBridge(senderHome, 'dev-sender', { tcpPort: 0, udpPort: 0, announce: false, log: () => {} });
-    // ferry scans every 2s — wait for the fallthrough+promotion
+    // ferry scans every 2s — wait for the fallthrough+promotion under parallel load
     let landed = false;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 40; i++) {
       await new Promise((r) => setTimeout(r, 400));
       if (fs.existsSync(path.join(receiverHome, 'federation-ingress', 'dev-sender', 'batch-failover.json'))) { landed = true; break; }
     }
@@ -57,8 +58,8 @@ test('EP-L1 (failover ordering): dead preferred falls through to live candidate;
     const peers = loadClusterPeers(senderHome);
     const peer = peers.peers.find((p) => p.peer_device_id === 'dev-receiver');
     assert.equal(peer?.endpoint?.port, livePort, 'successful candidate promoted to preferred endpoint (persisted)');
-    receiver.close();
   } finally {
+    receiver?.close();
     bridge?.close();
     fs.rmSync(receiverHome, { recursive: true, force: true });
     fs.rmSync(senderHome, { recursive: true, force: true });

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+.mns/
 .mns-memory/
 *.log
 *.tmp

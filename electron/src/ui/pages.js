@@ -1,6 +1,6 @@
-/* page modules — init wizard, cluster, connect tutorial, harvest, browse.
+/* page modules — init wizard, cluster, connect tutorial, ingest, harvest, browse, adopt.
    orchestration discipline: every action spawns the existing CLI through
-   window.mns.syncRun — zero re-implemented logic in the GUI. dangerous-goods
+   window.mns.syncRun / ingestRun — zero re-implemented logic in the GUI. dangerous-goods
    ceremonies keep type-YES text friction, never buttons (ritual semantics). */
 
 async function initWizardPage(body) {
@@ -160,9 +160,8 @@ const HOST_GUIDES = [
       '启动记忆服务（总览页大按钮），等 capability URL 出现并复制',
       '打开 chatgpt.com/plugins → 添加自定义 MCP 服务器',
       '粘贴 capability URL，身份验证选 NONE（大写）',
-      '勾选风险提示 → 创建为插件 → 连接',
-      '把 skills/mns-memory/SKILL.md 内容装进插件 skill 栏',
-      '验证：让 ChatGPT 写一条测试记忆，换宿主召回它',
+      '勾选风险提示 → 创建为插件 → 连接（纯接 MCP，服务端自教会，免装泛 Skill）',
+      '验证：日常开窗首轮 @mns 写一条测试记忆，换宿主召回它',
     ],
   },
   {
@@ -171,7 +170,7 @@ const HOST_GUIDES = [
       '启动记忆服务并复制 capability URL',
       'gemini.google.com/customize/connectors → 粘贴为 MCP Server URL',
       'OAuth Client ID/secret 留空 → 手点风险复选框（自定义控件）→ Connect',
-      '聊天里 @Mnesic Memory 调用；skill 内容进 Gemini 自定义指令',
+      '纯接 MCP，免装泛 Skill；日常开窗首轮 @mns 调用即可',
       '注意：18+/美国/个人账号/仅英文/须开 History',
     ],
   },
@@ -181,15 +180,15 @@ const HOST_GUIDES = [
       '启动记忆服务并复制 capability URL',
       'Grok Connect Apps → 添加自定义连接器，粘贴 URL',
       '自定义 header 可放静态 token（capability URL 本身已含凭证，无需额外）',
-      '验证同上',
+      '纯接 MCP，免装泛 Skill；日常开窗首轮 @mns 验证同上',
     ],
   },
   {
     id: 'harness', name: '应用端 harness 系（Claude Code / Codex / Desktop 等）',
     steps: [
       'harness 系走 stdio 本地直连，不需要隧道：',
-      'MCP 配置加：node <repo>/dist/src/memory/mcp-server.js --home ~/.mns-memory',
-      'skill 文件落各客户端 rules/instructions 通道',
+      'MCP 配置加：node <repo>/dist/src/memory/mcp-server.js --home ~/.mns',
+      '纯接 MCP 即可（服务端工具描述自带完整行为规范，无需手工装泛 Skill）',
       '本地信任无鉴权——物理边界诚实：字节是否到云不在服务端射程',
     ],
   },
@@ -224,9 +223,9 @@ function connectPage(body) {
 function harvestPage(body) {
   body.innerHTML = `
     <div class="card">
-      <h1>收割与回填——两个方向，别混</h1>
-      <p class="status"><b>收割 harvest（库 → AI）</b>：AI 宿主把记忆库的内容逐页领进自己的上下文——memory_harvest_start/export/status 三动词，server 侧账本机械判完整性，进度条显示的是真实页发放完成度，不是感觉。本页面观察与导出的是这个方向。</p>
-      <p class="status" style="margin-top:6px"><b>回填 backfill（AI → 库）</b>：方向相反——AI 宿主把自己够得着的所有记忆渠道（历史对话/旧宿主/散落上下文）倒灌进记忆库，由 MCP prompt 仪式的 backfill 引导词驱动（"you are the backfill operator"）。真正意义上的"收编"是这个方向：把 AI 侧的家当收进库里。想启动它，在已接入的宿主里让模型执行 backfill 仪式即可——此页面不承载该流程（它是 AI 侧的仪式，不是 operator 按钮）。</p>
+      <h1>收割与导出——与「旧会话收编」区分</h1>
+      <p class="status"><b>收割 harvest（库 → AI）</b>：AI 宿主把记忆库的内容逐页领进自己的上下文——memory_harvest_start/export/status 三动词，server 侧账本机械判完整性。本页面承载库导出方向。</p>
+      <p class="status" style="margin-top:6px"><b>旧会话批量离线收编（AI → 库）</b>：已升级为独立的「旧会话收编」标签页（<code>mns ingest</code>）——采集与提炼物理分离，先解析原记录再由你配置的 Distiller 离线提炼，并支持按批一键撤回。</p>
       <h1 style="margin-top:14px">operator 导出（mns sync dump）</h1>
       <p class="status">导出默认加密形态（毁 key 即销毁导出物）。明文导出是危险品仪式——需要键入 YES 的文本摩擦，永不按钮化。</p>
       <button class="act" id="btn-dump">加密导出全部记忆</button>
@@ -295,7 +294,7 @@ async function adoptPage(body) {
   const home = await window.mns.homePath();
   const exists = await window.mns.homeExists();
   body.innerHTML = `
-    <p>换机/重装后的接管仪式：把旧机器的 <code>.mns-memory</code> 文件夹完整复制到本机标准位置，然后在此执行领养——
+    <p>换机/重装后的接管仪式：把旧机器的 <code>.mns</code> 文件夹完整复制到本机标准位置，然后在此执行领养——
     领养会把每个库的 fencing epoch 单方面跳变 +1000：<b>旧机器就算还活着，它之后的所有写入在数学上全部作废</b>，无需旧机器配合。</p>
     <p class="status">标准位置：<code>${esc(home)}</code> ${exists ? '（已存在）' : '（当前不存在——先把旧 home 复制到这里）'}</p>
     <div class="card" style="margin-top:8px">
@@ -335,4 +334,184 @@ async function adoptPage(body) {
   });
 }
 
-window.pageModules = { initWizardPage, clusterPage, connectPage, harvestPage, browsePage, adoptPage };
+async function ingestPage(body) {
+  body.innerHTML = `
+    <div class="card">
+      <h1>1. Distiller 离线提炼端点配置</h1>
+      <p class="status">采集与提炼物理分离：解析仅用确定性/声明式配方，不向原对话宿主请求摘要；仅在需要离线提炼成长期记忆时调用你配置的 OpenAI 兼容端点。</p>
+      <div id="ing-cfg-status" class="status" style="margin:6px 0">读取配置中…</div>
+      <div style="display:grid;gap:8px;max-width:640px">
+        <label class="status">API Endpoint URL：<br><input type="text" id="ing-url" placeholder="https://api.openai.com/v1/chat/completions" style="width:100%;padding:5px"></label>
+        <label class="status">Model：<br><input type="text" id="ing-model" placeholder="gpt-4o-mini" style="width:100%;padding:5px"></label>
+        <label class="status">API Key（留空表示保留已存密钥）：<br><input type="password" id="ing-key" placeholder="sk-..." style="width:100%;padding:5px"></label>
+      </div>
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="act" id="btn-ing-save">保存配置</button>
+        <button class="act" id="btn-ing-test">连通性自检</button>
+      </div>
+      <pre id="ing-cfg-out" style="display:none"></pre>
+    </div>
+    <div class="card">
+      <h1>2. 选择来源、异构预检与批量收编（mns ingest）</h1>
+      <p class="status">支持本地导出文件（<code>.jsonl/.json/.html/.txt/.md</code>）、目录、SQLite 数据库（<code>.vscdb/.sqlite/.db</code>）或公开 <code>https://</code> 分享链接。首次遇到新格式指纹会强制展示按角色抽样的预览确认。</p>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input type="text" id="ing-target" placeholder="输入文件/目录路径，或 https:// 公开链接" style="flex:1;min-width:260px;padding:6px">
+        <button class="act" id="btn-pick-file">选文件</button>
+        <button class="act" id="btn-pick-dir">选文件夹</button>
+      </div>
+      <div style="margin-top:8px;display:flex;gap:14px;flex-wrap:wrap">
+        <label class="status"><input type="checkbox" id="ing-force"> 忽略增量游标重扫（<code>--force</code>）</label>
+        <label class="status"><input type="checkbox" id="ing-single"> 允许单边残卷（<code>--allow-single-sided</code>）</label>
+      </div>
+      <details style="margin-top:8px">
+        <summary class="status" style="cursor:pointer">自定义 SQLite 查询（仅非标准表结构时填写）</summary>
+        <div style="display:grid;gap:6px;margin-top:6px;max-width:640px">
+          <input type="text" id="ing-sql" placeholder="SELECT id, role, text, ts FROM messages ORDER BY id ASC" style="padding:4px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <input type="text" id="ing-role-col" placeholder="role 列名" style="flex:1;padding:4px">
+            <input type="text" id="ing-text-col" placeholder="text 列名" style="flex:1;padding:4px">
+          </div>
+        </div>
+      </details>
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="act" id="btn-ing-preview">1. 预检与预览样本</button>
+        <button class="act" id="btn-ing-confirm">2. 确认指纹（仅缓存配方）</button>
+        <button class="act" id="btn-ing-distill">3. 确认并离线提炼入库</button>
+      </div>
+      <div id="ing-run-hint" class="status" style="margin-top:8px"></div>
+      <pre id="ing-run-out" style="display:none"></pre>
+    </div>
+    <div class="card">
+      <h1>3. 收编批次记录与一键撤回</h1>
+      <p class="status">每批离线提炼都会分配唯一 <code>batch_id</code>；发现误提取可一键整批遗忘并重置对应文件增量游标。</p>
+      <div id="ing-batches"><span class="status">加载批次中…</span></div>
+      <pre id="ing-undo-out" style="display:none"></pre>
+    </div>`;
+
+  const cfgStatus = body.querySelector('#ing-cfg-status');
+  const urlInput = body.querySelector('#ing-url');
+  const modelInput = body.querySelector('#ing-model');
+  const keyInput = body.querySelector('#ing-key');
+  const cfgOut = body.querySelector('#ing-cfg-out');
+
+  async function loadCfg() {
+    const r = await window.mns.ingestRun(['config', '--show']);
+    try {
+      const cfg = JSON.parse(r.stdout || '{}');
+      if (cfg.url) urlInput.value = cfg.url;
+      if (cfg.model) modelInput.value = cfg.model;
+      cfgStatus.textContent = cfg.configured
+        ? `当前已配置：${cfg.model || '(default)'} @ ${cfg.url}${cfg.key_present ? '（密钥已保存）' : '（无密钥）'}`
+        : '尚未配置离线提炼端点（预检/预览不需要端点，仅 --distill 需要）。';
+    } catch {
+      cfgStatus.textContent = '配置读取失败：' + (r.stderr || r.stdout || 'unknown').slice(0, 200);
+    }
+  }
+
+  async function loadBatches() {
+    const box = body.querySelector('#ing-batches');
+    const r = await window.mns.ingestRun(['batches', '--json']);
+    let list = [];
+    try { list = JSON.parse(r.stdout || '[]'); } catch { list = []; }
+    if (!Array.isArray(list) || list.length === 0) {
+      box.innerHTML = '<span class="status">暂无离线提炼批次记录。</span>';
+      return;
+    }
+    box.innerHTML = list.map((b) => {
+      const active = !b.undone_at;
+      const count = Array.isArray(b.written_ids) ? b.written_ids.length : 0;
+      const badge = active ? '<span class="pill on">ACTIVE</span>' : `<span class="pill off">UNDONE ${esc(String(b.undone_at))}</span>`;
+      const btn = active ? `<button class="act stop" data-undo-batch="${esc(String(b.batch_id))}">撤回此批</button>` : '';
+      return `<div class="card" style="margin:8px 0;padding:10px">
+        <div><strong>${esc(String(b.batch_id))}</strong> ${badge}　<span class="status">写入 ${count} 条 · ${esc(String(b.created_at || ''))}</span></div>
+        <div class="status" style="margin:4px 0;word-break:break-all">${esc(String(b.target || ''))}</div>
+        ${btn}
+      </div>`;
+    }).join('');
+    box.querySelectorAll('button[data-undo-batch]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const batchId = btn.getAttribute('data-undo-batch');
+        if (!confirm(`确认撤回批次 ${batchId} 写入的全部记忆并重置游标？`)) return;
+        btn.disabled = true;
+        const ur = await window.mns.ingestRun(['undo', batchId]);
+        const uOut = body.querySelector('#ing-undo-out');
+        uOut.style.display = '';
+        uOut.textContent = (ur.stdout + '\n' + ur.stderr).trim();
+        await loadBatches();
+      });
+    });
+  }
+
+  body.querySelector('#btn-ing-save').addEventListener('click', async () => {
+    const u = urlInput.value.trim();
+    const m = modelInput.value.trim();
+    const k = keyInput.value;
+    if (!u) { alert('请填写 API Endpoint URL'); return; }
+    const args = ['config', '--url', u];
+    if (m) args.push('--model', m);
+    if (k) args.push('--key', k);
+    const r = await window.mns.ingestRun(args);
+    cfgOut.style.display = '';
+    cfgOut.textContent = (r.stdout + '\n' + r.stderr).trim();
+    keyInput.value = '';
+    await loadCfg();
+  });
+
+  body.querySelector('#btn-ing-test').addEventListener('click', async () => {
+    cfgOut.style.display = '';
+    cfgOut.textContent = '连通性自检中…';
+    const r = await window.mns.ingestRun(['config', '--test']);
+    cfgOut.textContent = (r.stdout + '\n' + r.stderr).trim();
+  });
+
+  const targetInput = body.querySelector('#ing-target');
+  body.querySelector('#btn-pick-file').addEventListener('click', async () => {
+    const p = await window.mns.pickFile();
+    if (p) targetInput.value = p;
+  });
+  body.querySelector('#btn-pick-dir').addEventListener('click', async () => {
+    const p = await window.mns.pickDirectory();
+    if (p) targetInput.value = p;
+  });
+
+  async function runIngest(mode) {
+    const target = targetInput.value.trim();
+    if (!target) { alert('请先选择文件/目录或输入公开链接'); return; }
+    const args = [target];
+    if (mode === 'confirm' || mode === 'distill') args.push('--confirm');
+    if (mode === 'distill') args.push('--distill');
+    if (body.querySelector('#ing-force').checked) args.push('--force');
+    if (body.querySelector('#ing-single').checked) args.push('--allow-single-sided');
+    const sql = body.querySelector('#ing-sql').value.trim();
+    const roleCol = body.querySelector('#ing-role-col').value.trim();
+    const textCol = body.querySelector('#ing-text-col').value.trim();
+    if (sql || roleCol || textCol) {
+      if (!sql || !roleCol || !textCol) { alert('自定义 SQLite 需同时填写 SQL、role 列名与 text 列名'); return; }
+      args.push('--sql', sql, '--role-col', roleCol, '--text-col', textCol);
+    }
+    const hint = body.querySelector('#ing-run-hint');
+    const out = body.querySelector('#ing-run-out');
+    hint.textContent = '执行中…';
+    out.style.display = '';
+    out.textContent = '';
+    const r = await window.mns.ingestRun(args);
+    out.textContent = (r.stdout + '\n' + r.stderr).trim().slice(0, 8000);
+    if (r.code === 2) {
+      hint.textContent = '检测到未确认的新格式指纹：请核对下方按角色抽样的预览确认归属无误，再点击「2. 确认指纹」或「3. 确认并离线提炼入库」。';
+    } else if (r.ok) {
+      hint.textContent = mode === 'distill' ? '批量收编与离线提炼完成。' : '验证门通过。';
+    } else {
+      hint.textContent = `执行失败（exit ${r.code}），请查看下方详细诊断。`;
+    }
+    if (mode === 'distill') await loadBatches();
+  }
+
+  body.querySelector('#btn-ing-preview').addEventListener('click', () => runIngest('preview'));
+  body.querySelector('#btn-ing-confirm').addEventListener('click', () => runIngest('confirm'));
+  body.querySelector('#btn-ing-distill').addEventListener('click', () => runIngest('distill'));
+
+  await loadCfg();
+  await loadBatches();
+}
+
+window.pageModules = { initWizardPage, clusterPage, connectPage, ingestPage, harvestPage, browsePage, adoptPage };

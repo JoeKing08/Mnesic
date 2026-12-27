@@ -17,9 +17,9 @@ npm run build
 ```json
 {
   "mcpServers": {
-    "mns-memory": {
+    "mns": {
       "command": "node",
-      "args": ["<repo>/dist/src/memory/mcp-server.js", "--home", "~/.mns-memory"]
+      "args": ["<repo>/dist/src/memory/mcp-server.js", "--home", "~/.mns"]
     }
   }
 }
@@ -75,7 +75,7 @@ endpoint 故障时自动降级词面检索且**注入块头部显式标注** `[m
 distiller 提炼写入默认只在「约定级」低于用户直述（distilled tag）。跑一次 operator 仪式后升级为**验证级**——scan 时可证明地区分，提炼物天花板 800 永不能骑关键地板（850）：
 
 ```bash
-node <repo>/dist/src/memory/delegate-init.js --home ~/.mns-memory --days 90
+node <repo>/dist/src/memory/delegate-init.js --home ~/.mns --days 90
 ```
 
 产出 `<home>/delegate/`（子身份私钥+证书，0600 ACL）。distill-shim 自动拾取，无需改任何配置。90 天到期后重跑即可续期；吊销 = 在 trusted-keys 里把该设备标记 revoked（前向单向）。**委托私钥不要出现在不做提炼的机器上**——物理隔离即语义隔离。
@@ -165,7 +165,7 @@ human_authority。请把你的安全想象严格限制在这个边界内：这�
 
 记忆库只覆盖接入之后的新记忆——接入前的历史需要**你显式触发一次回填仪式**（charter 路径四）。形态：AI 自己当执行者，不是工具替你翻文件。
 
-在挂好 MCP 的会话里对 AI 说："执行 mns-memory 的 backfill prompt"（或直接调 prompts/get backfill 展开）。仪式是六步原子 checklist，弱模型也能机械执行：列出它能触及的记忆通道→逐通道逐条 memory_write（tag backfill+通道名）→逐通道汇报。server 侧容错兜底：重复自动吸收、格式错误回灌、信任帽防爆。
+在挂好 MCP 的会话里对 AI 说："执行 mns 的 backfill prompt"（或直接调 prompts/get backfill 展开）。仪式是六步原子 checklist，弱模型也能机械执行：列出它能触及的记忆通道→逐通道逐条 memory_write（tag backfill+通道名）→逐通道汇报。server 侧容错兜底：重复自动吸收、格式错误回灌、信任帽防爆。
 
 **回填后必做**：核对带 backfill 标签的条目（用 memory_recall 检索），重要的条目逐一过 YES/NO 确认升级（见上节）——回填内容是 owner_delegated 推断级（帽 800），只有经你确认才升 owner_self 够格骑地板。这是设计不是麻烦：AI 自述的记忆不等于你说过的话。
 

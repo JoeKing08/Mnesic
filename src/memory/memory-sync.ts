@@ -8,15 +8,15 @@
  * machinery, zero core/profile changes.
  *
  * Usage:
- *   node dist/src/memory/memory-sync.js device --home ~/.mns-memory
+ *   node dist/src/memory/memory-sync.js device --home ~/.mns
  *     Print this device's device_id + encryption public key (exchange out-of-band).
- *   node dist/src/memory/memory-sync.js export --home ~/.mns-memory --out <dir>
+ *   node dist/src/memory/memory-sync.js export --home ~/.mns --out <dir>
  *       [--target-device <id> --recipient-pub <spki-b64>] [--skip-manifest <file>]
  *     Export sync package; optionally write X25519-wrapped memory keys for the target
  *     device into the sibling <out>-wraps/*.wrap.json (raw keys never leave device).
  *     Wraps must not live inside the package — import validation treats unknown pieces
  *     as unexpected and fails the whole package.
- *   node dist/src/memory/memory-sync.js import --home ~/.mns-memory --pkg <dir>
+ *   node dist/src/memory/memory-sync.js import --home ~/.mns --pkg <dir>
  *     Import sync package (verified, idempotent), then apply any wrapped keys in the
  *     package targeted at this device.
  */
@@ -1293,7 +1293,7 @@ async function main(): Promise<void> {
       '2. TRUST — on each other device run: mns sync init --home <dir> --pin-file <this-device.json>  (one command both bootstraps and pins)',
       '3. FIRST SYNC — on the device holding memories: mns sync export --home <dir> --out pkg --target-device <peer-id> --recipient-pub <peer-encryption-pub>; move pkg + pkg-wraps to the peer; there: mns sync import --home <dir> --pkg pkg',
       '4. DELEGATION — for AI hosts writing on your behalf: mns delegate-init --home <dir> (mints owner_delegated certs; erasure/coverage powers require this in the federation)',
-      '5. HOST WIRING — desktop hosts: point at mns mcp (stdio). Web hosts: run mns sync remote-init --label <name> then mns mcp-http --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). The server self-teaches memory discipline through the MCP channel (memory_skill tool + reminders) — no manual skill installation needed for MCP-capable hosts; installing skills/mns-memory/SKILL.md manually is optional belt-and-suspenders for hosts with native skill mechanisms',
+      '5. HOST WIRING — desktop hosts: point at mns mcp (stdio). Web hosts: run mns sync remote-init --label <name> then mns mcp-http --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). The server self-teaches memory discipline through the MCP channel (memory_skill tool + reminders) — no manual skill installation needed for MCP-capable hosts; installing skills/mns/SKILL.md manually is optional belt-and-suspenders for hosts with native skill mechanisms',
       '6. VERIFY — ask the host to memory_write a test fact, then memory_recall it from a second host. Cross-host memory is live when the second host reads what the first one wrote',
     ];
     console.log(JSON.stringify({

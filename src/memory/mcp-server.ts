@@ -46,7 +46,7 @@ interface JsonRpcRequest {
 }
 
 function defaultHome(): string {
-  return path.join(os.homedir(), '.mns-memory');
+  return path.join(os.homedir(), '.mns');
 }
 
 export function openMemoryBank(homeDir: string): MemoryBank {
@@ -1009,7 +1009,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
   // it would create a lifecycle surface for near-zero gain.
   const skillFetchLedger = new Map<string, { version: number; countAtFetch: number }>();
   const skillTurnCounts = new Map<string, number>();
-  // receipt chain (autopilot v2 — ThreadPass-session harvest): every memory_turn response
+  // receipt chain (autopilot v2 — Mnesic-session harvest): every memory_turn response
   // mints a short server-side receipt code. The model ends its visible reply with it and
   // carries it back as prev_receipt next turn — three effects in one artifact: the USER can
   // eyeball-verify the check-in actually happened (unforgeable, the model cannot invent a
@@ -1025,7 +1025,7 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
   const mintReceipt = (base: string, count: number, prev: string): string =>
     crypto.createHmac('sha256', receiptKey).update(`${base}|${count}|${prev}`).digest('hex').slice(0, 8);
   const SKILL_DECAY_TURNS = Number(process.env.MNS_SKILL_DECAY_TURNS ?? 50) || 50;
-  if (!loadSkillText()) console.error('mns mcp: CORRUPTION — skills/mns-memory/SKILL.md unreadable; self-teaching channel degraded (loud by design, never silent)');
+  if (!loadSkillText()) console.error('mns mcp: CORRUPTION — skills/mns/SKILL.md unreadable; self-teaching channel degraded (loud by design, never silent)');
   const mintSessionToken = (): string => `mns-st-${crypto.randomBytes(16).toString('hex')}`;
 
   // resolution semantics (signed):
@@ -2970,13 +2970,13 @@ ${fenced}`,
         }
         case 'memory_skill': {
           // self-teaching server arc: the full usage discipline as a static resource.
-          // STATIC BY LAW — content[0] is byte-identical to skills/mns-memory/SKILL.md
+          // STATIC BY LAW — content[0] is byte-identical to skills/mns/SKILL.md
           // for every caller. Nothing session- or memory-derived is ever interpolated:
           // byte-identity is not just drift armor, it seals the DATA-to-instruction
           // escalation door (memory content must never reach an instruction-grade channel).
           const sk = loadSkillText();
           if (!sk) {
-            return textResult('skill text unavailable — skills/mns-memory/SKILL.md missing from this installation (package corruption; reinstall or report)', true);
+            return textResult('skill text unavailable — skills/mns/SKILL.md missing from this installation (package corruption; reinstall or report)', true);
           }
           // fetch credit: the teaching ledger keys on the resolved session base. Edge
           // sessions pass their session_token; stdio owner channel has exactly one base
@@ -3387,7 +3387,7 @@ export const SERVER_INSTRUCTIONS: string =
 
 // ext-skills (SEP-2640): single static skill, content-bound — digests are computable
 // because the bytes are static. dynamic would be a lie here and some hosts decline those.
-const SKILL_URI = 'skill://mns-memory/SKILL.md';
+const SKILL_URI = 'skill://mns/SKILL.md';
 
 /**
  * minimal YAML-frontmatter scalar parse — honest constraint in writing: handles only
@@ -3440,7 +3440,7 @@ export async function dispatchRpc(
       result: {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {}, prompts: {}, resources: {}, extensions: { 'io.modelcontextprotocol/skills': {} } },
-        serverInfo: { name: 'mns-memory', version: '0.1.0' },
+        serverInfo: { name: 'mns', version: '0.1.0' },
         // protocol-guidance arc: server-level instructions — the only MCP channel that
         // loads at session start even when tool definitions are lazy-loaded (Claude Code,
         // ChatGPT/Codex both consume it; hosts that ignore it cost nothing). The core
@@ -3466,7 +3466,7 @@ export async function dispatchRpc(
         resultType: 'complete',
         supportedVersions: [PROTOCOL_VERSION, '2026-07-28'],
         capabilities: { tools: {}, prompts: {}, resources: {}, extensions: { 'io.modelcontextprotocol/skills': {} } },
-        _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'mns-memory', version: '0.1.0' } },
+        _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'mns', version: '0.1.0' } },
         instructions: SERVER_INSTRUCTIONS,
         ttlMs: 3600000,
         cacheScope: 'public',
@@ -3485,7 +3485,7 @@ export async function dispatchRpc(
   if (req.method === 'skills/list' || req.method === 'skills/get') {
     const entry = buildSkillEntry();
     if (!entry) {
-      return { jsonrpc: '2.0', id, error: { code: -32603, message: 'skill content unavailable — installation corruption (skills/mns-memory/SKILL.md unreadable)' } };
+      return { jsonrpc: '2.0', id, error: { code: -32603, message: 'skill content unavailable — installation corruption (skills/mns/SKILL.md unreadable)' } };
     }
     if (req.method === 'skills/get') {
       const params = (req.params ?? {}) as { uri?: string };
@@ -3499,7 +3499,7 @@ export async function dispatchRpc(
   if (req.method === 'resources/list') {
     const sk = loadSkillText();
     return { jsonrpc: '2.0', id, result: {
-      resources: sk ? [{ uri: SKILL_URI, name: 'mns-memory', description: 'cross-host persistent-memory usage discipline — when to recall, when to write, what never to write', mimeType: 'text/markdown' }] : [],
+      resources: sk ? [{ uri: SKILL_URI, name: 'mns', description: 'cross-host persistent-memory usage discipline — when to recall, when to write, what never to write', mimeType: 'text/markdown' }] : [],
     } };
   }
   if (req.method === 'resources/read') {

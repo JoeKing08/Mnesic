@@ -228,7 +228,6 @@ export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): ne
   });
   server.listen(port);
   return server;
-  return server;
 }
 
 /** frame encode: [u32 header-len][header json][payload] */
@@ -241,12 +240,41 @@ function encodeBatch(header: WireHeader, payload: Buffer): Buffer {
 
 function pushFile(host: string, port: number, header: WireHeader, payload: Buffer): Promise<void> {
   return new Promise((resolve, reject) => {
+    let connected = false;
+    let finishedWrite = false;
+    const connectTimer = setTimeout(() => {
+      if (!connected) {
+        sock.destroy();
+        reject(new Error('connect timeout'));
+      }
+    }, 2500);
+    connectTimer.unref();
+    const totalTimer = setTimeout(() => {
+      sock.destroy();
+      reject(new Error('push timeout'));
+    }, 15000);
+    totalTimer.unref();
     const sock = net.createConnection({ host, port }, () => {
-      sock.end(encodeBatch(header, payload));
+      connected = true;
+      clearTimeout(connectTimer);
+      sock.end(encodeBatch(header, payload), () => {
+        finishedWrite = true;
+      });
     });
-    sock.on('close', () => resolve());
-    sock.on('error', reject);
-    setTimeout(() => { sock.destroy(); reject(new Error('push timeout')); }, 15000).unref();
+    sock.on('close', (hadError) => {
+      clearTimeout(connectTimer);
+      clearTimeout(totalTimer);
+      if (hadError || !connected || !finishedWrite) {
+        reject(new Error('connection closed before write completed'));
+      } else {
+        resolve();
+      }
+    });
+    sock.on('error', (err) => {
+      clearTimeout(connectTimer);
+      clearTimeout(totalTimer);
+      reject(err);
+    });
   });
 }
 

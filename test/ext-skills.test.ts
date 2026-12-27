@@ -13,8 +13,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dispatchRpc } from '../src/memory/mcp-server.js';
 
-const repoSkillPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../skills/mns-memory/SKILL.md');
-const SKILL_URI = 'skill://mns-memory/SKILL.md';
+const repoSkillPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../skills/mns/SKILL.md');
+const SKILL_URI = 'skill://mns/SKILL.md';
 
 const nullHandler = (async () => ({})) as never;
 
@@ -40,7 +40,7 @@ test('SK-L2: skills/list serves exactly one content-bound entry — complete man
   const entry = result.skills[0];
   assert.equal(entry.uri, SKILL_URI, 'uri is the skill-path-final-segment-conformant address');
   const fm = entry.frontmatter as Record<string, unknown>;
-  assert.equal(fm.name, 'mns-memory', 'frontmatter name — final path segment equality is a MUST');
+  assert.equal(fm.name, 'mns', 'frontmatter name — final path segment equality is a MUST');
   assert.ok(typeof fm.description === 'string' && fm.description.length > 10, 'description carried verbatim');
   assert.equal(typeof fm.version, 'number', 'version renders as a number');
   assert.ok(Array.isArray(entry.resources), 'content-bound resources array — "dynamic" would be a lie for static bytes');
@@ -80,7 +80,7 @@ test('SK-L5: resources/read of the skill uri returns bytes identical to the repo
   const entry = (list.result as { skills: Array<{ resources: Array<{ digest: string }> }> }).skills[0];
   const recompute = `sha256:${crypto.createHash('sha256').update(Buffer.from(contents[0].text, 'utf8')).digest('hex')}`;
   assert.equal(recompute, entry.resources[0].digest, 'host re-digesting what it read reproduces the manifest — verification actually verifies');
-  const bad = await rpc('resources/read', { uri: 'skill://mns-memory/NOPE.md' });
+  const bad = await rpc('resources/read', { uri: 'skill://mns/NOPE.md' });
   assert.ok(bad.error, 'unknown resource errors');
 });
 

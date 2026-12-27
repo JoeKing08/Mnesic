@@ -10,6 +10,7 @@
  *   5. Canonical Event IR output ready for chronological offline distillation
  */
 
+import dns from 'node:dns';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -82,6 +83,30 @@ export function assertSafePublicUrl(rawUrl: string): URL {
   return parsed;
 }
 
+/**
+ * Resolve DNS before connecting and verify no resolved IP belongs to private/loopback/CGNAT space,
+ * blocking DNS rebinding and internal host aliases.
+ */
+export async function assertSafePublicUrlResolved(rawUrl: string): Promise<URL> {
+  const parsed = assertSafePublicUrl(rawUrl);
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIP(host) === 0) {
+    const records = await dns.promises.lookup(host, { all: true });
+    if (records.length === 0) {
+      throw new Error(`DNS lookup returned no addresses for ${host}`);
+    }
+    for (const rec of records) {
+      if (rec.family === 4 && isPrivateIpv4(rec.address)) {
+        throw new Error(`Blocked DNS resolution of ${host} to private/loopback IPv4 ${rec.address}`);
+      }
+      if (rec.family === 6 && isPrivateIpv6(rec.address)) {
+        throw new Error(`Blocked DNS resolution of ${host} to private/loopback IPv6 ${rec.address}`);
+      }
+    }
+  }
+  return parsed;
+}
+
 // ---------------------------------------------------------------------------
 // 2. Structural Shape Sketching (full-file heterogeneous node sampling)
 // ---------------------------------------------------------------------------
@@ -120,7 +145,7 @@ function shapeSignatureOf(obj: Record<string, unknown>): string {
         : '';
       return `${k}:obj(${Object.keys(inner).sort().slice(0, 6).join(',')}${roleHint}${contentArr})`;
     }
-    if (k === 'role' || k === 'type' || k === 'sender' || k === 'author') {
+    if (k === 'role' || k === 'type' || k === 'sender' || k === 'author' || k === 'source') {
       return `${k}=${String(v).slice(0, 32)}`;
     }
     return `${k}:${typeof v}`;
@@ -237,11 +262,18 @@ export function extractHtmlLeafTextPool(html: string): string[] {
 function normalizeRole(raw: unknown): EventActorKind {
   if (typeof raw !== 'string') return 'unknown';
   const r = raw.trim().toLowerCase();
-  if (r === 'user' || r === 'human' || r === 'human_owner' || r === 'owner') return 'human';
-  if (r === 'assistant' || r === 'model' || r === 'ai' || r === 'ai_assistant' || r === 'bot') return 'assistant';
-  if (r === 'tool' || r === 'tool_result' || r === 'function') return 'tool';
-  if (r === 'system' || r === 'developer') return 'system';
+  if (r === 'user' || r === 'human' || r === 'human_owner' || r === 'owner' || r === 'user_input' || r === 'user_explicit' || r === 'human_input') return 'human';
+  if (r === 'assistant' || r === 'model' || r === 'ai' || r === 'ai_assistant' || r === 'bot' || r === 'planner_response' || r === 'agent_response' || r === 'assistant_response') return 'assistant';
+  if (r === 'tool' || r === 'tool_result' || r === 'tool_output' || r === 'tool_response' || r === 'function' || r === 'generic') return 'tool';
+  if (r === 'system' || r === 'developer' || r === 'system_message' || r === 'checkpoint' || r === 'error_message' || r === 'system_event') return 'system';
   return 'unknown';
+}
+
+function unwrapUserRequestEnvelope(rawText: string): { text: string; unwrapped: boolean } {
+  const matches = [...rawText.matchAll(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/gi)];
+  if (matches.length === 0) return { text: rawText, unwrapped: false };
+  const inner = matches.map((m) => m[1].trim()).filter((s) => s.length > 0).join('\n');
+  return inner.length > 0 ? { text: inner, unwrapped: true } : { text: rawText, unwrapped: false };
 }
 
 function normalizeTimestamp(raw: unknown): string | undefined {
@@ -352,9 +384,24 @@ export function extractFromJsonl(
     const msg = (rec.message && typeof rec.message === 'object' && !Array.isArray(rec.message))
       ? (rec.message as Record<string, unknown>)
       : rec;
-    const rawRole = msg.role ?? rec.role ?? rec.type ?? rec.sender;
+    const explicitRole = msg.role ?? rec.role ?? rec.sender;
+    const roleFromExplicit = normalizeRole(explicitRole);
+    const rawRole = (explicitRole !== undefined && roleFromExplicit !== 'unknown')
+      ? explicitRole
+      : (rec.type !== undefined && normalizeRole(rec.type) !== 'unknown' ? rec.type : (explicitRole ?? rec.type ?? rec.source));
     const rawContent = msg.content ?? rec.content ?? rec.text;
-    const { parts, text, dominantType } = extractPartsFromContent(rawContent);
+    const extracted = extractPartsFromContent(rawContent);
+    const parts = [...extracted.parts];
+    let text = extracted.text;
+    let dominantType = extracted.dominantType;
+    if (Array.isArray(rec.tool_calls) && rec.tool_calls.length > 0) {
+      parts.push({ type: 'structured', value: { tool_calls: rec.tool_calls } });
+      if (!dominantType && !text) dominantType = 'tool_call';
+    }
+    if (typeof rec.thinking === 'string' && rec.thinking.trim()) {
+      parts.push({ type: 'structured', value: { type: 'thinking', thinking: rec.thinking } });
+      if (!dominantType && !text) dominantType = 'thinking';
+    }
     if (parts.length === 0 && !text) continue;
 
     let actorKind = normalizeRole(rawRole);
@@ -369,11 +416,25 @@ export function extractFromJsonl(
       eventType = 'thinking';
     }
 
+    if (actorKind === 'human' && eventType === 'message' && text) {
+      const unwrapped = unwrapUserRequestEnvelope(text);
+      if (unwrapped.unwrapped) {
+        parts.push({ type: 'structured', value: { type: 'raw_envelope', value: text } });
+        text = unwrapped.text;
+      }
+    }
+
     const ts = normalizeTimestamp(rec.timestamp ?? rec.ts ?? rec.created_at ?? msg.timestamp);
     if (!firstTs && ts) firstTs = ts;
     seq += 1;
     const locator: EventLocator = { source_hash: sourceHash, pointer: `line:${i + 1}`, kind: 'jsonl_line' };
-    const nativeId = typeof rec.uuid === 'string' ? rec.uuid : (typeof rec.id === 'string' ? rec.id : (typeof msg.id === 'string' ? msg.id : undefined));
+    const nativeId = typeof rec.uuid === 'string'
+      ? rec.uuid
+      : (typeof rec.id === 'string'
+        ? rec.id
+        : (typeof msg.id === 'string'
+          ? msg.id
+          : (typeof rec.step_index === 'number' ? `step_${rec.step_index}` : undefined)));
     const parentId = typeof rec.parentUuid === 'string' ? rec.parentUuid : (typeof rec.parent_id === 'string' ? rec.parent_id : null);
     const actor: EventActor = {
       kind: actorKind,
@@ -678,10 +739,82 @@ export function extractFromSqlite(
 // 6. Declarative HTML extractor (decoded entity & tag-tagged role blocks)
 // ---------------------------------------------------------------------------
 
+const HTML_VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+]);
+
+const HTML_INLINE_PROSE_TAGS = new Set([
+  'a', 'abbr', 'b', 'blockquote', 'br', 'cite', 'code', 'del', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'hr', 'i', 'img', 'ins', 'kbd', 'li', 'mark', 'ol', 'p', 'path', 'pre', 'q', 's', 'small', 'span',
+  'strong', 'sub', 'sup', 'svg', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'u', 'ul',
+]);
+
+/**
+ * Compute a structural DOM skeleton hash for an HTML document by stripping text content,
+ * scripts/styles, inline prose/markdown tags, and turn multiplicity while preserving unique
+ * structural container & role/class signatures.
+ * Two exports from the same chat platform (even with different turn counts or inline markdown)
+ * share one recipe cache entry.
+ */
+export function computeHtmlDomSkeletonHash(html: string): string {
+  const cleaned = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+  const signatures = new Set<string>();
+  const tagRe = /<([a-z][a-z0-9-]*)(?=[\s/>])([^>]*)>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(cleaned)) !== null && signatures.size < 200) {
+    const tag = m[1].toLowerCase();
+    const attrs = m[2] ?? '';
+    const roleAttr = attrs.match(/\b(data-(?:message-author-)?role)\s*=\s*["']([^"']+)["']/i);
+    if (HTML_INLINE_PROSE_TAGS.has(tag) && !roleAttr) continue;
+    const markers: string[] = [];
+    if (roleAttr) markers.push(`${roleAttr[1].toLowerCase()}=${roleAttr[2].toLowerCase()}`);
+    const classAttr = attrs.match(/\bclass\s*=\s*["']([^"']+)["']/i);
+    if (classAttr) {
+      const classes = classAttr[1]
+        .trim()
+        .split(/\s+/)
+        .filter((c) => c.length > 0 && !/^\d+$/.test(c))
+        .slice(0, 4)
+        .sort();
+      if (classes.length > 0) markers.push(`class=${classes.join('.')}`);
+    }
+    signatures.add(markers.length > 0 ? `<${tag} ${markers.join(' ')}>` : `<${tag}>`);
+  }
+  return sha256Hex([...signatures].sort().join('|')).slice(0, 16);
+}
+
+/**
+ * Find matching closing tag index for an opening `<tag ...>` starting at `afterOpenIdx`,
+ * counting nested same-name tags so `<div data-role="user"><div>...</div></div>` is never truncated.
+ */
+function findMatchingClosingTag(html: string, tagName: string, afterOpenIdx: number): { innerEnd: number; closeEnd: number } | null {
+  const scanRe = new RegExp(`<(\\/?)${tagName}(?=[\\s/>])([^>]*)>`, 'gi');
+  scanRe.lastIndex = afterOpenIdx;
+  let depth = 1;
+  let m: RegExpExecArray | null;
+  while ((m = scanRe.exec(html)) !== null) {
+    const isClose = m[1] === '/';
+    const attrs = m[2] ?? '';
+    const isSelfClosing = !isClose && (attrs.trimEnd().endsWith('/') || HTML_VOID_TAGS.has(tagName));
+    if (isSelfClosing) continue;
+    if (isClose) {
+      depth -= 1;
+      if (depth === 0) {
+        return { innerEnd: m.index, closeEnd: scanRe.lastIndex };
+      }
+    } else {
+      depth += 1;
+    }
+  }
+  return null;
+}
+
 /**
  * Extract events from rendered HTML using declarative attribute/class markers
  * (`data-role="user|assistant"`, `<user-query>` / `<model-response>`, etc.) with full
- * HTML entity decoding and leaf-text pool capture.
+ * HTML entity decoding, depth-counted nested tag matching, and leaf-text pool capture.
  */
 export function extractFromHtml(
   html: string,
@@ -692,16 +825,16 @@ export function extractFromHtml(
   const leafPool = extractHtmlLeafTextPool(html);
   const events: CanonicalEvent[] = [];
 
-  // Match declarative role-bearing blocks: data-role="..." or <user-query>/<model-response>
-  const blockRe = /<(user-query|model-response|[a-z0-9-]+)([^>]*)>([\s\S]*?)<\/\1>/gi;
+  const openTagRe = /<([a-z][a-z0-9-]*)(?=[\s/>])([^>]*)>/gi;
   let match: RegExpExecArray | null;
   let seq = 0;
   let idx = 0;
-  while ((match = blockRe.exec(html)) !== null) {
-    idx += 1;
+  let sawRedactedTurn = false;
+  while ((match = openTagRe.exec(html)) !== null) {
     const tag = match[1].toLowerCase();
     const attrs = match[2] ?? '';
-    const inner = match[3] ?? '';
+    if (attrs.trimEnd().endsWith('/') || HTML_VOID_TAGS.has(tag)) continue;
+
     let actorKind: EventActorKind | null = null;
     if (tag === 'user-query') actorKind = 'human';
     else if (tag === 'model-response') actorKind = 'assistant';
@@ -709,9 +842,27 @@ export function extractFromHtml(
       const roleAttr = attrs.match(/\bdata-(?:message-author-)?role\s*=\s*["']([^"']+)["']/i);
       if (roleAttr) actorKind = normalizeRole(roleAttr[1]);
     }
+    if (!actorKind && tag === 'response-container') {
+      const rcSpan = findMatchingClosingTag(html, tag, openTagRe.lastIndex);
+      if (rcSpan) {
+        const rcText = decodeHtmlEntities(html.slice(openTagRe.lastIndex, rcSpan.innerEnd).replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+        if (!rcText) sawRedactedTurn = true;
+      }
+      continue;
+    }
     if (!actorKind) continue;
+
+    const span = findMatchingClosingTag(html, tag, openTagRe.lastIndex);
+    if (!span) continue;
+    const inner = html.slice(openTagRe.lastIndex, span.innerEnd);
+    openTagRe.lastIndex = span.closeEnd;
+
+    idx += 1;
     const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
-    if (!text) continue;
+    if (!text) {
+      if (actorKind === 'assistant') sawRedactedTurn = true;
+      continue;
+    }
     seq += 1;
     const locator: EventLocator = { source_hash: sourceHash, pointer: `dom:${tag}[${idx}]`, kind: 'dom_selector' };
     events.push({
@@ -725,12 +876,48 @@ export function extractFromHtml(
     });
   }
 
+  // Hydration fallback (e.g. share pages storing conversation JSON inside <script> tags while
+  // visible DOM fails to render in headless fetch).
+  if (events.length === 0) {
+    const scriptRe = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+    let sm: RegExpExecArray | null;
+    while ((sm = scriptRe.exec(html)) !== null) {
+      const body = sm[1].trim();
+      if (!body || body.length > 5_000_000) continue;
+      const candidates = [body];
+      const eqIdx = body.indexOf('=');
+      if (!body.startsWith('{') && !body.startsWith('[') && eqIdx > 0 && eqIdx < 80) {
+        const rhs = body.slice(eqIdx + 1).trim().replace(/;\s*$/, '');
+        if (rhs.startsWith('{') || rhs.startsWith('[')) candidates.push(rhs);
+      }
+      for (const cand of candidates) {
+        if (!cand.startsWith('{') && !cand.startsWith('[')) continue;
+        let parsed: unknown;
+        try { parsed = JSON.parse(cand); } catch { continue; }
+        const root = (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as Record<string, unknown>).props && typeof (parsed as Record<string, unknown>).props === 'object')
+          ? ((parsed as Record<string, unknown>).props as Record<string, unknown>).pageProps ?? parsed
+          : parsed;
+        const extracted = extractFromMessagesJson(root, html, { source: options.source ?? 'html-hydration', sessionId });
+        const nonEmpty = extracted.streams.find((s) => s.events.length > 0);
+        if (nonEmpty) {
+          return {
+            stream: {
+              ...nonEmpty,
+              completeness: options.completeness ?? (sawRedactedTurn ? 'incomplete' : 'complete'),
+            },
+            leafPool: extracted.leafPool,
+          };
+        }
+      }
+    }
+  }
+
   return {
     stream: {
       schema: EVENT_IR_SCHEMA,
       source: options.source ?? 'html',
       session_id: sessionId,
-      completeness: options.completeness ?? 'complete',
+      completeness: options.completeness ?? (sawRedactedTurn ? 'incomplete' : 'complete'),
       events,
     },
     leafPool,
@@ -796,15 +983,24 @@ export function validateExtractedStream(
       locatorVerified += 1;
       matchedChars += normText.length;
     } else if (hasLocator) {
-      // Fallback: check token-level overlap for multi-part concatenated text
+      // Fallback: monotonic ordered token scan for multi-part concatenated text
+      // (preserves document order so reordered/cherry-picked tokens across unrelated turns fail)
       const tokens = normText.split(' ').filter((t) => t.length > 0);
-      const hitTokens = tokens.filter((t) => joinedPool.includes(t));
-      const ratio = tokens.length > 0 ? hitTokens.length / tokens.length : 0;
+      let cursor = 0;
+      let orderedHits = 0;
+      for (const token of tokens) {
+        const pos = joinedPool.indexOf(token, cursor);
+        if (pos !== -1) {
+          orderedHits += 1;
+          cursor = pos + token.length;
+        }
+      }
+      const ratio = tokens.length > 0 ? orderedHits / tokens.length : 0;
       if (ratio >= 0.95) {
         locatorVerified += 1;
         matchedChars += Math.round(normText.length * ratio);
       } else {
-        reasons.push(`event ${ev.event_id} (${ev.locator.pointer}) failed decoded leaf-pool check (ratio=${ratio.toFixed(2)})`);
+        reasons.push(`event ${ev.event_id} (${ev.locator.pointer}) failed ordered decoded leaf-pool check (ratio=${ratio.toFixed(2)})`);
       }
     } else {
       reasons.push(`event ${ev.event_id} missing locator`);
@@ -821,6 +1017,15 @@ export function validateExtractedStream(
   const singleSided = (humanCount > 0 && assistantCount === 0) || (assistantCount > 0 && humanCount === 0);
   if (singleSided && stream.completeness === 'complete' && !options.allowSingleSided) {
     reasons.push(`canary tripped: single-sided role collapse (human=${humanCount}, assistant=${assistantCount})`);
+  }
+  if (
+    stream.events.length > 0
+    && humanCount === 0
+    && assistantCount === 0
+    && stream.source !== 'plain-text'
+    && !options.allowSingleSided
+  ) {
+    reasons.push(`canary tripped: all-unknown actor collapse (human=0, assistant=0 across ${stream.events.length} events)`);
   }
 
   return {
@@ -907,13 +1112,339 @@ export interface IngestFileResult {
   readonly streams: readonly CanonicalEventStream[];
   readonly reports: readonly ValidationReport[];
   readonly fingerprint: string;
+  readonly recipe_kind?: CachedRecipeEntry['recipe_kind'];
+  readonly shape_hash?: string;
+}
+
+function isSqliteFile(filePath: string, ext: string): boolean {
+  if (['.sqlite', '.sqlite3', '.db', '.vscdb'].includes(ext)) return true;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(16);
+    const n = fs.readSync(fd, buf, 0, 16, 0);
+    return n === 16 && buf.toString('utf8', 0, 16) === 'SQLite format 3\0';
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function quoteSqlIdent(ident: string): string {
+  return `"${ident.replace(/"/g, '""')}"`;
+}
+
+function normalizeCursorChatJson(parsed: unknown): unknown {
+  if (!parsed || typeof parsed !== 'object') return parsed;
+  if (Array.isArray(parsed)) return parsed;
+  const obj = parsed as Record<string, unknown>;
+  const mapBubble = (b: unknown): Record<string, unknown> | null => {
+    if (!b || typeof b !== 'object') return null;
+    const rec = b as Record<string, unknown>;
+    const text = typeof rec.text === 'string' && rec.text.trim()
+      ? rec.text
+      : (typeof rec.rawText === 'string' && rec.rawText.trim()
+        ? rec.rawText
+        : (typeof rec.richText === 'string' ? rec.richText : ''));
+    if (!text.trim()) return null;
+    const role = typeof rec.role === 'string'
+      ? rec.role
+      : (rec.type === 1 || rec.type === 'user' ? 'user' : rec.type === 2 || rec.type === 'ai' || rec.type === 'assistant' ? 'assistant' : rec.type);
+    return {
+      ...(typeof rec.bubbleId === 'string' ? { id: rec.bubbleId } : typeof rec.id === 'string' ? { id: rec.id } : {}),
+      role,
+      content: text,
+      ...(rec.createdAt ?? rec.timestamp ?? rec.ts ? { ts: rec.createdAt ?? rec.timestamp ?? rec.ts } : {}),
+    };
+  };
+  if (Array.isArray(obj.conversation)) {
+    return { ...obj, messages: obj.conversation.map(mapBubble).filter(Boolean) };
+  }
+  if (Array.isArray(obj.bubbles)) {
+    return { ...obj, messages: obj.bubbles.map(mapBubble).filter(Boolean) };
+  }
+  if (Array.isArray(obj.tabs)) {
+    const firstMsgs: unknown[] = [];
+    for (const t of obj.tabs) {
+      if (t && typeof t === 'object' && Array.isArray((t as Record<string, unknown>).bubbles)) {
+        for (const b of (t as { bubbles: unknown[] }).bubbles) {
+          const m = mapBubble(b);
+          if (m) firstMsgs.push(m);
+        }
+      }
+    }
+    if (firstMsgs.length > 0) return { ...obj, messages: firstMsgs };
+  }
+  return obj;
+}
+
+/**
+ * Ingest a SQLite database (relational chat tables or VS Code / Cursor `ItemTable` / `cursorDiskKV`)
+ * via read-only `node:sqlite`.
+ */
+export function ingestSqliteDatabase(
+  dbPath: string,
+  options: { readonly allowSingleSided?: boolean; readonly sqlite?: Omit<SqliteExtractOptions, 'sessionId' | 'source'> } = {},
+): IngestFileResult {
+  const sessionId = path.basename(dbPath, path.extname(dbPath));
+  if (options.sqlite) {
+    const r = extractFromSqlite(dbPath, {
+      ...options.sqlite,
+      source: 'sqlite-db',
+      sessionId,
+    });
+    const report = validateExtractedStream(r.stream, r.leafPool, options);
+    const shapeHash = sha256Hex(options.sqlite.query).slice(0, 16);
+    return {
+      file_path: dbPath,
+      streams: [r.stream],
+      reports: [report],
+      fingerprint: computeCompositeFingerprint('sqlite', shapeHash),
+      recipe_kind: 'sqlite_select',
+      shape_hash: shapeHash,
+    };
+  }
+
+  const sqlite = require('node:sqlite') as {
+    DatabaseSync: new (p: string, opts?: { readOnly?: boolean }) => {
+      prepare(sql: string): { all(...params: unknown[]): Array<Record<string, unknown>> };
+      close(): void;
+    };
+  };
+  const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+  const schemaPairs: string[] = [];
+  const tableNames: string[] = [];
+  let matchRelational: { table: string; roleCol: string; textCol: string; idCol?: string; tsCol?: string } | null = null;
+  const kvTables: string[] = [];
+
+  try {
+    const tblRows = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC").all();
+    for (const row of tblRows) {
+      const tbl = String(row.name ?? '');
+      if (!tbl) continue;
+      tableNames.push(tbl);
+      const colRows = db.prepare('SELECT name FROM pragma_table_info(?)').all(tbl);
+      const cols = colRows.map((c) => String(c.name ?? ''));
+      schemaPairs.push(`${tbl}(${cols.join(',')})`);
+      const lowerMap = new Map(cols.map((c) => [c.toLowerCase(), c]));
+      if (lowerMap.has('key') && lowerMap.has('value') && cols.length <= 4) {
+        kvTables.push(tbl);
+      }
+      if (!matchRelational && !(lowerMap.has('key') && lowerMap.has('value') && cols.length === 2)) {
+        const roleCol = ['role', 'sender', 'author', 'actor', 'source', 'speaker'].map((k) => lowerMap.get(k)).find(Boolean);
+        const textCol = ['content', 'text', 'message', 'body'].map((k) => lowerMap.get(k)).find(Boolean);
+        if (roleCol && textCol) {
+          const idCol = ['id', 'uuid', 'message_id', 'event_id'].map((k) => lowerMap.get(k)).find(Boolean);
+          const tsCol = ['ts', 'created_at', 'timestamp'].map((k) => lowerMap.get(k)).find(Boolean);
+          matchRelational = { table: tbl, roleCol, textCol, idCol, tsCol };
+        }
+      }
+    }
+
+    const schemaShapeHash = sha256Hex(schemaPairs.join('|')).slice(0, 16);
+
+    if (matchRelational) {
+      db.close();
+      const query = `SELECT * FROM ${quoteSqlIdent(matchRelational.table)} ORDER BY rowid ASC`;
+      const r = extractFromSqlite(dbPath, {
+        query,
+        roleColumn: matchRelational.roleCol,
+        textColumn: matchRelational.textCol,
+        idColumn: matchRelational.idCol,
+        tsColumn: matchRelational.tsCol,
+        source: `sqlite:${matchRelational.table}`,
+        sessionId,
+      });
+      const report = validateExtractedStream(r.stream, r.leafPool, options);
+      return {
+        file_path: dbPath,
+        streams: [r.stream],
+        reports: [report],
+        fingerprint: computeCompositeFingerprint('sqlite', schemaShapeHash),
+        recipe_kind: 'sqlite_select',
+        shape_hash: schemaShapeHash,
+      };
+    }
+
+    // VS Code / Cursor KV stores (`ItemTable` / `cursorDiskKV`)
+    const streams: CanonicalEventStream[] = [];
+    const reports: ValidationReport[] = [];
+    for (const kvTbl of kvTables) {
+      const sql = `SELECT key, value FROM ${quoteSqlIdent(kvTbl)} WHERE key LIKE '%chat%' OR key LIKE '%composer%' OR key LIKE '%aichat%' OR key LIKE 'bubbleId:%' OR key LIKE '%conversation%' ORDER BY rowid ASC LIMIT 5000`;
+      const rows = db.prepare(sql).all();
+      const bubbleGroups = new Map<string, unknown[]>();
+      for (const row of rows) {
+        const keyStr = String(row.key ?? '');
+        const rawVal = typeof row.value === 'string'
+          ? row.value
+          : (row.value instanceof Uint8Array ? Buffer.from(row.value).toString('utf8') : '');
+        if (!rawVal || !rawVal.trim().startsWith('{') && !rawVal.trim().startsWith('[')) continue;
+        let parsed: unknown;
+        try { parsed = JSON.parse(rawVal); } catch { continue; }
+        if (keyStr.startsWith('bubbleId:')) {
+          const parts = keyStr.split(':');
+          const composerId = parts[1] || 'cursor';
+          const list = bubbleGroups.get(composerId) ?? [];
+          list.push(parsed);
+          bubbleGroups.set(composerId, list);
+          continue;
+        }
+        const normalized = normalizeCursorChatJson(parsed);
+        const extracted = extractFromMessagesJson(normalized, rawVal, { source: `sqlite:${kvTbl}`, sessionId: `${sessionId}:${keyStr.slice(0, 32)}` });
+        for (const st of extracted.streams) {
+          if (st.events.length === 0) continue;
+          streams.push(st);
+          reports.push(validateExtractedStream(st, extracted.leafPool, options));
+        }
+      }
+      for (const [composerId, bubbles] of bubbleGroups.entries()) {
+        const synthetic = normalizeCursorChatJson({ id: composerId, bubbles });
+        const rawJson = JSON.stringify(synthetic);
+        const extracted = extractFromMessagesJson(synthetic, rawJson, { source: `sqlite:${kvTbl}`, sessionId: composerId });
+        for (const st of extracted.streams) {
+          if (st.events.length === 0) continue;
+          streams.push(st);
+          reports.push(validateExtractedStream(st, extracted.leafPool, options));
+        }
+      }
+    }
+    db.close();
+
+    if (streams.length > 0) {
+      return {
+        file_path: dbPath,
+        streams,
+        reports,
+        fingerprint: computeCompositeFingerprint('sqlite-kv', schemaShapeHash),
+        recipe_kind: 'sqlite_select',
+        shape_hash: schemaShapeHash,
+      };
+    }
+
+    const emptyStream: CanonicalEventStream = {
+      schema: EVENT_IR_SCHEMA,
+      source: 'sqlite-db',
+      session_id: sessionId,
+      completeness: 'incomplete',
+      events: [],
+    };
+    const tableDesc = tableNames.length > 0 ? tableNames.slice(0, 20).join(', ') : '(none)';
+    return {
+      file_path: dbPath,
+      streams: [emptyStream],
+      reports: [{
+        passed: false,
+        leaf_coverage: 0,
+        locator_verified: 0,
+        total_events: 0,
+        human_count: 0,
+        assistant_count: 0,
+        single_sided: false,
+        reasons: [`No compatible chat table or KV rows found in SQLite database (tables: ${tableDesc}); pass --sql <SELECT ...> --role-col <col> --text-col <col>`],
+      }],
+      fingerprint: computeCompositeFingerprint('sqlite', schemaShapeHash),
+      recipe_kind: 'sqlite_select',
+      shape_hash: schemaShapeHash,
+    };
+  } catch (err) {
+    try { db.close(); } catch {}
+    throw err;
+  }
+}
+
+/**
+ * Fetch and ingest a public http(s) URL with DNS-rebinding & manual-redirect SSRF checks,
+ * bounded body size, and timeout protection.
+ */
+export async function ingestPublicUrl(
+  rawUrl: string,
+  options: { readonly allowSingleSided?: boolean; readonly maxBytes?: number; readonly timeoutMs?: number } = {},
+): Promise<IngestFileResult> {
+  const maxBytes = options.maxBytes ?? 10 * 1024 * 1024;
+  const timeoutMs = options.timeoutMs ?? 15000;
+  let currentUrl = rawUrl;
+  let res: Response | null = null;
+  for (let hop = 0; hop <= 3; hop += 1) {
+    const validated = await assertSafePublicUrlResolved(currentUrl);
+    const resp = await fetch(validated.href, {
+      redirect: 'manual',
+      headers: { accept: 'text/html,application/json;q=0.9,*/*;q=0.8' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get('location');
+      if (!loc) throw new Error(`HTTP ${resp.status} redirect without Location header`);
+      currentUrl = new URL(loc, validated.href).href;
+      if (hop === 3) throw new Error('Too many HTTP redirects (> 3)');
+      continue;
+    }
+    res = resp;
+    break;
+  }
+  if (!res) throw new Error('Failed to fetch URL');
+  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${currentUrl}`);
+
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  if (res.body) {
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Response body exceeded max byte limit (${maxBytes})`);
+      }
+      chunks.push(value);
+    }
+  }
+  const raw = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf8');
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  const trimmed = raw.trimStart();
+  const sessionSeed = sha256Hex(currentUrl).slice(0, 12);
+
+  if (contentType.includes('application/json') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const parsed = JSON.parse(raw) as unknown;
+    const r = extractFromMessagesJson(parsed, raw, { source: 'public-url', sessionId: `url_${sessionSeed}` });
+    const reports = r.streams.map((st) => validateExtractedStream(st, r.leafPool, options));
+    return {
+      file_path: currentUrl,
+      streams: r.streams,
+      reports,
+      fingerprint: computeCompositeFingerprint('url-json', r.sketch.shape_hash),
+      recipe_kind: 'messages_json',
+      shape_hash: r.sketch.shape_hash,
+    };
+  }
+
+  const r = extractFromHtml(raw, { source: 'public-url', sessionId: `url_${sessionSeed}` });
+  const finalStream: CanonicalEventStream = r.stream.events.length === 0 && r.stream.completeness !== 'incomplete'
+    ? { ...r.stream, completeness: 'incomplete' }
+    : r.stream;
+  const report = validateExtractedStream(finalStream, r.leafPool, options);
+  const domHash = computeHtmlDomSkeletonHash(raw);
+  return {
+    file_path: currentUrl,
+    streams: [finalStream],
+    reports: [report],
+    fingerprint: computeCompositeFingerprint('url-html', domHash),
+    recipe_kind: 'html',
+    shape_hash: domHash,
+  };
 }
 
 export function ingestLocalFile(
   filePath: string,
-  options: { readonly allowSingleSided?: boolean } = {},
+  options: { readonly allowSingleSided?: boolean; readonly sqlite?: Omit<SqliteExtractOptions, 'sessionId' | 'source'> } = {},
 ): IngestFileResult {
   const ext = path.extname(filePath).toLowerCase();
+  if (isSqliteFile(filePath, ext)) {
+    return ingestSqliteDatabase(filePath, options);
+  }
   const raw = fs.readFileSync(filePath, 'utf8');
   if (ext === '.jsonl' || ext === '.ndjson') {
     const r = extractFromJsonl(raw, { source: 'jsonl-file', sessionId: path.basename(filePath, ext) });
@@ -923,27 +1454,38 @@ export function ingestLocalFile(
       streams: [r.stream],
       reports: [report],
       fingerprint: computeCompositeFingerprint('jsonl', r.sketch.shape_hash),
+      recipe_kind: 'jsonl',
+      shape_hash: r.sketch.shape_hash,
     };
   }
   if (ext === '.json') {
     const parsed = JSON.parse(raw) as unknown;
     const r = extractFromMessagesJson(parsed, raw, { source: 'json-file', sessionId: path.basename(filePath, ext) });
     const reports = r.streams.map((st) => validateExtractedStream(st, r.leafPool, options));
+    const hasMapping = Boolean(
+      (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'mapping' in (parsed as Record<string, unknown>))
+      || (Array.isArray(parsed) && parsed[0] && typeof parsed[0] === 'object' && 'mapping' in (parsed[0] as Record<string, unknown>)),
+    );
     return {
       file_path: filePath,
       streams: r.streams,
       reports,
       fingerprint: computeCompositeFingerprint('json', r.sketch.shape_hash),
+      recipe_kind: hasMapping ? 'chatgpt_mapping' : 'messages_json',
+      shape_hash: r.sketch.shape_hash,
     };
   }
   if (ext === '.html' || ext === '.htm') {
     const r = extractFromHtml(raw, { source: 'html-file', sessionId: path.basename(filePath, ext) });
     const report = validateExtractedStream(r.stream, r.leafPool, options);
+    const domHash = computeHtmlDomSkeletonHash(raw);
     return {
       file_path: filePath,
       streams: [r.stream],
       reports: [report],
-      fingerprint: computeCompositeFingerprint('html', sha256Hex(filePath).slice(0, 16)),
+      fingerprint: computeCompositeFingerprint('html', domHash),
+      recipe_kind: 'html',
+      shape_hash: domHash,
     };
   }
   // Plain text fallback — honest unknown actor

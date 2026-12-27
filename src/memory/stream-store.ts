@@ -183,6 +183,8 @@ export class StreamStore {
               received_at: String(rec.received_at),
               verbatim: Boolean(rec.verbatim),
               ...(typeof rec.event_hint === 'string' ? { event_hint: rec.event_hint } : {}),
+              ...(rec.backfilled ? { backfilled: true } : {}),
+              ...(typeof rec.speaker === 'string' ? { speaker: rec.speaker } : {}),
               consumed_at: null,
             });
             lastSize.set(String(rec.beacon), Number(rec.seg_bytes));
@@ -278,6 +280,8 @@ export class StreamStore {
       entry_id: e.entry_id, beacon: e.beacon, turn_seq: e.turn_seq,
       received_at: e.received_at, verbatim: e.verbatim,
       ...(e.event_hint ? { event_hint: e.event_hint } : {}),
+      ...(e.backfilled ? { backfilled: true } : {}),
+      ...(e.speaker ? { speaker: e.speaker } : {}),
       consumed_at: e.consumed_at,
     }));
     try { this.rebuildIndex(); } catch { /* projection rebuild failure degrades to slow scans, never fatal */ }

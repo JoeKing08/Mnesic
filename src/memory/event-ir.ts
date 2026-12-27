@@ -102,20 +102,54 @@ export function normalizeForQuoteMatch(s: string): string {
     .toLowerCase();
 }
 
+const CLAUSE_SPLIT_RE = /[,.;!?，。；！？:\n]/;
+const NEGATION_SUFFIX_RE = /(?:不要|不用|不行|不对|不能|不可|不会|不准|不许|不|没|别|勿|并非|不是|没法|拒绝|否决|反对|算了|(?:^|\s)(?:not|never|no|don't|dont|do\s+not|cannot|can't|won't|refuse|reject))$/i;
+const ACCEPT_SINGLE_RATIFICATION_RE = /^(?:好|行|可|对|嗯|中|成|妥|ok|go|a|b|c|1|2|3)$/i;
+
+/**
+ * Verify `normQuote` appears in `normEventText` without being directly preceded in the
+ * same clause by a negation marker (e.g. quoting "行" from "不行" or "按方案A来" from
+ * "算了，别按方案A来"), while still allowing quotes that explicitly include their own
+ * negation (e.g. "不要香菜" inside "我不要香菜").
+ */
+export function matchesNonNegatedQuote(normEventText: string, normQuote: string): boolean {
+  if (!normQuote) return false;
+  let from = 0;
+  while (from <= normEventText.length - normQuote.length) {
+    const pos = normEventText.indexOf(normQuote, from);
+    if (pos === -1) return false;
+    let clauseStart = 0;
+    for (let i = pos - 1; i >= 0; i -= 1) {
+      if (CLAUSE_SPLIT_RE.test(normEventText[i])) {
+        clauseStart = i + 1;
+        break;
+      }
+    }
+    const clausePrefix = normEventText.slice(clauseStart, pos).trimEnd();
+    if (!NEGATION_SUFFIX_RE.test(clausePrefix)) {
+      return true;
+    }
+    from = pos + 1;
+  }
+  return false;
+}
+
 /**
  * Format a CanonicalEventStream into speaker-isolated lines for distillation.
  * Explicitly labels `SPEAKER=HUMAN_OWNER` and `SPEAKER=AI_ASSISTANT` and excludes non-message
- * tool/thinking payloads by default so tool outputs cannot masquerade as user speech.
+ * tool/thinking/system payloads by default so tool outputs and host notices never bloat or
+ * masquerade as user speech.
  */
 export function formatEventsForDistiller(
   stream: CanonicalEventStream,
-  options: { readonly includeToolResults?: boolean; readonly maxCharsPerEvent?: number } = {},
+  options: { readonly includeToolResults?: boolean; readonly includeSystemEvents?: boolean; readonly maxCharsPerEvent?: number } = {},
 ): string {
   const cap = options.maxCharsPerEvent ?? 2000;
   const lines: string[] = [];
   for (const ev of stream.events) {
     if (!ev.text.trim()) continue;
-    if (ev.event_type === 'tool_result' && !options.includeToolResults) continue;
+    if ((ev.event_type === 'tool_result' || ev.actor.kind === 'tool') && !options.includeToolResults) continue;
+    if ((ev.event_type === 'system' || ev.actor.kind === 'system') && !options.includeSystemEvents) continue;
     if (ev.event_type === 'tool_call' || ev.event_type === 'thinking') continue;
     let label: string;
     if (ev.actor.kind === 'human') {
@@ -148,9 +182,12 @@ export function formatEventsForDistiller(
 export function verifyEvidenceAnchor(
   anchor: EvidenceAnchor,
   events: readonly CanonicalEvent[],
-  options: { readonly maxProposalWindow?: number } = {},
+  options: { readonly maxProposalWindow?: number; readonly allowUnknownActor?: boolean } = {},
 ): EvidenceVerificationResult {
   const maxWindow = options.maxProposalWindow ?? 3;
+  const allowUnknown = options.allowUnknownActor === true;
+  const isDirectActorAllowed = (kind: EventActorKind): boolean =>
+    kind === 'human' || (allowUnknown && kind === 'unknown');
   const messageEvents = events.filter((e) => e.event_type === 'message' && e.text.trim().length > 0);
   const byId = new Map(messageEvents.map((e, idx) => [e.event_id, { event: e, idx }]));
 
@@ -169,28 +206,28 @@ export function verifyEvidenceAnchor(
     if (anchor.evidence_event_id) {
       const hit = byId.get(anchor.evidence_event_id);
       if (!hit) return { valid: false, mode: null, reason: `evidence_event_id ${anchor.evidence_event_id} not found` };
-      if (hit.event.actor.kind !== 'human') {
+      if (!isDirectActorAllowed(hit.event.actor.kind)) {
         return { valid: false, mode: null, reason: `evidence_event_id ${anchor.evidence_event_id} is ${hit.event.actor.kind}, not human` };
       }
-      if (!normalizeForQuoteMatch(hit.event.text).includes(hq)) {
-        return { valid: false, mode: null, reason: `human_quote not found verbatim in ${anchor.evidence_event_id}` };
+      if (!matchesNonNegatedQuote(normalizeForQuoteMatch(hit.event.text), hq)) {
+        return { valid: false, mode: null, reason: `human_quote rejected (missing or negated) in ${anchor.evidence_event_id}` };
       }
       return { valid: true, mode: 'direct', matched_human_event_id: hit.event.event_id };
     }
     for (const ev of messageEvents) {
-      if (ev.actor.kind !== 'human') continue;
-      if (normalizeForQuoteMatch(ev.text).includes(hq)) {
+      if (!isDirectActorAllowed(ev.actor.kind)) continue;
+      if (matchesNonNegatedQuote(normalizeForQuoteMatch(ev.text), hq)) {
         return { valid: true, mode: 'direct', matched_human_event_id: ev.event_id };
       }
     }
-    return { valid: false, mode: null, reason: 'human_quote not found in any human message event' };
+    return { valid: false, mode: null, reason: 'human_quote not found (non-negated) in any human message event' };
   }
 
   // proposal_ratification mode
   const rq = normQuote(anchor.human_ratification_quote);
   const pq = normQuote(anchor.ai_proposal_quote);
-  if (rq.length < 1) {
-    return { valid: false, mode: null, reason: 'proposal_ratification requires human_ratification_quote (AI-only proposals are rejected)' };
+  if (rq.length < 1 || (rq.length === 1 && !ACCEPT_SINGLE_RATIFICATION_RE.test(rq))) {
+    return { valid: false, mode: null, reason: 'proposal_ratification requires explicit human_ratification_quote (AI-only proposals are rejected)' };
   }
   if (pq.length < 4) {
     return { valid: false, mode: null, reason: 'proposal_ratification requires substantive ai_proposal_quote' };
@@ -203,14 +240,14 @@ export function verifyEvidenceAnchor(
     if (!hit || hit.event.actor.kind !== 'human') {
       return { valid: false, mode: null, reason: `ratification event ${anchor.evidence_event_id} missing or not human` };
     }
-    if (!normalizeForQuoteMatch(hit.event.text).includes(rq)) {
-      return { valid: false, mode: null, reason: `human_ratification_quote not found in ${anchor.evidence_event_id}` };
+    if (!matchesNonNegatedQuote(normalizeForQuoteMatch(hit.event.text), rq)) {
+      return { valid: false, mode: null, reason: `human_ratification_quote rejected (missing or negated) in ${anchor.evidence_event_id}` };
     }
     humanCandidates.push(hit);
   } else {
     for (let i = 0; i < messageEvents.length; i += 1) {
       const ev = messageEvents[i];
-      if (ev.actor.kind === 'human' && normalizeForQuoteMatch(ev.text).includes(rq)) {
+      if (ev.actor.kind === 'human' && matchesNonNegatedQuote(normalizeForQuoteMatch(ev.text), rq)) {
         humanCandidates.push({ event: ev, idx: i });
       }
     }
@@ -292,4 +329,60 @@ export function shouldSkipBeaconTurn(existing: {
 } | null | undefined): boolean {
   if (!existing || !existing.beacon) return false;
   return existing.verbatim === true && existing.backfilled !== true;
+}
+
+export interface CommittedBeaconRecord {
+  readonly beacon?: string;
+  readonly verbatim?: boolean;
+  readonly backfilled?: boolean;
+}
+
+const BEACON_TOKEN_RE = /\bmns-sid-[A-Za-z0-9_-]+\b/;
+
+export function extractBeaconId(text: string): string | null {
+  const m = text.match(BEACON_TOKEN_RE);
+  return m ? m[0] : null;
+}
+
+/**
+ * Filter out events belonging to Beacon-tracked turns that were already captured
+ * losslessly (`verbatim: true && !backfilled`), while keeping digest-only or backfilled
+ * turns eligible for verbatim upgrade during offline ingestion.
+ */
+export function filterBeaconCommittedEvents(
+  stream: CanonicalEventStream,
+  committedBeacons?: ReadonlyMap<string, CommittedBeaconRecord>,
+): CanonicalEventStream {
+  if (!committedBeacons || committedBeacons.size === 0) return stream;
+  let sessionBeacon = extractBeaconId(stream.session_id);
+  if (!sessionBeacon) {
+    for (const ev of stream.events) {
+      const found = extractBeaconId(ev.text) ?? extractBeaconId(JSON.stringify(ev.content));
+      if (found) {
+        sessionBeacon = found;
+        break;
+      }
+    }
+  }
+  const beaconsWithTurnKeys = new Set<string>();
+  for (const k of committedBeacons.keys()) {
+    const hashIdx = k.indexOf('#');
+    if (hashIdx > 0) beaconsWithTurnKeys.add(k.slice(0, hashIdx));
+  }
+  let humanTurnSeq = 0;
+  const filtered = stream.events.filter((ev) => {
+    if (ev.event_type === 'message' && ev.actor.kind === 'human') {
+      humanTurnSeq += 1;
+    }
+    const effectiveTurn = humanTurnSeq > 0 ? humanTurnSeq : 1;
+    const beacon = extractBeaconId(ev.text) ?? sessionBeacon;
+    if (!beacon) return true;
+    const turnRecord =
+      committedBeacons.get(`${beacon}#${effectiveTurn}`)
+      ?? committedBeacons.get(`${beacon}#${ev.seq}`)
+      ?? committedBeacons.get(`${beacon}#*`);
+    const record = turnRecord ?? (beaconsWithTurnKeys.has(beacon) ? undefined : committedBeacons.get(beacon));
+    return !shouldSkipBeaconTurn(record);
+  });
+  return filtered.length === stream.events.length ? stream : { ...stream, events: filtered };
 }

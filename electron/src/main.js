@@ -35,12 +35,13 @@ function resolveNode() {
 }
 
 function homeDir() {
-  return process.env.MNS_MEMORY_HOME || path.join(os.homedir(), '.mns-memory');
+  return process.env.MNS_MEMORY_HOME || process.env.MNS_HOME || path.join(os.homedir(), '.mns');
 }
 
 const cli = {
   mcpServer() { return path.join(DIST, 'mcp-server.js'); },
   memorySync() { return path.join(DIST, 'memory-sync.js'); },
+  mnsIngest() { return path.join(DIST, 'mns-ingest.js'); },
 };
 
 let mainWindow = null;
@@ -257,7 +258,20 @@ ipcMain.handle('dialog:pick-directory', async () => {
   const r = await dialog.showOpenDialog({ properties: ['openDirectory'] });
   return r.canceled ? null : r.filePaths[0];
 });
+ipcMain.handle('dialog:pick-file', async () => {
+  const r = await dialog.showOpenDialog({
+    properties: ['openFile'],
+    filters: [{ name: 'Chat Exports & DBs', extensions: ['jsonl', 'ndjson', 'json', 'html', 'htm', 'txt', 'md', 'sqlite', 'sqlite3', 'db', 'vscdb'] }],
+  });
+  return r.canceled ? null : r.filePaths[0];
+});
 ipcMain.handle('sync:run', (_e, verb, extraArgs) => runSync(verb, Array.isArray(extraArgs) ? extraArgs : []));
+ipcMain.handle('ingest:run', (_e, extraArgs) => new Promise((resolve) => {
+  const args = [cli.mnsIngest(), ...(Array.isArray(extraArgs) ? extraArgs : []), '--home', homeDir()];
+  execFile(resolveNode(), args, { timeout: 180000 }, (err, stdout, stderr) => {
+    resolve({ ok: !err, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), code: err && typeof err.code === 'number' ? err.code : 0 });
+  });
+}));
 ipcMain.handle('home:path', () => homeDir());
 ipcMain.handle('home:exists', () => fs.existsSync(homeDir()));
 ipcMain.handle('remote:initialized', () => fs.existsSync(path.join(homeDir(), 'delegate', 'remote-mcp-default-cert.json')));

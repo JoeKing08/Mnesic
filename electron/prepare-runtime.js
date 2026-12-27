@@ -11,6 +11,9 @@ fs.mkdirSync(out, { recursive: true });
 // compiled mns — the whole dist tree (cross-imports span core/profile/memory)
 fs.cpSync(path.join(__dirname, '..', 'dist'), path.join(out, 'dist'), { recursive: true });
 
+// skill discipline single-source — skill-service.js resolves ../../../skills/mns/SKILL.md relative to dist/src/memory/
+fs.cpSync(path.join(__dirname, '..', 'skills'), path.join(out, 'skills'), { recursive: true });
+
 // the chain orchestrator + its script-dir siblings it may reference
 
 // cloudflared — the zero-config tunnel backend (attack round-7 bite-F fix: ngrok's

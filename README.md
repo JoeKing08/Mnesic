@@ -20,8 +20,8 @@ npm run build
 npm test
 ```
 
-1. **MCP server 接入**（写入+召回+turn 协议）：客户端配置指向 `dist/src/memory/mcp-server.js`——服务器经 MCP 信道自教会使用纪律（initialize instructions + `memory_skill` 工具 + 按会话督促记账），无需手工安装任何文件；宿主带原生 skill 机制时，`skills/mns-memory/SKILL.md` 可选手装作为双保险。纪律本体：每轮 `memory_turn`、会话收尾 `memory_close`，召回与暂存一枪完成
-2. **设备委托**（每台机器一次）：`node dist/src/memory/delegate-init.js --home ~/.mns-memory --days 90`
+1. **MCP server 接入**（写入+召回+turn 协议）：客户端配置指向 `dist/src/memory/mcp-server.js`——服务器经 MCP 信道自教会使用纪律（initialize instructions + `memory_skill` 工具 + 按会话督促记账），无需手工安装任何文件；宿主带原生 skill 机制时，`skills/mns/SKILL.md` 可选手装作为双保险。纪律本体：每轮 `memory_turn`、会话收尾 `memory_close`，召回与暂存一枪完成
+2. **设备委托**（每台机器一次）：`node dist/src/memory/delegate-init.js --home ~/.mns --days 90`
 3. **多机同步**：`node dist/src/memory/memory-sync.js device|pin|export|import`
 
 > hook 系（inject-shim/distill-shim）为废弃实验遗存，不进架构主线——proto2 纯 MCP 协议是唯一主通道（`docs/specs/memory-autopilot-v1.md`）。
@@ -29,8 +29,8 @@ npm test
 **远程 MCP 接入**（wave-7，让网页端/远端宿主走 HTTP 而不是 stdio）：
 
 ```bash
-node dist/src/memory/memory-sync.js remote-init --home ~/.mns-memory --label default   # 每台主机一次
-node dist/src/memory/mcp-http-server.js --home ~/.mns-memory --port 8710             # 启动远程端点
+node dist/src/memory/memory-sync.js remote-init --home ~/.mns --label default   # 每台主机一次
+node dist/src/memory/mcp-http-server.js --home ~/.mns --port 8710             # 启动远程端点
 ```
 
 **远程接入的诚实声明**（这些不是警告而是设计事实）：

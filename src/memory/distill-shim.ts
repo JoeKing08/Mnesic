@@ -14,7 +14,7 @@
  *
  * Claude Code settings.json wiring:
  *   "hooks": { "Stop": [{ "matcher": "", "hooks": [{ "type": "command",
- *     "command": "node <repo>/dist/src/memory/distill-shim.js --home ~/.mns-memory" }] }] }
+ *     "command": "node <repo>/dist/src/memory/distill-shim.js --home ~/.mns" }] }] }
  */
 
 import fs from 'node:fs';
@@ -42,7 +42,7 @@ export async function runDistillHook(homeDir: string, rawStdin: string): Promise
 const invokedDirectly = process.argv[1]?.replace(/\\/g, '/').includes('memory/distill-shim');
 if (invokedDirectly) {
   const homeIdx = process.argv.indexOf('--home');
-  const home = homeIdx >= 0 ? process.argv[homeIdx + 1] : path.join(os.homedir(), '.mns-memory');
+  const home = homeIdx >= 0 ? process.argv[homeIdx + 1] : path.join(os.homedir(), '.mns');
   let input = '';
   process.stdin.on('data', (c) => { input += c; });
   process.stdin.on('end', () => {

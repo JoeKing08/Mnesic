@@ -17,7 +17,7 @@ const flagVal = (name: string): string | undefined => {
   return i >= 0 ? process.argv[i + 1] : undefined;
 };
 
-const home = flagVal('--home') ?? path.join(os.homedir(), '.mns-memory');
+const home = flagVal('--home') ?? path.join(os.homedir(), '.mns');
 const port = Number(flagVal('--port') ?? '8710');
 if (!Number.isInteger(port) || port <= 0 || port > 65535) {
   console.error('mns mcp-http: --port must be a valid TCP port');

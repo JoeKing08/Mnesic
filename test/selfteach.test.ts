@@ -2,7 +2,7 @@
  * self-teaching server arc probes (v0.2 signed, xiaoc round-1 hardened):
  * ST-1  initialize/discover instructions carry the bootstrap discipline (L1 — already
  *       landed in dd6e3f7; locked here against regression)
- * ST-2  memory_skill content[0] is byte-identical to skills/mns-memory/SKILL.md —
+ * ST-2  memory_skill content[0] is byte-identical to skills/mns/SKILL.md —
  *       static-resource law: the byte lock seals the DATA→instruction escalation door
  * ST-3  a fresh session's memory_turn carries the discipline nag; after memory_skill
  *       the nag is gone — and stays gone (idempotent disappearance, no flicker)
@@ -39,7 +39,7 @@ function tempHome(tag: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `mns-st-${tag}-`));
 }
 
-const repoSkillPath = path.resolve(import.meta.dirname ?? __dirname, '../../skills/mns-memory/SKILL.md');
+const repoSkillPath = path.resolve(import.meta.dirname ?? __dirname, '../../skills/mns/SKILL.md');
 
 test('ST-1: SERVER_INSTRUCTIONS carries the bootstrap discipline and usage-statement tone', () => {
   assert.match(SERVER_INSTRUCTIONS, /memory_turn/, 'bootstrap names the entry point');

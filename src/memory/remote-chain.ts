@@ -13,7 +13,7 @@
  *      capability URL for your own tunnel/reverse-proxy
  *
  * Usage:
- *   mns chain --home ~/.mns-memory --label gpt [--port 8710]
+ *   mns chain --home ~/.mns --label gpt [--port 8710]
  *
  * Security shape (B13): bearer-in-header is the preferred credential channel;
  * the capability URL embeds the token in its PATH (/mcp/<label>/<token>) only as
@@ -32,7 +32,7 @@ function argVal(name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? args[i + 1] : undefined;
 }
-const home = argVal('home') ?? path.join(process.env.HOME ?? process.env.USERPROFILE ?? '.', '.mns-memory');
+const home = argVal('home') ?? path.join(process.env.HOME ?? process.env.USERPROFILE ?? '.', '.mns');
 const label = argVal('label') ?? 'default';
 const port = Number(argVal('port') ?? 8710);
 
@@ -165,7 +165,7 @@ const printInstructions = (baseUrl: string): void => {
     console.log('the https lock means encrypted-in-transit, never no-third-party. if that');
     console.log('price is wrong for you: harness-local direct connect rides no third party.');
   }
-  console.log('Host discipline: the server self-teaches memory discipline over MCP — no manual skill install needed; skills/mns-memory/SKILL.md manual install is optional belt-and-suspenders.');
+  console.log('Host discipline: the server self-teaches memory discipline over MCP — no manual skill install needed; skills/mns/SKILL.md manual install is optional belt-and-suspenders.');
   console.log('Verify: ask the host to memory_write a test fact, recall it from a second host.');
   console.log('='.repeat(72));
 };

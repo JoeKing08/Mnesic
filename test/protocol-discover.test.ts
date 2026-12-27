@@ -18,7 +18,7 @@ test('DISC-L1: server/discover returns the spec shape', async () => {
   assert.equal(res.result.resultType, 'complete');
   assert.ok(res.result.supportedVersions.includes('2024-11-05'), 'legacy version advertised');
   assert.ok(res.result.supportedVersions.includes('2026-07-28'), 'stateless version advertised');
-  assert.equal((res.result._meta as Record<string, { name: string }>)['io.modelcontextprotocol/serverInfo'].name, 'mns-memory');
+  assert.equal((res.result._meta as Record<string, { name: string }>)['io.modelcontextprotocol/serverInfo'].name, 'mns');
   assert.ok(res.result.instructions.length > 100, 'instructions ride the discover channel');
   assert.equal(res.result.cacheScope, 'public');
   assert.ok(res.result.ttlMs > 0);
