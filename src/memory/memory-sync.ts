@@ -21,6 +21,7 @@
  *     package targeted at this device.
  */
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
@@ -142,10 +143,10 @@ function fail(msg: string): never {
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const verb = args[0];
-  const home = arg(args, 'home');
-  if (!verb || !home) {
-    console.log('usage: mns sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> --home <dir> [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
-    process.exit(verb ? 1 : 0);
+  const home = arg(args, 'home') ?? path.join(os.homedir(), '.mns');
+  if (!verb) {
+    console.log('usage: mns sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> [--home <dir>] (default ~/.mns) [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
+    process.exit(0);
   }
   if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt', 'split', 'merge', 'verify-split', 'retire', 'unretire', 'invite', 'pair', 'pair-complete', 'cluster-serve', 'cluster-status', 'revoke-key', 'bank-visibility', 'alerts', 'fed-edit'].includes(verb)) fail(`unknown verb: ${verb}`);
   // wave-8: stale wrap-destruction obligations print on every invocation — the warning
@@ -1293,7 +1294,7 @@ async function main(): Promise<void> {
       '2. TRUST — on each other device run: mns sync init --home <dir> --pin-file <this-device.json>  (one command both bootstraps and pins)',
       '3. FIRST SYNC — on the device holding memories: mns sync export --home <dir> --out pkg --target-device <peer-id> --recipient-pub <peer-encryption-pub>; move pkg + pkg-wraps to the peer; there: mns sync import --home <dir> --pkg pkg',
       '4. DELEGATION — for AI hosts writing on your behalf: mns delegate-init --home <dir> (mints owner_delegated certs; erasure/coverage powers require this in the federation)',
-      '5. HOST WIRING — desktop hosts: point at mns mcp (stdio). Web hosts: run mns sync remote-init --label <name> then mns mcp-http --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). The server self-teaches memory discipline through the MCP channel (memory_skill tool + reminders) — no manual skill installation needed for MCP-capable hosts; installing skills/mns/SKILL.md manually is optional belt-and-suspenders for hosts with native skill mechanisms',
+      '5. HOST WIRING — desktop hosts: point at mns mcp (stdio). Web hosts: run mns sync remote-init --home <dir> --label <name> --egress <strict|standard|open> then mns mcp-http --home <dir> --port 8710 behind your TLS tunnel (cloudflared must pass --http-host-header localhost or use the token-label host discipline). The server self-teaches memory discipline through the MCP channel (memory_skill tool + reminders) — no manual skill installation needed for MCP-capable hosts; installing skills/mns/SKILL.md manually is optional belt-and-suspenders for hosts with native skill mechanisms',
       '6. VERIFY — ask the host to memory_write a test fact, then memory_recall it from a second host. Cross-host memory is live when the second host reads what the first one wrote',
     ];
     console.log(JSON.stringify({

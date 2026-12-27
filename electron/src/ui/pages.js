@@ -103,10 +103,11 @@ async function clusterPage(body) {
         <button class="act" id="btn-invite">1. 生成邀请令牌（invite）</button>
       </div>
       <div style="margin:8px 0">
-        <textarea id="pair-token" rows="3" style="width:100%" placeholder="粘贴邀请令牌（执行 pair）或对端回执（执行 pair-complete）"></textarea><br>
+        <textarea id="pair-token" rows="2" style="width:100%" placeholder="填写或选择文件路径：invite-*.json（执行 pair）或 pair-response-*.json（执行 pair-complete）"></textarea><br>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
-          <button class="act" id="btn-pair">2. 使用令牌配对（pair）</button>
-          <button class="act" id="btn-pair-complete">3. 完成配对（pair-complete）</button>
+          <button class="act" id="btn-pair-pick">选择文件…</button>
+          <button class="act" id="btn-pair">2. 使用邀请文件配对（pair）</button>
+          <button class="act" id="btn-pair-complete">3. 使用回执文件完成配对（pair-complete）</button>
         </div>
       </div>
       <pre id="pair-out" style="display:none"></pre>
@@ -137,21 +138,28 @@ async function clusterPage(body) {
     const ri = await window.mns.syncRun('invite', args);
     pairOut.textContent = (ri.stdout + '\n' + ri.stderr).trim().slice(0, 3000);
   });
+  const pickBtn = body.querySelector('#btn-pair-pick');
+  if (pickBtn) {
+    pickBtn.addEventListener('click', async () => {
+      const f = await window.mns.pickFile();
+      if (f) body.querySelector('#pair-token').value = f;
+    });
+  }
   body.querySelector('#btn-pair').addEventListener('click', async () => {
-    const tok = body.querySelector('#pair-token').value.trim();
-    if (!tok) { alert('请先粘贴邀请令牌'); return; }
+    const inviteFile = body.querySelector('#pair-token').value.trim();
+    if (!inviteFile) { alert('请先填写或选择 invite-*.json 文件路径'); return; }
     pairOut.style.display = '';
     pairOut.textContent = '执行配对中…';
-    const rp = await window.mns.syncRun('pair', [tok]);
+    const rp = await window.mns.syncRun('pair', ['--invite', inviteFile]);
     pairOut.textContent = (rp.stdout + '\n' + rp.stderr).trim().slice(0, 3000);
     if (rp.ok) setTimeout(renderFed, 600);
   });
   body.querySelector('#btn-pair-complete').addEventListener('click', async () => {
-    const ack = body.querySelector('#pair-token').value.trim();
-    if (!ack) { alert('请先粘贴对端配对回执'); return; }
+    const responseFile = body.querySelector('#pair-token').value.trim();
+    if (!responseFile) { alert('请先填写或选择 pair-response-*.json 文件路径'); return; }
     pairOut.style.display = '';
     pairOut.textContent = '完成配对中…';
-    const rc = await window.mns.syncRun('pair-complete', [ack]);
+    const rc = await window.mns.syncRun('pair-complete', ['--response', responseFile]);
     pairOut.textContent = (rc.stdout + '\n' + rc.stderr).trim().slice(0, 3000);
     if (rc.ok) setTimeout(renderFed, 600);
   });
@@ -292,12 +300,14 @@ function connectPage(body) {
     body.querySelector('#conn-url').textContent = st.capabilityUrl;
     try {
       const u = new URL(st.capabilityUrl);
-      const token = u.searchParams.get('token') || u.searchParams.get('t') || '';
-      const cleanEndpoint = `${u.origin}${u.pathname}`;
+      const capMatch = u.pathname.match(/^\/mcp\/([a-z0-9][a-z0-9-]*)\/([A-Za-z0-9_-]{20,})$/);
+      const queryToken = u.searchParams.get('token') || u.searchParams.get('t') || '';
+      const token = capMatch ? capMatch[2] : queryToken;
+      const cleanEndpoint = capMatch ? `${u.origin}/mcp` : `${u.origin}${u.pathname}`;
       body.querySelector('#conn-endpoint').textContent = `Endpoint URL: ${cleanEndpoint}`;
       body.querySelector('#conn-auth').textContent = token
         ? `Header: Authorization: Bearer ${token}`
-        : '（当前 URL 未携带 query token，直接使用上方 Endpoint URL 即可）';
+        : '（当前 URL 未携带令牌，直接使用上方 Endpoint URL 即可）';
     } catch {
       body.querySelector('#conn-endpoint').textContent = st.capabilityUrl;
     }
