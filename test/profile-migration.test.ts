@@ -7,7 +7,7 @@ import { MnesicService } from '../test/fixtures/harness/mnesic/shell/service.js'
 import { loadTrustedDeviceKeys } from '../src/profile/local-offline/crypto-keys.js';
 import { MemoryQuorumBackend } from '../src/profile/online-consensus/backend.js';
 import { OnlineConsensusProfile } from '../src/profile/online-consensus/profile.js';
-import { exportConsensusArtifacts, exportConsensusArtifactsAsSyncPackage, importSyncPackageToConsensus, importSyncPackageToSharedLog, verifyRoundTripArtifacts } from '../src/profile/migration.js';
+import { exportConsensusArtifacts, exportConsensusArtifactsAsSyncPackage, exportSharedLogArtifacts, importSyncPackageToConsensus, importSyncPackageToSharedLog, verifyRoundTripArtifacts } from '../src/profile/migration.js';
 import { MemoryCloudBackend } from '../src/profile/shared-log-cloud-object/backend.js';
 import { SharedLogCloudObjectProfile } from '../src/profile/shared-log-cloud-object/profile.js';
 
@@ -126,5 +126,46 @@ test('L7: cloud-to-local return path — consensus export as sync package import
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(homeBack, { recursive: true, force: true });
+  }
+});
+
+test('xiaoc-r8-M1: exportSharedLogArtifacts materializes extents byte-for-byte + loadMigrationPackage blocks tampering and path traversal', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-xiaoc-r8-mig-'));
+  try {
+    const svc = new MnesicService({ homeDir: home });
+    svc.initThread({ projectId: 'proj_mig', threadId: 'thr_mig', mainStreamId: 'strm_main' });
+    svc.observeLifecycle({ projectId: 'proj_mig', threadId: 'thr_mig', streamId: 'strm_main', state: 'active', source: 'probe', evidence: { purpose: 'r8-check' } });
+    const exportDir = path.join(home, 'sync-export');
+    svc.exportSyncPackage('proj_mig', 'thr_mig', exportDir);
+    const keys = loadTrustedDeviceKeys(home).keys;
+
+    // 1) Shared-log round-trip must reassemble segment extents so verifyRoundTripArtifacts succeeds
+    const slProfile = new SharedLogCloudObjectProfile(new MemoryCloudBackend());
+    importSyncPackageToSharedLog(exportDir, slProfile, keys, ['core:', 'mnesic:']);
+    const slOut = path.join(home, 'sl-roundtrip');
+    exportSharedLogArtifacts(slProfile, 'proj_mig', 'thr_mig', slOut);
+    assert.equal(verifyRoundTripArtifacts(exportDir, slOut), true, 'shared-log export must materialize segment extents byte-for-byte');
+
+    // 2) Tampered closure_sha256 must fail closed
+    const manifestPath = path.join(exportDir, 'sync-package.manifest.json');
+    const origManifest = fs.readFileSync(manifestPath, 'utf8');
+    const badClosure = JSON.parse(origManifest);
+    badClosure.closure_sha256 = '0'.repeat(64);
+    fs.writeFileSync(manifestPath, JSON.stringify(badClosure, null, 2));
+    assert.throws(
+      () => importSyncPackageToConsensus(exportDir, new OnlineConsensusProfile(MemoryQuorumBackend.create(3)), keys, ['core:', 'mnesic:']),
+      /closure_sha256 mismatch/,
+    );
+
+    // 3) Path traversal entry (even with recomputed closure) must fail closed
+    const badPath = JSON.parse(origManifest);
+    badPath.artifact_entries[0].path = '../outside.txt';
+    fs.writeFileSync(manifestPath, JSON.stringify(badPath, null, 2));
+    assert.throws(
+      () => importSyncPackageToConsensus(exportDir, new OnlineConsensusProfile(MemoryQuorumBackend.create(3)), keys, ['core:', 'mnesic:']),
+      /closure_sha256 mismatch|unsafe migration package path/,
+    );
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });

@@ -2175,10 +2175,10 @@ export class MemoryBank {
         continue;
       }
       const trustedKeys = loadTrustedDeviceKeys(this.engine.homeDir).keys;
-      const signerKey = trustedKeys.find(
+      const matchingSignerKeys = trustedKeys.filter(
         (k) => k.device_id === wrap.signer_device_id && k.namespace_id === 'memory' && (k.space_id === this.spaceId || k.space_id === undefined) && k.status === 'active',
       );
-      if (!signerKey || !verifyCanonicalObjectSignature(wrap, signerKey.public_key_spki_b64)) {
+      if (matchingSignerKeys.length === 0 || !matchingSignerKeys.some((k) => verifyCanonicalObjectSignature(wrap, k.public_key_spki_b64))) {
         refusedUnauthenticated.push(wrap.memory_id);
         continue;
       }
@@ -2247,6 +2247,12 @@ export class MemoryBank {
             ? `stale-wrap-pre-forget(rev ${wrapRev} <= forget@${forgetCover})`
             : `stale-wrap-anomaly(rev ${wrapRev} > forget@${forgetCover} — post-forget revision evidence, total-forget doctrine violation somewhere)`;
         refusedForgotten.push(`${unwrapped.memory_id} [${label}]`);
+        // xiaob-r6: forward-secrecy closure — a one-time prekey already used to unwrap a
+        // forgotten memory's stale wrap must be erased immediately so the stale wrap cannot
+        // be decrypted again if the receiver is later compromised.
+        if (consumedPrekeyId) {
+          erasePrekey(this.engine.homeDir, consumedPrekeyId, unwrapped.memory_id);
+        }
         continue;
       }
       const outcome = this.keys.writeKeyIfAbsent(this.spaceId, unwrapped.memory_id, unwrapped.rawKey);

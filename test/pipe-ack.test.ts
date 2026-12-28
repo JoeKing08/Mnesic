@@ -2,6 +2,7 @@
 // monotone absorption, fork detection, quorum-gated deletion, perishable exemption
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -222,6 +223,44 @@ test('waterline compaction: semantics equivalent across rebuild, garbage temp fi
     const afterCrash = new ReplicationReceiver(h, { deviceId: 'devR' });
     assert.equal(afterCrash.getWaterlines().get('presence/x.seg1.jsonl'), before, 'garbage temp never contaminates the live ledger');
     assert.equal(afterCrash.isFailClosed(), false);
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});
+
+test('xiaob-r4: overlap_content_mismatch freezes without overwriting staging or advancing waterline, and malformed offsets do not crash', () => {
+  const h = home('overlap-freeze');
+  try {
+    const receiver = new ReplicationReceiver(h, { deviceId: 'devR' });
+    const art = 'history/committed/mem_main/seg1.jsonl';
+    const goodBytes = Buffer.from('0123456789');
+    const forkBytes = Buffer.from('XXXX456789ABCDEF');
+    receiver.ingest([
+      { op: 'REP_ANNOUNCE', space_id: 's', device_id: 'devA', artifact_path: art, kind: 'history_shard', declared_len: 16, sent_at: new Date().toISOString(), closure_ref: null, sealed: false },
+      { op: 'REP_BYTES', artifact_path: art, offset: 0, len: 10, bytes_b64: goodBytes.toString('base64') },
+    ]);
+    assert.equal(receiver.getWaterlines().get(art), 10);
+
+    // Send a conflicting overlapping frame that also extends past offset 10
+    const rpt = receiver.ingest([
+      { op: 'REP_BYTES', artifact_path: art, offset: 0, len: 16, bytes_b64: forkBytes.toString('base64') },
+    ]);
+    assert.ok(rpt.conflicts.some((c) => c.artifact_path === art && c.reason === 'overlap_content_mismatch'));
+    assert.equal(receiver.getWaterlines().get(art), 10, 'waterline must NOT advance on conflicting fork frame');
+    assert.equal(rpt.completed_artifacts.length, 0);
+
+    // Staging file must still hold the original bytes, NOT the conflicting fork bytes
+    const digest = crypto.createHash('sha256').update(art).digest('hex').slice(0, 32);
+    const stagingBytes = fs.readFileSync(path.join(h, 'rep-quarantine', `${digest}.staging`));
+    assert.equal(stagingBytes.toString('utf8'), '0123456789', 'conflicting fork bytes must never overwrite staging');
+
+    // Malformed negative offset/len must be ignored cleanly without throwing RangeError
+    assert.doesNotThrow(() => {
+      receiver.ingest([
+        { op: 'REP_BYTES', artifact_path: art, offset: -5, len: 4, bytes_b64: Buffer.from('abcd').toString('base64') },
+        { op: 'REP_BYTES', artifact_path: art, offset: 0, len: -1, bytes_b64: '' },
+      ]);
+    });
   } finally {
     fs.rmSync(h, { recursive: true, force: true });
   }

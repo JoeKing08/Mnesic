@@ -274,3 +274,168 @@ test('P-W5 sweep: superseded rewrap broadcasts are reclaimed (TTL path) — cour
     fs.rmSync(hA, { recursive: true, force: true });
   }
 });
+
+test('xiaob-r2-RW1: activeRewrapRequests rejects forged/unsigned/pinned-mismatch requests and keyDistributionCycle destroys dotted memory_id wraps', () => {
+  const hA = homeOf('rw1a');
+  const hB = homeOf('rw1b');
+  try {
+    const engA = engineOf(hA);
+    const engB = engineOf(hB);
+    const dirA = path.join(hA, 'rewrap');
+    fs.mkdirSync(dirA, { recursive: true });
+    // 1. Forged high-seq request claiming to be B with attacker encryption pubkey and invalid signature
+    const legit = rebroadcastRewrapNeed(hB, engB.identity as never, 2)!;
+    fs.writeFileSync(path.join(dirA, `${engB.identity.device_id}.seq000001.json`), JSON.stringify(legit));
+    const forged = {
+      ...legit,
+      seq: 999999,
+      encryption_public_key_spki_b64: 'ATTACKER_KEY_B64',
+      signature_b64: 'AAAA',
+    };
+    fs.writeFileSync(path.join(dirA, `${engB.identity.device_id}.seq999999.json`), JSON.stringify(forged));
+    const active = activeRewrapRequests(hA, engA.identity.device_id);
+    assert.equal(active.length, 1);
+    assert.equal(active[0]!.seq, 1, 'forged high-seq request ignored; legitimate signed request wins');
+    assert.equal(active[0]!.encryption_public_key_spki_b64, engB.identity.encryption_public_key_spki_b64);
+
+    // 2. Pinned peer key mismatch: even a self-signed request from another key claiming B's device_id is rejected
+    fs.writeFileSync(path.join(hA, 'cluster-peers.json'), JSON.stringify({
+      peers: [{ peer_device_id: engB.identity.device_id, public_key_spki_b64: 'PINNED_DIFFERENT_KEY', pairing_secret_b64: 'x' }],
+    }));
+    const activeMismatch = activeRewrapRequests(hA, engA.identity.device_id);
+    assert.equal(activeMismatch.length, 0, 'pinned peer pubkey mismatch rejected');
+
+    // 3. Dotted memory_id wrap file is destroyed after import
+    const wrapDir = path.join(hA, 'keywrap');
+    fs.mkdirSync(wrapDir, { recursive: true });
+    const dottedId = 'mem.v2.dotted';
+    const wrapFile = path.join(wrapDir, `${dottedId}.${engA.identity.device_id}.wrap.json`);
+    fs.writeFileSync(wrapFile, JSON.stringify({ memory_id: dottedId }));
+    const res = keyDistributionCycle({
+      homeDir: hA,
+      identity: engA.identity as never,
+      scanUndecryptableCount: () => 0,
+      exportWraps: () => [],
+      importWraps: () => ({ imported: [dottedId], identical: [] }),
+    });
+    assert.equal(res.consumed, 1, 'dotted memory_id wrap counted as consumed');
+    assert.equal(fs.existsSync(wrapFile), false, 'dotted memory_id wrap file destroyed');
+  } finally {
+    fs.rmSync(hA, { recursive: true, force: true });
+    fs.rmSync(hB, { recursive: true, force: true });
+  }
+});
+
+test('xiaoc-r4-K1: unwrapMemoryKey wraps malformed nonce/fields/prekeyPrivateB64 into KeyWrapError', async () => {
+  const crypto = await import('node:crypto');
+  const { unwrapMemoryKey, KeyWrapError } = await import('../src/memory/keywrap.js');
+  const pair = crypto.generateKeyPairSync('x25519');
+  const pubB64 = Buffer.from(pair.publicKey.export({ type: 'spki', format: 'der' })).toString('base64');
+  const privB64 = Buffer.from(pair.privateKey.export({ type: 'pkcs8', format: 'der' })).toString('base64');
+  const aad = Buffer.from(`mnesic.keywrap.v1|m1|bank|dev-a`, 'utf8');
+  const aadSha = crypto.createHash('sha256').update(aad).digest('hex');
+  const baseWrap = {
+    version: 1 as const,
+    memory_id: 'm1',
+    space_id: 'bank',
+    target_device_id: 'dev-a',
+    ephemeral_pub_b64: pubB64,
+    nonce_b64: Buffer.alloc(12, 1).toString('base64'),
+    wrapped_b64: Buffer.alloc(48, 2).toString('base64'),
+    aad_sha256: aadSha,
+    created_at: new Date().toISOString(),
+    signer_device_id: 'dev-sender',
+    signature_b64: 'AAAA',
+  };
+
+  // 1. Short nonce (4 bytes instead of 12)
+  assert.throws(
+    () => unwrapMemoryKey({
+      wrap: { ...baseWrap, nonce_b64: Buffer.alloc(4, 1).toString('base64') } as never,
+      recipientDeviceId: 'dev-a',
+      recipientEncryptionPrivB64: privB64,
+      recipientEncryptionPubB64: pubB64,
+    }),
+    (err: unknown) => err instanceof KeyWrapError,
+    'short nonce must throw KeyWrapError instead of raw crypto RangeError',
+  );
+
+  // 2. Missing required string field
+  assert.throws(
+    () => unwrapMemoryKey({
+      wrap: { ...baseWrap, wrapped_b64: undefined } as never,
+      recipientDeviceId: 'dev-a',
+      recipientEncryptionPrivB64: privB64,
+      recipientEncryptionPubB64: pubB64,
+    }),
+    (err: unknown) => err instanceof KeyWrapError,
+    'missing wrapped_b64 must throw KeyWrapError instead of TypeError',
+  );
+
+  // 3. Malformed prekeyPrivateB64
+  assert.throws(
+    () => unwrapMemoryKey({
+      wrap: { ...baseWrap, prekey_id: 'pk-1' } as never,
+      recipientDeviceId: 'dev-a',
+      recipientEncryptionPrivB64: privB64,
+      recipientEncryptionPubB64: pubB64,
+      prekeyPrivateB64: 'NOT_A_VALID_PKCS8_KEY',
+    }),
+    (err: unknown) => err instanceof KeyWrapError,
+    'malformed prekeyPrivateB64 must throw KeyWrapError instead of raw DER error',
+  );
+});
+
+test('xiaoc-r5-A1: memoryAfterCycleFactory routes multi-space wraps without cross-bank crash and eagerly shreds non-default space keys', async () => {
+  const { memoryAfterCycleFactory } = await import('../src/memory/after-cycle.js');
+  const { MemoryKeyStore } = await import('../src/memory/keys.js');
+  const hA = homeOf('r5a');
+  const hB = homeOf('r5b');
+  try {
+    const engA = engineOf(hA);
+    const engB = engineOf(hB);
+    pinTrustedDeviceKey(hB, {
+      device_id: engA.identity.device_id,
+      namespace_id: 'memory',
+      space_id: 'work',
+      public_key_spki_b64: engA.identity.public_key_spki_b64,
+      status: 'active',
+    });
+
+    const bankAWork = new MemoryBank(engA, { spaceId: 'work' });
+    const bankBDefault = new MemoryBank(engB);
+    const bankBWork = new MemoryBank(engB, { spaceId: 'work' });
+    const ksB = new MemoryKeyStore(hB);
+
+    // Create a memory in A's 'work' space, export wrapped key for B, drop it into B's keywrap/
+    const wA = bankAWork.write({ content: 'work secret alpha', category: 'fact', importance: 700, tags: [] });
+    const wraps = bankAWork.exportWrappedKeys({
+      targetDeviceId: engB.identity.device_id,
+      recipientEncryptionPubB64: engB.identity.encryption_public_key_spki_b64!,
+    });
+    assert.equal(wraps.length, 1);
+    const wrapDirB = path.join(hB, 'keywrap');
+    fs.mkdirSync(wrapDirB, { recursive: true });
+    const wrapPath = path.join(wrapDirB, `${wA.memory_id}.${engB.identity.device_id}.wrap.json`);
+    fs.writeFileSync(wrapPath, JSON.stringify(wraps[0]));
+
+    // Ensure both 'bank' and 'work' exist on B; also write & forget a memory in B's 'work' space
+    bankBDefault.write({ content: 'default seed', category: 'fact', importance: 500, tags: [] });
+    const wB = bankBWork.write({ content: 'to be forgotten in work', category: 'fact', importance: 500, tags: [] });
+    bankBWork.forget(wB.memory_id, 'r5 test');
+    // Simulate a leftover key file in 'work' space (as if replicated before eager shred)
+    ksB.writeKeyIfAbsent('work', wB.memory_id, Buffer.alloc(32, 7));
+    assert.equal(ksB.hasKey('work', wB.memory_id), true);
+
+    // Run production afterCycle hook on B: must import 'work' wrap without throwing AND shred 'work' forgotten key
+    const afterCycle = memoryAfterCycleFactory(hB, () => ({ engine: engB, bank: bankBDefault }));
+    afterCycle();
+
+    assert.equal(ksB.hasKey('work', wB.memory_id), false, 'non-default space forgotten key must be eagerly shredded by afterCycle');
+    assert.equal(fs.existsSync(wrapPath), false, 'non-default space wrap must be routed to work bank and consumed');
+    assert.equal(ksB.hasKey('work', wA.memory_id), true, 'work-space wrapped key must be imported into work key store');
+  } finally {
+    fs.rmSync(hA, { recursive: true, force: true });
+    fs.rmSync(hB, { recursive: true, force: true });
+  }
+});

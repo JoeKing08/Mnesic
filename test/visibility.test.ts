@@ -194,3 +194,54 @@ test('V9: operator-visibility-audit evidence never surfaces on edge check-in —
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('V10 (xiaob-r1): repeated bank-visibility flips use sequential turn_seq with zero --collision forks and all surface in alerts', () => {
+  const home = tempHome('v10');
+  try {
+    const cli = path.resolve(import.meta.dirname ?? __dirname, '../src/memory/memory-sync.js');
+    execFileSync(process.execPath, [cli, 'bank-visibility', '--space', 'shared', '--to', 'edge', '--home', home, '--reason', 'flip 1 open', '--yes'], { encoding: 'utf8' });
+    execFileSync(process.execPath, [cli, 'bank-visibility', '--space', 'shared', '--to', 'owner', '--home', home, '--reason', 'flip 2 close'], { encoding: 'utf8' });
+    execFileSync(process.execPath, [cli, 'bank-visibility', '--space', 'public', '--to', 'edge', '--home', home, '--reason', 'flip 3 open other', '--yes'], { encoding: 'utf8' });
+
+    const store = new StreamStore(home);
+    const metas = store.scanMetadata();
+    const collisions = metas.filter((m) => m.beacon.endsWith('--collision'));
+    assert.equal(collisions.length, 0, `repeated visibility flips must never collide on turn_seq: ${JSON.stringify(collisions)}`);
+
+    const alertsOut = execFileSync(process.execPath, [cli, 'alerts', '--home', home], { encoding: 'utf8' });
+    assert.ok(!alertsOut.includes('[collision]'), `no false collision alert: ${alertsOut}`);
+    const visMatches = alertsOut.match(/visibility-ceremony/g) ?? [];
+    assert.equal(visMatches.length, 3, `all 3 visibility flips must surface in alerts: ${alertsOut}`);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('V11 (xiaob-r9): edge memory_export/harvest_start obey visibility boundary and never dump owner-only primary bank', async () => {
+  const home = tempHome('v11');
+  const prevBanks = process.env.MNS_MEMORY_BANKS;
+  try {
+    fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ shared: { visibility: 'edge' } }, null, 2), { mode: 0o600 });
+    const handler = setup(home, ['bank', 'shared']);
+    const t = await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'seed v11', targets: ['bank', 'shared'] });
+    const beacon = /beacon: (mns-sid-[0-9a-f]{32})/.exec(t.content[0]!.text)![1]!;
+    await handler('memory_write', { content: 'v11-owner-private-bank-secret', category: 'fact', importance: 500, beacon, targets: ['bank'] });
+    await handler('memory_write', { content: 'v11-shared-edge-visible-fact', category: 'fact', importance: 500, beacon, targets: ['shared'] });
+
+    process.env.MNS_MEMORY_BANKS = 'bank,shared';
+    const { port, close } = await edgeServer(home);
+    try {
+      const hvRaw = await edgeRpc(port, 'tok-edge', 'memory_harvest_start', {});
+      const hvText = (JSON.parse(hvRaw) as { result?: { content?: Array<{ text: string }> } }).result?.content?.[0]?.text ?? '{}';
+      assert.equal((JSON.parse(hvText) as { total_memories?: number }).total_memories, 1, `edge harvest must count only edge-visible bank entries: ${hvRaw}`);
+      const expRaw = await edgeRpc(port, 'tok-edge', 'memory_export', {});
+      assert.ok(expRaw.includes('v11-shared-edge-visible-fact'), `edge export must include edge-visible bank: ${expRaw}`);
+      assert.ok(!expRaw.includes('v11-owner-private-bank-secret'), `edge export must NEVER leak owner-only primary bank: ${expRaw}`);
+    } finally {
+      close();
+    }
+  } finally {
+    if (prevBanks === undefined) delete process.env.MNS_MEMORY_BANKS; else process.env.MNS_MEMORY_BANKS = prevBanks;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -163,8 +163,15 @@ export function loadActivationState(homeDir: string): ActivationState {
   return { v: 1, activated: {}, corrupt_failures: {} };
 }
 
+function isSafeRelativeArtifactPath(rel: string): boolean {
+  if (typeof rel !== 'string' || rel.length === 0 || rel.length > 512) return false;
+  if (rel.startsWith('/') || rel.startsWith('\\') || /^[A-Za-z]:/.test(rel) || rel.includes('\\')) return false;
+  const parts = rel.split('/');
+  return parts.every((p) => p.length > 0 && p !== '.' && p !== '..');
+}
+
 export function saveActivationState(homeDir: string, state: ActivationState): void {
-  const tmp = path.join(homeDir, `${ACTIVATION_STATE_FILE}.tmp`);
+  const tmp = path.join(homeDir, `${ACTIVATION_STATE_FILE}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
   fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(tmp, path.join(homeDir, ACTIVATION_STATE_FILE));
 }
@@ -455,6 +462,14 @@ export function runActivationScan(
     const materialized: Array<{ relative_path: string; bytes: Buffer }> = [];
     let shardFailure: 'dependency-wait' | 'corrupt' | null = null;
     for (const [rel, pins] of shardFiles) {
+      if (!isSafeRelativeArtifactPath(rel)) {
+        for (const m of unit.members) {
+          const { rec } = recordInvalid(state, m.digest, `unsafe shard relative_path '${rel}' — traversal refused loudly`);
+          if (rec.permanent) report.permanent_failures.push(m.artifact_path);
+        }
+        shardFailure = 'corrupt';
+        break;
+      }
       const water = waterlines.get(rel) ?? 0;
       const staging = stagingPathOf(rel);
       if (!fs.existsSync(staging)) { shardFailure = 'dependency-wait'; break; }
@@ -473,7 +488,8 @@ export function runActivationScan(
         const hash = crypto.createHash('sha256').update(rangeBytes).digest('hex');
         if (hash !== pin.range_sha256) {
           for (const m of unit.members) {
-            recordInvalid(state, m.digest, `pinned range hash mismatch on ${rel} @${pin.byte_offset}+${pin.byte_length}`);
+            const { rec } = recordInvalid(state, m.digest, `pinned range hash mismatch on ${rel} @${pin.byte_offset}+${pin.byte_length}`);
+            if (rec.permanent) report.permanent_failures.push(m.artifact_path);
           }
           shardFailure = 'corrupt';
           break;
@@ -483,6 +499,13 @@ export function runActivationScan(
       materialized.push({ relative_path: rel, bytes: buf });
     }
     if (shardFailure) return shardFailure;
+    for (const m of unit.members) {
+      if (!isSafeRelativeArtifactPath(m.artifact_path)) {
+        const { rec } = recordInvalid(state, m.digest, `unsafe artifact_path '${m.artifact_path}' — traversal refused loudly`);
+        if (rec.permanent) report.permanent_failures.push(m.artifact_path);
+        return 'corrupt';
+      }
+    }
     for (const m of materialized) {
       entries.push({
         path: m.relative_path,
@@ -619,9 +642,11 @@ export function runActivationScan(
         : [];
       // R5-1 closure symmetry (round-5 xiaoc): the streaming path must verify pinned-txn
       // closure exactly as the sync-package path does — same admission semantics on every
-      // edge of the equivalence class, or the difference IS the attack surface. Run the
-      // same fsck; verified txns are the only ones a pin may reference
-      const closureEngine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
+      // edge of the equivalence class, or the difference IS the attack surface. Reuse the
+      // caller's engine (avoiding per-scan SQLite handle leaks) when it exposes runFsck.
+      const closureEngine = typeof (engine as unknown as { runFsck?: unknown }).runFsck === 'function'
+        ? (engine as unknown as LocalOfflineEngine)
+        : new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
       let closureVerifiedTxnIds: string[] = [];
       try {
         const fsck = closureEngine.runFsck(namespaceId, spaceId, { rebuildSqlite: false, requireTrustedSignature: false });

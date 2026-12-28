@@ -116,7 +116,7 @@ export class TurnStaging {
   dueForDistillation(nowMs: number, opts: { turnRhythm: number; idleMs: number }): Bucket[] {
     const due: Bucket[] = [];
     for (const b of this.buckets.values()) {
-      if (b.distilled || b.turns.length === 0) continue;
+      if (b.distilled || b.permanent_failure || b.turns.length === 0) continue;
       const idleFor = nowMs - Date.parse(b.last_seen);
       if (b.closed || b.turns.length >= opts.turnRhythm || idleFor >= opts.idleMs) {
         due.push(b);
@@ -168,7 +168,7 @@ export class TurnStaging {
   evictDistilledClosed(): number {
     let n = 0;
     for (const [key, b] of this.buckets) {
-      if (b.distilled && b.closed) {
+      if ((b.distilled || Boolean(b.permanent_failure)) && b.closed) {
         this.buckets.delete(key);
         n++;
       }

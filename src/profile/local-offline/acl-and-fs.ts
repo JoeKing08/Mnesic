@@ -314,7 +314,17 @@ function windowsDirSyncExe(): string {
   if (!fs.existsSync(exe)) {
     fs.mkdirSync(cacheDir, { recursive: true });
     const srcPath = path.join(cacheDir, `DirSync-${srcHash}.cs`);
-    fs.writeFileSync(srcPath, WINDOWS_DIR_SYNC_CS, 'utf8');
+    if (!fs.existsSync(srcPath)) {
+      const tmpSrc = path.join(cacheDir, `.dirsync-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp.cs`);
+      try {
+        fs.writeFileSync(tmpSrc, WINDOWS_DIR_SYNC_CS, 'utf8');
+        fs.renameSync(tmpSrc, srcPath);
+      } catch (err) {
+        if (!fs.existsSync(srcPath)) throw err;
+      } finally {
+        try { fs.rmSync(tmpSrc, { force: true }); } catch { /* best-effort cleanup */ }
+      }
+    }
     const candidates = [
       'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
       'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe',

@@ -42,7 +42,7 @@ export interface InstanceCertificate {
   readonly scope: {
     // HIGH-2 matrix: instance certs may authorize activity evidence ONLY.
     // mem:* kinds are structurally absent — authority operations ride the delegate chain.
-    readonly operation_kinds: readonly ['presence', 'claim'];
+    readonly operation_kinds: readonly ('presence' | 'claim' | 'replication-witness')[];
   };
   readonly signature_b64: string; // issuer device key signature over the canonical unsigned cert
 }
@@ -88,7 +88,7 @@ export function bootstrapInstance(deviceIdentity: LocalDeviceIdentity, opts: { t
   return { identity, cert };
 }
 
-/** Structural validation — every field present, kinds exactly the activity set. */
+/** Structural validation — every field present, kinds non-empty and within the activity set. */
 export function validInstanceCertShape(cert: unknown): cert is InstanceCertificate {
   const c = cert as InstanceCertificate;
   return !!c
@@ -99,8 +99,10 @@ export function validInstanceCertShape(cert: unknown): cert is InstanceCertifica
     && typeof c.issuer_device_id === 'string'
     && typeof c.issuer_public_key_spki_b64 === 'string'
     && typeof c.issued_at === 'string'
+    && (c.not_after === undefined || typeof c.not_after === 'string')
     && typeof c.signature_b64 === 'string'
     && Array.isArray(c.scope?.operation_kinds)
+    && c.scope.operation_kinds.length > 0
     && c.scope.operation_kinds.every((k) => k === 'presence' || k === 'claim' || k === 'replication-witness');
 }
 
@@ -121,11 +123,21 @@ export function verifyInstanceCert(cert: unknown, expectedInstanceId?: string): 
   if (expectedInstanceId && cert.instance_id !== expectedInstanceId) {
     return { kind: 'invalid', reason: 'cert instance mismatch — a cert authorizes exactly its own instance, never another' };
   }
+  const issuedMs = Date.parse(cert.issued_at);
+  if (Number.isNaN(issuedMs)) {
+    return { kind: 'invalid', reason: 'cert issued_at unparseable' };
+  }
+  if (cert.not_after !== undefined) {
+    const notAfterMs = Date.parse(cert.not_after);
+    if (Number.isNaN(notAfterMs)) {
+      return { kind: 'invalid', reason: 'cert not_after unparseable' };
+    }
+    if (notAfterMs <= Date.now()) {
+      return { kind: 'invalid', reason: 'cert expired' };
+    }
+  }
   if (!verifyCanonicalObjectSignature(cert as never, cert.issuer_public_key_spki_b64)) {
     return { kind: 'invalid', reason: 'issuer signature invalid' };
-  }
-  if (cert.not_after && Date.parse(cert.not_after) <= Date.now()) {
-    return { kind: 'invalid', reason: 'cert expired' };
   }
   return { kind: 'valid', cert };
 }

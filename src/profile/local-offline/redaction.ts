@@ -238,6 +238,13 @@ export function assertOutboundEgressSafe(
   referencedBlobs: readonly BlobManifestEntry[] = [],
   options: { allowRedactedOutput?: boolean } = {},
 ): string {
+  for (const b of referencedBlobs) {
+    if (b.sync_policy !== 'approved') {
+      throw new EgressBlockedError(
+        `Outbound Egress Gate blocked blob ${b.sha256} with sync_policy=${b.sync_policy}`,
+      );
+    }
+  }
   const hits = redactor.scanForSecrets(outboundText);
   if (hits.length > 0) {
     if (options.allowRedactedOutput) {
@@ -246,13 +253,6 @@ export function assertOutboundEgressSafe(
     throw new EgressBlockedError(
       `Outbound Egress Gate blocked secret leakage (${hits.join(', ')})`,
     );
-  }
-  for (const b of referencedBlobs) {
-    if (b.sync_policy !== 'approved') {
-      throw new EgressBlockedError(
-        `Outbound Egress Gate blocked blob ${b.sha256} with sync_policy=${b.sync_policy}`,
-      );
-    }
   }
   return outboundText;
 }

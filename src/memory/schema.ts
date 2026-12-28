@@ -275,7 +275,7 @@ const importanceValid = (v: unknown): v is number =>
 
 /** entities are canonical lowercase names — bounded count and length, hostile-federation discipline */
 const entitiesValid = (v: unknown): v is string[] =>
-  Array.isArray(v) && v.length <= 16 && v.every((e) => typeof e === 'string' && e.length >= 1 && e.length <= 64);
+  Array.isArray(v) && v.length <= 16 && v.every((e) => scaffoldSafeString(e, 64));
 
 function validateEncryptedBody(p: {
   aad_sha256?: unknown; nonce_b64?: unknown; ciphertext_b64?: unknown; encoding?: unknown;
@@ -425,7 +425,7 @@ export const MEMORY_RECORD_TYPES: readonly RecordTypeDefinition[] = [
           typeof r?.original_payload === 'object' && r.original_payload !== null,
       ) &&
       Array.isArray(payload.hops) && payload.hops.length > 0 && payload.hops.length <= 64 &&
-      payload.hops.every((h) => boundedString(h?.source_space, 128) && boundedString(h?.target_space, 128) && typeof h?.payload === 'object' && boundedString(h?.txn_id, 256)) &&
+      payload.hops.every((h) => boundedString(h?.source_space, 128) && boundedString(h?.target_space, 128) && typeof h?.payload === 'object' && h.payload !== null && boundedString(h?.txn_id, 256)) &&
       payload.canonical_version === 1;
     if (!ok) throw new Error('mem:relocate-evidence requires a structurally valid evidence payload');
   }) as never),  memControl<MemSpaceRetirePayload>(MEM_SPACE_RETIRE, ((payload: MemSpaceRetirePayload): void => {
@@ -459,7 +459,8 @@ export const MEMORY_RECORD_TYPES: readonly RecordTypeDefinition[] = [
       boundedString(payload.cert_id, 128) &&
       boundedString(payload.delegate_device_id, 128) &&
       boundedString(payload.owner_device_id, 128) &&
-      boundedString(payload.endorsed_at, 64);
+      boundedString(payload.endorsed_at, 64) &&
+      !Number.isNaN(Date.parse(payload.endorsed_at));
     if (!ok) throw new Error('mem:endorse requires a structurally valid endorsement payload');
   }) as never),
   {

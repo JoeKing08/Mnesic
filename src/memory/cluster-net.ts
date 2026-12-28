@@ -135,19 +135,29 @@ export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): ne
   // nothing else ever scans for it. Sweep once at server start: files older than one
   // hour are unambiguous corpses (a healthy rename completes in milliseconds).
   try {
-    const inboxDir = path.join(homeDir, 'cluster-inbox');
-    if (fs.existsSync(inboxDir)) {
-      const now = Date.now();
-      let swept = 0;
-      for (const entry of fs.readdirSync(inboxDir)) {
-        if (!entry.startsWith('.landing-')) continue;
+    const now = Date.now();
+    let swept = 0;
+    const sweepOrphansIn = (dir: string, match: (name: string) => boolean): void => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir)) {
+        if (!match(entry)) continue;
         try {
-          const fp = path.join(inboxDir, entry);
+          const fp = path.join(dir, entry);
           if (now - fs.statSync(fp).mtimeMs > 3600_000) { fs.unlinkSync(fp); swept++; }
         } catch { /* racing another sweeper is harmless */ }
       }
-      if (swept > 0) console.error('cluster-net: swept ' + swept + ' orphaned .landing-* fragment(s) at startup — corpse cleanup is loud');
+    };
+    // sweep real landing directories (federation-ingress/<peer>/) for direct .landing-* and relay *.tmp corpses
+    const fedIngressRoot = path.join(homeDir, 'federation-ingress');
+    if (fs.existsSync(fedIngressRoot)) {
+      for (const peerEntry of fs.readdirSync(fedIngressRoot, { withFileTypes: true })) {
+        if (!peerEntry.isDirectory()) continue;
+        sweepOrphansIn(path.join(fedIngressRoot, peerEntry.name), (n) => n.startsWith('.landing-') || n.endsWith('.tmp'));
+      }
     }
+    // legacy cluster-inbox/ directory sweep kept for backward compatibility
+    sweepOrphansIn(path.join(homeDir, 'cluster-inbox'), (n) => n.startsWith('.landing-'));
+    if (swept > 0) console.error('cluster-net: swept ' + swept + ' orphaned .landing-*/.tmp fragment(s) at startup — corpse cleanup is loud');
   } catch { /* sweep failure never blocks the server */ }
   const server = net.createServer((sock) => {
     if (activeConnections >= MAX_CONNECTIONS) {
@@ -461,6 +471,14 @@ export function startClusterBridge(
             if (slash <= 0) continue; // foreign-shape name — never ours to ingest
             const sender = m.filename.slice(0, slash);
             const base = m.filename.slice(slash + 1);
+            // untrusted-relay defense: enforce the same single-segment filename grammar as
+            // direct TCP so a compromised relay or nested path cannot escape federation-ingress
+            // or trigger an infinite ENOENT poison loop
+            if (!/^[\w.-]+$/.test(sender) || sender.includes('..') || !/^[\w.-]+$/.test(base) || base.includes('..')) {
+              log(`cluster-net: REJECTED hostile relay filename '${m.filename}' — traversal/nested shape refused loud`);
+              try { await relayAck(relay, relay.token, deviceId, m.filename); } catch { /* best-effort */ }
+              continue;
+            }
             try {
               const data = await relayGet(relay, relay.token, deviceId, m.filename);
               if (!data) continue;

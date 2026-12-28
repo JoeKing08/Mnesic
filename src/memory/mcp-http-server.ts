@@ -14,7 +14,8 @@ import { serveMemoryMcpHttp } from './mcp-http.js';
 
 const flagVal = (name: string): string | undefined => {
   const i = process.argv.indexOf(name);
-  return i >= 0 ? process.argv[i + 1] : undefined;
+  const next = i >= 0 ? process.argv[i + 1] : undefined;
+  return next && !next.startsWith('--') ? next : undefined;
 };
 
 const home = flagVal('--home') ?? path.join(os.homedir(), '.mns');
@@ -26,17 +27,26 @@ if (!Number.isInteger(port) || port <= 0 || port > 65535) {
 const host = flagVal('--host') ?? '127.0.0.1';
 const allowedHosts = process.argv
   .map((a, i) => (a === '--allowed-host' ? process.argv[i + 1] : null))
-  .filter((x): x is string => typeof x === 'string');
+  .filter((x): x is string => typeof x === 'string' && !x.startsWith('--'));
 const allowedHostSuffixes = process.argv
   .map((a, i) => (a === '--allowed-host-suffix' ? process.argv[i + 1] : null))
-  .filter((x): x is string => typeof x === 'string');
+  .filter((x): x is string => typeof x === 'string' && !x.startsWith('--'));
 
-serveMemoryMcpHttp({
-  home,
-  port,
-  host,
-  tokenFile: flagVal('--token-file'),
-  plaintextAck: process.argv.includes('--i-know-its-plaintext'),
-  allowedHosts,
-  allowedHostSuffixes,
-});
+try {
+  const server = serveMemoryMcpHttp({
+    home,
+    port,
+    host,
+    tokenFile: flagVal('--token-file'),
+    plaintextAck: process.argv.includes('--i-know-its-plaintext'),
+    allowedHosts,
+    allowedHostSuffixes,
+  });
+  server.on('error', (err: unknown) => {
+    console.error(`mns mcp-http: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
+} catch (err: unknown) {
+  console.error(`mns mcp-http: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+}

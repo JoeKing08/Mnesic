@@ -14,6 +14,9 @@ import {
   releaseBarrierCheck,
   verifyBatchProofBlob,
 } from '../src/profile/low-latency-directory/hot-path.js';
+import { openResumedSequencer } from '../src/profile/low-latency-directory/hot-path-session.js';
+import { saveSpaceLocations } from '../src/profile/local-offline/space-locations.js';
+import { loadOrCreateDeviceIdentity, pinTrustedDeviceKey } from '../src/profile/local-offline/crypto-keys.js';
 import { wavevmHotPathCheckpointType } from './fixtures/heterogeneous-records.js';
 
 function tmp(label: string): string {
@@ -297,4 +300,81 @@ test('checkpoint builder rejects transitions that do not match the claimed tick 
     trust_domain_id: 'dom_1', resource_scope: 'scope_x', start_tick: 1, end_tick: 5, state_root_sha256: sparse.state_root_sha256,
   });
   assert.equal(verified.ok, true);
+});
+
+test('xiaoc-r7-HP1: openResumedSequencer recovers ed25519-signed checkpoint waterline on external mounted space', () => {
+  const home = tmp('ext-home');
+  const extRoot = tmp('ext-space');
+  try {
+    saveSpaceLocations(home, { space_hot: extRoot });
+    const id = loadOrCreateDeviceIdentity(home);
+    pinTrustedDeviceKey(home, {
+      device_id: id.device_id,
+      public_key_spki_b64: id.public_key_spki_b64,
+      namespace_id: 'memory',
+      space_id: 'space_hot',
+      status: 'active',
+    });
+    const engine = new LocalOfflineEngine({
+      homeDir: home,
+      registry: mnesicRegistry().register(wavevmHotPathCheckpointType),
+    });
+    const seq = new HotPathSequencer('dom_ext', 'wavevm:pages:scope_ext');
+    seq.record(0, sha256Hex('ext-s0'));
+    seq.record(4, sha256Hex('ext-s4'), ['evt_hot_0']);
+    const sealed = seq.sealPending()!;
+    const artifact = buildCheckpointArtifact({
+      trust_domain_id: 'dom_ext',
+      resource_scope: 'wavevm:pages:scope_ext',
+      start_tick: sealed.start_tick,
+      end_tick: sealed.end_tick,
+      transitions: sealed.transitions,
+    });
+    const spec = checkpointTxSpec(artifact, true);
+    spec.affected_lineages[0].controls = [{
+      schema_version: SCHEMA_VERSION,
+      kind: 'control' as const,
+      control_id: 'ctl_ext_1',
+      lineage_id: 'hot_lineage',
+      seq: 2,
+      commit_txn_id: 'pending',
+      created_at: new Date().toISOString(),
+      payload: {
+        type: 'core:epoch_batch_certificate',
+        certificate: {
+          certificate_kind: 'epoch_batch_certificate',
+          trust_domain_id: artifact.trust_domain_id,
+          resource_scope: artifact.resource_scope,
+          proof_algorithm: artifact.proof_algorithm,
+          proof_blob_ref: artifact.proof_blob_ref,
+          start_tick: artifact.start_tick,
+          end_tick: artifact.end_tick,
+          covered_record_ids: ['evt_hot_0'],
+        },
+      },
+    }];
+    engine.executeTransaction('memory', spec);
+
+    const committedRoot = path.join(extRoot, 'history', 'committed');
+    const withoutScope = openResumedSequencer({
+      committedRoot,
+      trustDomainId: 'dom_ext',
+      resourceScope: 'wavevm:pages:scope_ext',
+    });
+    assert.equal(withoutScope.certificate_count, 0, 'without explicit scope, external space cannot resolve homeDir trusted keys');
+
+    const resumed = openResumedSequencer({
+      committedRoot,
+      trustDomainId: 'dom_ext',
+      resourceScope: 'wavevm:pages:scope_ext',
+      scope: { homeDir: home, namespaceId: 'memory', spaceId: 'space_hot' },
+    });
+    assert.equal(resumed.certificate_count, 1, 'external mounted space checkpoint must be credited');
+    assert.equal(resumed.resumed_from_tick, 4, 'external mounted space waterline must resume at end_tick=4');
+    assert.throws(() => resumed.sequencer.record(4, sha256Hex('replay')), /sequencing fault/);
+    resumed.sequencer.record(5, sha256Hex('ext-s5'));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(extRoot, { recursive: true, force: true });
+  }
 });

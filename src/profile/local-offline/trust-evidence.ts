@@ -14,6 +14,7 @@ import {
   type LocalDeviceIdentity,
 } from './crypto-keys.js';
 import { parseCertFilePayload } from './committed-cert.js';
+import { loadSpaceLocations, resolveSpaceRoot } from './space-locations.js';
 
 export interface DeviceTrustTransition {
   schema_version: 'mnesic.device-trust.1';
@@ -91,32 +92,41 @@ function recordMirrorFailure(homeDir: string, detail: string): void {
   process.stderr.write(`[mns] trust-evidence mirror failure: ${detail}\n`);
 }
 
-/** Fan-out one evidence object into every space replication scan domain. */
+/** Fan-out one evidence object into every space replication scan domain (in-home + external mounted). */
 function mirrorEvidenceToAllSpaces(homeDir: string, rel: string, obj: unknown): void {
+  const bytes = `${canonicalJson(obj)}\n`;
+  const mirrorRel = rel.replace(/^trust-evidence\//, '');
+  const targets = new Map<string, string>(); // resolved spaceRoot -> label
   const nsRoot = path.join(homeDir, 'namespaces');
-  if (!fs.existsSync(nsRoot)) return;
-  const bytes = `${canonicalJson(obj)}
-`;
-  for (const ns of fs.readdirSync(nsRoot, { withFileTypes: true })) {
-    if (!ns.isDirectory()) continue;
-    const spacesDir = path.join(nsRoot, ns.name, 'spaces');
-    if (!fs.existsSync(spacesDir)) continue;
-    for (const sp of fs.readdirSync(spacesDir, { withFileTypes: true })) {
-      if (!sp.isDirectory()) continue;
-      const mirrorRel = rel.replace(/^trust-evidence\//, '');
-      const dst = path.join(spacesDir, sp.name, 'trust-evidence-mirror', ...mirrorRel.split('/'));
-      try {
-        if (fs.existsSync(dst) && fs.readFileSync(dst, 'utf8') === bytes) continue;
-        fs.mkdirSync(path.dirname(dst), { recursive: true });
-        fs.writeFileSync(dst, bytes);
-      } catch (err) {
-        // silence-doctrine ruling (xiaoc v1.0-review bite-1): mirror failure must NOT be
-        // swallowed — a failed mirror write is evidence that never travels, the round-19
-        // disease resurrecting in silent form. The authoritative write still must not
-        // block (an evidence object that exists locally is better than none), so the
-        // failure goes to a persistent operator-visible log plus stderr — never to void.
-        recordMirrorFailure(homeDir, `${sp.name}/${mirrorRel}: ${(err as Error).message}`);
+  if (fs.existsSync(nsRoot)) {
+    for (const ns of fs.readdirSync(nsRoot, { withFileTypes: true })) {
+      if (!ns.isDirectory()) continue;
+      const spacesDir = path.join(nsRoot, ns.name, 'spaces');
+      if (!fs.existsSync(spacesDir)) continue;
+      for (const sp of fs.readdirSync(spacesDir, { withFileTypes: true })) {
+        if (!sp.isDirectory()) continue;
+        targets.set(path.resolve(spacesDir, sp.name), sp.name);
       }
+    }
+  }
+  for (const [spaceId, extRoot] of Object.entries(loadSpaceLocations(homeDir))) {
+    if (fs.existsSync(extRoot)) {
+      targets.set(path.resolve(extRoot), spaceId);
+    }
+  }
+  for (const [spaceRoot, spaceLabel] of targets) {
+    const dst = path.join(spaceRoot, 'trust-evidence-mirror', ...mirrorRel.split('/'));
+    try {
+      if (fs.existsSync(dst) && fs.readFileSync(dst, 'utf8') === bytes) continue;
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, bytes);
+    } catch (err) {
+      // silence-doctrine ruling (xiaoc v1.0-review bite-1): mirror failure must NOT be
+      // swallowed — a failed mirror write is evidence that never travels, the round-19
+      // disease resurrecting in silent form. The authoritative write still must not
+      // block (an evidence object that exists locally is better than none), so the
+      // failure goes to a persistent operator-visible log plus stderr — never to void.
+      recordMirrorFailure(homeDir, `${spaceLabel}/${mirrorRel}: ${(err as Error).message}`);
     }
   }
 }
@@ -159,7 +169,10 @@ function validAuthorizationShape(a: DeviceTrustAdminAuthorization, namespaceId: 
     Array.isArray(a.allowed_operations) && a.allowed_operations.length > 0 &&
     new Set(a.allowed_operations).size === a.allowed_operations.length &&
     a.allowed_operations.every((op) => ['pin','retire','revoke','delegate'].includes(op)) &&
-    Array.isArray(a.causal_predecessors) && typeof a.issued_at === 'string' && typeof a.signature_b64 === 'string';
+    Array.isArray(a.causal_predecessors) &&
+    typeof a.issued_at === 'string' && !Number.isNaN(Date.parse(a.issued_at)) &&
+    (a.not_after === undefined || (typeof a.not_after === 'string' && !Number.isNaN(Date.parse(a.not_after)))) &&
+    typeof a.signature_b64 === 'string';
 }
 
 interface TrustedAdminRootsRegistry {
@@ -186,7 +199,10 @@ export function pinTrustedAdminRoot(homeDir: string, trustDomain: string, author
   const reg = loadTrustedAdminRoots(homeDir);
   if (!reg.roots.some((r) => r.trust_domain_id === trustDomain && r.authorization_ref === authorizationRef)) {
     reg.roots.push({ trust_domain_id: trustDomain, authorization_ref: authorizationRef, pinned_at: new Date().toISOString() });
-    fs.writeFileSync(adminRootsPath(homeDir), JSON.stringify(reg, null, 2), { mode: 0o600 });
+    const file = adminRootsPath(homeDir);
+    const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
+    fs.writeFileSync(tmp, JSON.stringify(reg, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, file);
   }
 }
 
@@ -235,8 +251,15 @@ export function issueTrustAdminAuthorization(params: {
   if (!params.allowedOperations.every((op) => parent.allowed_operations.includes(op))) {
     throw new Error('delegated trust-admin authorization expands parent operations');
   }
-  if (parent.not_after && (!params.notAfter || Date.parse(params.notAfter) > Date.parse(parent.not_after))) {
-    throw new Error('delegated trust-admin authorization extends beyond parent not_after');
+  if (params.notAfter !== undefined && Number.isNaN(Date.parse(params.notAfter))) {
+    throw new Error('delegated trust-admin authorization has unparseable not_after');
+  }
+  if (parent.not_after) {
+    const parentMs = Date.parse(parent.not_after);
+    const childMs = params.notAfter ? Date.parse(params.notAfter) : Number.NaN;
+    if (Number.isNaN(parentMs) || Number.isNaN(childMs) || childMs > parentMs) {
+      throw new Error('delegated trust-admin authorization extends beyond parent not_after');
+    }
   }
   const unsigned: Omit<DeviceTrustAdminAuthorization, 'signature_b64'> = {
     schema_version: 'mnesic.trust-admin-auth.1',
@@ -318,9 +341,7 @@ function pinnedTxnSignatureValid(
   txnId: string,
 ): boolean {
   const certPath = path.join(
-    homeDir,
-    'namespaces', namespaceId,
-    'spaces', spaceId,
+    resolveSpaceRoot(homeDir, namespaceId, spaceId),
     'transactions', 'committed',
     `${txnId}.finalized.json`,
   );
@@ -465,7 +486,12 @@ export function admitTrustEvidence(
       if (!a.causal_predecessors.every((pred) => localAuthorizationIds.has(pred) || accepted.includes(pred))) continue;
       const issuerKey = keyFor(keys, a.issuer_device_id, namespaceId, spaceId);
       if (!issuerKey || issuerKey.status !== 'active' || !verifyEvidenceSignatureCached(a, issuerKey.public_key_spki_b64)) continue;
-      if (a.not_after && Date.parse(a.not_after) <= Date.now()) { quarantined.push({ ref: a.authorization_id, reason: 'authorization expired at local admission' }); continue; }
+      if (a.not_after !== undefined) {
+        const notAfterMs = Date.parse(a.not_after);
+        if (Number.isNaN(notAfterMs) || notAfterMs <= Date.now()) {
+          quarantined.push({ ref: a.authorization_id, reason: 'authorization expired at local admission' }); continue;
+        }
+      }
       if (!a.parent_authorization_ref && !rootRefs.has(ref)) {
         quarantined.push({ ref: a.authorization_id, reason: 'root trust-admin authorization is not operator/genesis pinned' });
         continue;
@@ -473,9 +499,17 @@ export function admitTrustEvidence(
       if (a.parent_authorization_ref) {
         const parent = validAuths.get(a.parent_authorization_ref);
         if (!parent) continue;
+        const parentNotAfterMs = parent.not_after !== undefined ? Date.parse(parent.not_after) : null;
+        const childNotAfterMs = a.not_after !== undefined ? Date.parse(a.not_after) : null;
+        const expiresNarrowOk = parentNotAfterMs === null || (
+          !Number.isNaN(parentNotAfterMs) &&
+          childNotAfterMs !== null &&
+          !Number.isNaN(childNotAfterMs) &&
+          childNotAfterMs <= parentNotAfterMs
+        );
         if (!parent.allowed_operations.includes('delegate') || parent.grantee_device_id !== a.issuer_device_id || parent.trust_domain_id !== a.trust_domain_id ||
           !a.allowed_operations.every((op) => parent.allowed_operations.includes(op)) ||
-          (parent.not_after && (!a.not_after || Date.parse(a.not_after) > Date.parse(parent.not_after)))) {
+          !expiresNarrowOk) {
           quarantined.push({ ref: a.authorization_id, reason: 'delegated authorization does not monotonically narrow parent' }); continue;
         }
       }

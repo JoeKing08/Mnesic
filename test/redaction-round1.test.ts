@@ -83,3 +83,19 @@ test('bare token must not destroy legitimate OAuth/OIDC config keys — over-red
     assert.equal(out.redactedCount > 0, true, `secret must redact: ${secret.slice(0, 40)}`);
   }
 });
+
+test('xiaoc-r6-E1: assertOutboundEgressSafe still blocks non-approved blobs when allowRedactedOutput=true and secrets hit', async () => {
+  const { assertOutboundEgressSafe, EgressBlockedError } = await import('../src/profile/local-offline/redaction.js');
+  const redactor = new SlidingWindowRedactor();
+  const forbiddenBlob = {
+    sha256: 'a'.repeat(64),
+    size_bytes: 128,
+    mime_type: 'application/octet-stream',
+    sync_policy: 'local_only' as const,
+  };
+  assert.throws(
+    () => assertOutboundEgressSafe(redactor, 'db_password="hunter2hunter2"', [forbiddenBlob as never], { allowRedactedOutput: true }),
+    (err: unknown) => err instanceof EgressBlockedError && /sync_policy=local_only/.test(err.message),
+    'allowRedactedOutput=true with secret hit must NOT short-circuit blob sync_policy enforcement',
+  );
+});

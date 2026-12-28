@@ -254,6 +254,17 @@ export function completePairing(
   if (response.invite_id !== invite.invite_id || response.nonce_echo !== invite.nonce) {
     throw new Error('pair-response does not bind this invite nonce — a response for another ceremony is not completion evidence');
   }
+  if (Date.parse(invite.expires_at) < Date.now()) {
+    throw new Error(`invite EXPIRED at ${invite.expires_at} — refusing to complete pairing on an expired ceremony`);
+  }
+  if (response.device_id === invite.device_id) {
+    throw new Error('cannot complete pairing with self — a cluster of one is a soliloquy');
+  }
+  const offered = invite.offered_role ?? 'full';
+  const accepted = response.accepted_role ?? 'full';
+  if (offered === 'read-only' && accepted !== 'read-only') {
+    throw new Error(`pair-response attempts role escalation ('${accepted}' > offered '${offered}') — restrictive-wins is enforced by the inviter too`);
+  }
   const { signature_b64, ...rest } = response;
   const canonical = JSON.stringify(rest, Object.keys(rest).sort());
   let ok = false;

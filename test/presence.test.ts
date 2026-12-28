@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -259,5 +260,53 @@ test('C5-1: issuer instance-stream quota — count-flood quarantines even when b
   const drowned = live.filter((l) => l.quarantined && /quota/.test(l.quarantine_reason ?? ''));
   assert.equal(admitted.length, 8, 'cap holds at M=8 per issuer');
   assert.equal(drowned.length, 2, 'overflow streams quarantine as count-flood evidence — the dimension bytes-quotas cannot see');
+  fs.rmSync(h, { recursive: true, force: true });
+});
+
+test('xiaoc-r2: stale rep-inbox beat must not overwrite fresher local beat (provenance=both)', () => {
+  const h = home('bothfresh');
+  const id = loadOrCreateDeviceIdentity(h);
+  const now = Date.now();
+  const staleIso = new Date(now - 60 * 60 * 1000).toISOString();
+  const freshIso = new Date(now - 60 * 1000).toISOString();
+  // write stale beat first (seq 1), then move it into rep-inbox as a replicated artifact
+  const staleBeat = beatPresence(h, id, 1, staleIso);
+  const localFiles = fs.readdirSync(presenceDir(h));
+  for (const f of localFiles) fs.unlinkSync(path.join(presenceDir(h), f));
+  const artifactPath = `presence/${id.device_id}.seg1.jsonl`;
+  const digest = crypto.createHash('sha256').update(artifactPath).digest('hex').slice(0, 32);
+  fs.mkdirSync(path.join(h, 'rep-inbox'), { recursive: true });
+  fs.writeFileSync(path.join(h, 'rep-inbox', digest), JSON.stringify(staleBeat) + '\n');
+  fs.writeFileSync(path.join(h, 'rep-waterline-ledger.jsonl'), JSON.stringify({ artifact_path: artifactPath }) + '\n');
+  // write fresher local beat (seq 5)
+  beatPresence(h, id, 5, freshIso);
+
+  const live = scanLiveness(h, new Set([id.device_id]), now);
+  assert.equal(live.length, 1);
+  assert.equal(live[0].provenance, 'both');
+  assert.equal(live[0].quarantined, false);
+  assert.equal(live[0].verdict.kind, 'fresh', 'fresher local beat must win over older replicated inbox beat');
+  assert.equal(live[0].last_beat_iso, freshIso);
+  fs.rmSync(h, { recursive: true, force: true });
+});
+
+test('xiaoc-r2: numeric segment sort (seg9 vs seg10) picks newest beat rather than lexicographical last', () => {
+  const h = home('segorder');
+  const id = loadOrCreateDeviceIdentity(h);
+  const now = Date.now();
+  const staleIso = new Date(now - 90 * 60 * 1000).toISOString();
+  const freshIso = new Date(now - 30 * 1000).toISOString();
+  const b9 = beatPresence(h, id, 9, staleIso);
+  const b10 = beatPresence(h, id, 10, freshIso);
+  // rewrite into explicit seg9 and seg10 files where lexicographical sort puts seg10 before seg9
+  for (const f of fs.readdirSync(presenceDir(h))) fs.unlinkSync(path.join(presenceDir(h), f));
+  fs.writeFileSync(path.join(presenceDir(h), `${id.device_id}.seg9.jsonl`), JSON.stringify(b9) + '\n');
+  fs.writeFileSync(path.join(presenceDir(h), `${id.device_id}.seg10.jsonl`), JSON.stringify(b10) + '\n');
+
+  const live = scanLiveness(h, new Set([id.device_id]), now);
+  assert.equal(live.length, 1);
+  assert.equal(live[0].quarantined, false);
+  assert.equal(live[0].verdict.kind, 'fresh', 'seg10 (seq 10) must outrank seg9 (seq 9)');
+  assert.equal(live[0].last_beat_iso, freshIso);
   fs.rmSync(h, { recursive: true, force: true });
 });

@@ -20,6 +20,14 @@ contextBridge.exposeInMainWorld('mns', {
   delegateInit: () => ipcRenderer.invoke('delegate:init'),
   pickDirectory: () => ipcRenderer.invoke('dialog:pick-directory'),
   pickFile: () => ipcRenderer.invoke('dialog:pick-file'),
-  onChainStatus: (fn) => ipcRenderer.on('chain-status', (_e, s) => fn(s)),
-  onChainLog: (fn) => ipcRenderer.on('chain-log', (_e, s) => fn(s)),
+  onChainStatus: (fn) => {
+    const handler = (_e, s) => fn(s);
+    ipcRenderer.on('chain-status', handler);
+    return () => ipcRenderer.removeListener('chain-status', handler);
+  },
+  onChainLog: (fn) => {
+    const handler = (_e, s) => fn(s);
+    ipcRenderer.on('chain-log', handler);
+    return () => ipcRenderer.removeListener('chain-log', handler);
+  },
 });

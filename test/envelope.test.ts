@@ -191,3 +191,24 @@ test('sniff false-positive immunity: memory content mentioning "mns_e2e":1 verba
   }), 'utf8');
   assert.ok(!isEnvelope(memoryContent), 'plaintext batch carrying the magic string as CONTENT is not an envelope — the substring era is over');
 });
+
+test('xiaoc-r3: malformed envelope fields (bad ephem key, short ct, invalid nonce) always throw EnvelopeOpenError', () => {
+  const kp = crypto.generateKeyPairSync('x25519');
+  const priv = (kp.privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer).toString('base64');
+  const pub = (kp.publicKey.export({ format: 'der', type: 'spki' }) as Buffer).toString('base64');
+  const badKeyEnv = Buffer.from(JSON.stringify({
+    mns_e2e: 1, ephem_pub_b64: 'not-a-valid-spki', recipient_device_id: 'dev-b',
+    sender_device_id: 'dev-a', nonce_b64: crypto.randomBytes(12).toString('base64'), ct_b64: crypto.randomBytes(32).toString('base64'),
+  }));
+  const shortCtEnv = Buffer.from(JSON.stringify({
+    mns_e2e: 1, ephem_pub_b64: pub, recipient_device_id: 'dev-b',
+    sender_device_id: 'dev-a', nonce_b64: crypto.randomBytes(12).toString('base64'), ct_b64: Buffer.from('short').toString('base64'),
+  }));
+  const badNonceEnv = Buffer.from(JSON.stringify({
+    mns_e2e: 1, ephem_pub_b64: pub, recipient_device_id: 'dev-b',
+    sender_device_id: 'dev-a', nonce_b64: '', ct_b64: crypto.randomBytes(32).toString('base64'),
+  }));
+  assert.throws(() => openEnvelope(badKeyEnv, priv, 'dev-b'), EnvelopeOpenError);
+  assert.throws(() => openEnvelope(shortCtEnv, priv, 'dev-b'), EnvelopeOpenError);
+  assert.throws(() => openEnvelope(badNonceEnv, priv, 'dev-b'), EnvelopeOpenError);
+});

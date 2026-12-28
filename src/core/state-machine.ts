@@ -79,6 +79,7 @@ export function projectJournalState(
 
   const grants = new Map<string, EscrowGrantState>();
   const grantIssuerEventIds = new Map<string, string>();
+  const grantIssuedEventsByGrantId = new Map<string, Array<{ event_id: string; data: GrantIssuedData }>>();
   const seenEventIds = new Set<string>();
   const uniqueEvents: JournalEventRecord[] = [];
   const revokedGrantIds = new Set<string>();
@@ -161,26 +162,9 @@ export function projectJournalState(
       revocationsByGrant.set(data.grant_id, revList);
     } else if (ev.event_type === 'core:grant_issued') {
       const data = ev.data as unknown as GrantIssuedData;
-      const prevGrantEvent = grantIssuerEventIds.get(data.grant_id);
-      if (prevGrantEvent) {
-        conflicts.push({
-          kind: 'grant_scope_expanded',
-          target_id: data.grant_id,
-          event_ids: sortIds([prevGrantEvent, ev.journal_event_id]),
-          detail: `Duplicate grant_issued with colliding grant_id ${data.grant_id}`,
-        });
-      } else {
-        grantIssuerEventIds.set(data.grant_id, ev.journal_event_id);
-        grants.set(data.grant_id, {
-          grant: data,
-          remaining_spawns: data.max_total_spawns,
-          revoked: false,
-          revoked_by_event_ids: [],
-          children_grant_ids: [],
-          used_dispatch_ids: [],
-          consumer_event_ids: [],
-        });
-      }
+      const list = grantIssuedEventsByGrantId.get(data.grant_id) ?? [];
+      list.push({ event_id: ev.journal_event_id, data });
+      grantIssuedEventsByGrantId.set(data.grant_id, list);
     } else if (
       ev.event_type === 'core:result_accepted' ||
       ev.event_type === 'core:result_rejected' ||
@@ -197,6 +181,34 @@ export function projectJournalState(
       const arr = decisionEventsByTarget.get(targetId) ?? [];
       arr.push({ status, event_id: ev.journal_event_id, data });
       decisionEventsByTarget.set(targetId, arr);
+    }
+  }
+
+  // xiaob-r7: Resolve colliding grant_issued events order-independently (CALM).
+  // Previously first-in-array won grants.set(grant_id, ...), so two replicas receiving
+  // colliding grant_issued events in opposite order evaluated downstream dispatches and
+  // child grants against different grant definitions. Select the lexicographically
+  // smallest event_id deterministically and emit one canonical conflict with all ids.
+  for (const [grantId, issuedList] of grantIssuedEventsByGrantId.entries()) {
+    const sorted = [...issuedList].sort((a, b) => (a.event_id < b.event_id ? -1 : a.event_id > b.event_id ? 1 : 0));
+    const canonical = sorted[0]!;
+    grantIssuerEventIds.set(grantId, canonical.event_id);
+    grants.set(grantId, {
+      grant: canonical.data,
+      remaining_spawns: canonical.data.max_total_spawns,
+      revoked: false,
+      revoked_by_event_ids: [],
+      children_grant_ids: [],
+      used_dispatch_ids: [],
+      consumer_event_ids: [],
+    });
+    if (sorted.length > 1) {
+      conflicts.push({
+        kind: 'grant_scope_expanded',
+        target_id: grantId,
+        event_ids: sorted.map((e) => e.event_id),
+        detail: `Duplicate grant_issued with colliding grant_id ${grantId}`,
+      });
     }
   }
 
@@ -472,7 +484,7 @@ export function projectJournalState(
   for (const g of grants.values()) {
     if (g.remaining_spawns >= 0) continue;
     const canonical = sortIds([...new Set(g.consumer_event_ids)]);
-    const excess = canonical.slice(g.grant.max_total_spawns);
+    const excess = canonical.slice(Math.max(0, g.grant.max_total_spawns));
     const blamed = excess.length > 0 ? excess : canonical;
     conflicts.push({
       kind: 'grant_quota_exceeded',
@@ -500,6 +512,7 @@ export function projectJournalState(
     gState.revoked_by_event_ids.sort();
     gState.children_grant_ids.sort();
     gState.used_dispatch_ids.sort();
+    gState.consumer_event_ids.sort();
   }
   const canonicalConflicts = [...conflicts].sort((a, b) =>
     `${a.kind}${a.target_id}${a.event_ids.join(',')}${a.detail}`.localeCompare(

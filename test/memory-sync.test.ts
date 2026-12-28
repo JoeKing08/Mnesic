@@ -8,6 +8,7 @@ import { LocalOfflineEngine } from '../src/profile/local-offline/txn-engine.js';
 import { MemoryBank } from '../src/memory/bank.js';
 import { memoryRegistry } from '../src/memory/schema.js';
 import { exportSyncPackage, importSyncPackage } from '../src/profile/local-offline/sync-package.js';
+import { canonicalJson, canonicalSha256 } from '../src/core/canonical.js';
 import { pinTrustedAdminRoot, __testTrustEvidenceSigCryptoStats } from '../src/profile/local-offline/trust-evidence.js';
 import { canonicalObjectHash as evidenceCanonicalHash } from '../src/profile/local-offline/crypto-keys.js';
 import { rankForInput } from '../src/memory/retrieval.js';
@@ -671,5 +672,85 @@ test('revoke-key: active pin becomes revoked — forward-only, second revoke ref
     assert.ok(secondExitNonzero, 'second revoke exits nonzero — silent success would mask operator error');
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('xiaob-r6: importSyncPackage rejects malformed unattested_observation_records and intra-package pin conflicts fail-closed', () => {
+  const homeA = home('r6-synca');
+  const homeB = home('r6-syncb');
+  try {
+    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: memoryRegistry() });
+    const engineB = new LocalOfflineEngine({ homeDir: homeB, registry: memoryRegistry() });
+    const bankA = new MemoryBank(engineA);
+    bankA.write({ content: 'r6 sync package test', category: 'task-state', importance: 300 });
+    const pkg1 = path.join(homeA, 'pkg-malformed');
+    exportSyncPackage(engineA, 'memory', 'bank', pkg1);
+
+    // 1. Malformed unattested_observation_records (non-array) must return import_invalid, not throw
+    const manPath1 = path.join(pkg1, 'sync-package.manifest.json');
+    const man1 = JSON.parse(fs.readFileSync(manPath1, 'utf8'));
+    man1.unattested_observation_records = 'not-an-array';
+    fs.writeFileSync(manPath1, `${canonicalJson(man1)}\n`);
+    fs.writeFileSync(path.join(pkg1, '.complete'), `${canonicalSha256(man1)}\n`);
+    const rep1 = importSyncPackage(engineB, 'memory', 'bank', pkg1);
+    assert.equal(rep1.status, 'import_invalid', 'malformed unattested_observation_records must fail closed as import_invalid');
+
+    // 2. Intra-package duplicate record_id with conflicting content_sha256 must fail closed
+    const pkg2 = path.join(homeA, 'pkg-conflict');
+    exportSyncPackage(engineA, 'memory', 'bank', pkg2);
+    const manPath2 = path.join(pkg2, 'sync-package.manifest.json');
+    const man2 = JSON.parse(fs.readFileSync(manPath2, 'utf8'));
+    man2.unattested_observation_records = [
+      { record_id: 'rec_dup_r6', type: 'mem:note', content_sha256: 'a'.repeat(64) },
+      { record_id: 'rec_dup_r6', type: 'mem:note', content_sha256: 'b'.repeat(64) },
+    ];
+    fs.writeFileSync(manPath2, `${canonicalJson(man2)}\n`);
+    fs.writeFileSync(path.join(pkg2, '.complete'), `${canonicalSha256(man2)}\n`);
+    const rep2 = importSyncPackage(engineB, 'memory', 'bank', pkg2);
+    assert.equal(rep2.status, 'import_invalid', 'intra-package conflicting pins must return import_invalid');
+    assert.ok(rep2.errors.some((e) => e.includes('intra-package pin conflict')), `expected intra-package pin conflict error, got: ${rep2.errors.join('; ')}`);
+  } finally {
+    fs.rmSync(homeA, { recursive: true, force: true });
+    fs.rmSync(homeB, { recursive: true, force: true });
+  }
+});
+
+test('xiaob-r6: rehome refuses path-traversal --space and overlapping --to; dump honors --space and preserves valid_to', () => {
+  const h = home('r6-cli');
+  const cli = path.resolve('dist/src/memory/memory-sync.js');
+  try {
+    const engine = new LocalOfflineEngine({ homeDir: h, registry: memoryRegistry() });
+    const altBank = new MemoryBank(engine, { spaceId: 'work' });
+    altBank.write({
+      content: 'temporal memory in work space',
+      category: 'task-state',
+      importance: 400,
+      valid_from: '2026-01-01T00:00:00.000Z',
+      valid_to: '2026-12-31T23:59:59.000Z',
+    });
+
+    // rehome rejects path-traversal --space
+    assert.throws(
+      () => execFileSync(process.execPath, [cli, 'rehome', '--home', h, '--space', '../evil', '--to', path.join(h, 'out1')], { stdio: 'pipe' }),
+      'rehome must reject path traversal --space',
+    );
+    // rehome rejects nested --to inside currentRoot
+    const workRoot = path.join(h, 'namespaces', 'memory', 'spaces', 'work');
+    assert.throws(
+      () => execFileSync(process.execPath, [cli, 'rehome', '--home', h, '--space', 'work', '--to', path.join(workRoot, 'nested')], { stdio: 'pipe' }),
+      'rehome must reject --to inside currentRoot',
+    );
+
+    // dump honors --space and preserves valid_to
+    const dumpOut = path.join(h, 'work-dump.jsonl');
+    execFileSync(process.execPath, [cli, 'dump', '--home', h, '--space', 'work', '--out', dumpOut, '--plaintext', '--yes'], { stdio: 'pipe' });
+    const dumpLines = fs.readFileSync(dumpOut, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.equal(dumpLines[0].space_id, 'work', 'dump header must record requested space_id');
+    const memLine = dumpLines.find((l) => l.kind === 'memory');
+    assert.ok(memLine, 'dump must include memory from --space work');
+    assert.equal(memLine.valid_to, '2026-12-31T23:59:59.000Z', 'dump must preserve valid_to');
+    assert.equal(memLine.valid_until, '2026-12-31T23:59:59.000Z', 'dump must also populate valid_until from valid_to');
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
   }
 });

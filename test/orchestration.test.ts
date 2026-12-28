@@ -162,3 +162,31 @@ test('P0-6 M1 assert self-evidence: startup fail-fast quotes the corrected inequ
     fs.rmSync(h, { recursive: true, force: true });
   }
 });
+
+test('xiaob-r4: externally-placed bank in space-locations.json replicates via Orchestrator', () => {
+  const hA = home('extA');
+  const hB = home('extB');
+  const extRoot = home('extBankRoot');
+  try {
+    const extHistory = path.join(extRoot, 'history', 'committed', 'mem_main');
+    fs.mkdirSync(extHistory, { recursive: true });
+    fs.writeFileSync(path.join(extHistory, 'shard1.jsonl'), JSON.stringify({ from: 'external-volume' }) + '\n');
+    fs.writeFileSync(path.join(hA, 'space-locations.json'), JSON.stringify({ bankExt: extRoot }, null, 2));
+
+    const ingressB = path.join(hB, 'federation-ingress', 'devA');
+    writeFed(hA, [{ peer_device_id: 'devB', egress_dir: ingressB, banks: ['bankExt'] }]);
+    const orchA = new Orchestrator(hA);
+    const rptA = orchA.runCycle();
+    assert.equal(rptA.errors.length, 0);
+    assert.ok(rptA.emitted_frames > 0, 'externally-placed bank must emit replication frames');
+    const batchFile = fs.readdirSync(ingressB).find((f) => f.endsWith('.json'));
+    assert.ok(batchFile, 'batch file materialized for external bank');
+    const batchText = fs.readFileSync(path.join(ingressB, batchFile!), 'utf8');
+    assert.ok(batchText.includes('bankExt'), 'external bank space_id present in wire batch');
+    assert.ok(batchText.includes('shard1.jsonl'), 'external bank shard path present in wire batch');
+  } finally {
+    fs.rmSync(hA, { recursive: true, force: true });
+    fs.rmSync(hB, { recursive: true, force: true });
+    fs.rmSync(extRoot, { recursive: true, force: true });
+  }
+});

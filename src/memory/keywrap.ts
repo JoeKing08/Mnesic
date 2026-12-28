@@ -171,6 +171,19 @@ export function unwrapMemoryKey(params: {
   if (aad_sha256 !== w.aad_sha256) {
     throw new KeyWrapError(`wrap for ${w.memory_id} has a broken AAD binding — refusing`);
   }
+  if (
+    typeof w.ephemeral_pub_b64 !== 'string' ||
+    typeof w.nonce_b64 !== 'string' ||
+    typeof w.wrapped_b64 !== 'string'
+  ) {
+    throw new KeyWrapError(`wrap for ${w.memory_id} is missing required cryptographic fields — refusing`);
+  }
+  const nonce = Buffer.from(w.nonce_b64, 'base64');
+  if (nonce.length !== NONCE_LEN) {
+    throw new KeyWrapError(`wrap for ${w.memory_id} has invalid nonce length (${nonce.length}, expected ${NONCE_LEN}) — refusing`);
+  }
+  const blob = Buffer.from(w.wrapped_b64, 'base64');
+  if (blob.length < 16 + KEY_LEN) throw new KeyWrapError(`wrap for ${w.memory_id} is truncated — refusing`);
   // B14 part-2: prekey wraps decrypt against the ONE-TIME private, and the salt's
   // partner-pub is the prekey public (derived from the prekey private — never trusted
   // from the wire). a prekey wrap without its private is a loud stall shape, never
@@ -182,8 +195,12 @@ export function unwrapMemoryKey(params: {
       throw new KeyWrapError(`wrap for ${w.memory_id} rides prekey '${w.prekey_id}' whose private is absent (exhausted/never minted) — loud stall, never a static fallback`);
     }
     dhPrivB64 = params.prekeyPrivateB64;
-    const prekeyPub = crypto.createPublicKey(x25519Private(params.prekeyPrivateB64));
-    dhPartnerPubB64 = Buffer.from(prekeyPub.export({ type: 'spki', format: 'der' })).toString('base64');
+    try {
+      const prekeyPub = crypto.createPublicKey(x25519Private(params.prekeyPrivateB64));
+      dhPartnerPubB64 = Buffer.from(prekeyPub.export({ type: 'spki', format: 'der' })).toString('base64');
+    } catch {
+      throw new KeyWrapError(`wrap for ${w.memory_id} has malformed prekey private material — refusing`);
+    }
   }
   let shared: Buffer;
   try {
@@ -195,9 +212,6 @@ export function unwrapMemoryKey(params: {
     throw new KeyWrapError(`wrap for ${w.memory_id} has malformed ephemeral key material — refusing`);
   }
   const wrapKey = deriveWrappingKey(shared, w.ephemeral_pub_b64, dhPartnerPubB64);
-  const nonce = Buffer.from(w.nonce_b64, 'base64');
-  const blob = Buffer.from(w.wrapped_b64, 'base64');
-  if (blob.length < 16 + KEY_LEN) throw new KeyWrapError(`wrap for ${w.memory_id} is truncated — refusing`);
   const body = blob.subarray(0, blob.length - 16);
   const tag = blob.subarray(blob.length - 16);
   try {

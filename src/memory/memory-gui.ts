@@ -13,6 +13,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { openMemoryContext } from './mcp-server.js';
+import { scanAcrossBanks } from './bank.js';
 
 /** single-source escape — every rendered byte of memory content passes through here */
 function esc(s: string): string {
@@ -57,7 +58,11 @@ export function serveMemoryGui(home: string, port = 8720): http.Server {
         return;
       }
       const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
-      if (!url.pathname.startsWith(`/${token}`)) {
+      const segs = url.pathname.split('/');
+      const reqToken = segs[1] ?? '';
+      const tokA = Buffer.from(token);
+      const tokB = Buffer.from(reqToken);
+      if (tokA.length !== tokB.length || !crypto.timingSafeEqual(tokA, tokB)) {
         res.writeHead(404);
         res.end('not found');
         return;
@@ -70,7 +75,7 @@ export function serveMemoryGui(home: string, port = 8720): http.Server {
       const route = url.pathname.slice(token.length + 1) || '/';
       const q = (url.searchParams.get('q') ?? '').toLowerCase();
 
-      const entries = ctx.bank.scan().filter((e) => !e.forgotten);
+      const entries = scanAcrossBanks(ctx.engine, ctx.scanSpaces, { view: 'projected' }).filter((e) => !e.forgotten && !e.superseded);
       const filtered = q ? entries.filter((e) => (e.content ?? '').toLowerCase().includes(q) || (e.tags ?? []).join(' ').toLowerCase().includes(q)) : entries;
       filtered.sort((a, b) => (b.importance ?? 0) - (a.importance ?? 0));
 

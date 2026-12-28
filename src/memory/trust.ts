@@ -214,12 +214,19 @@ export function loadCommitIntentProof(
         claimed_signer: proof.signer_device_id ?? null,
       };
     }
-    // active-malice second shape: claims a PINNED identity but with key material that
-    // contradicts the pin — genuine signature, false attribution. Off-book signers are
-    // NOT forged (honest foreign replication is indistinguishable) — they degrade in
-    // the tier layer as unverified, which is mercy for honesty not shelter for forgery
-    const pinEntry = verify.trustedKeys.find((k) => k.device_id === proof.signer_device_id);
-    if (pinEntry && pinEntry.public_key_spki_b64 !== proof.public_key_spki_b64) {
+    // active-malice second shape: claims a PINNED identity in this namespace/space scope
+    // with key material that contradicts every pinned entry for that scope — genuine
+    // signature, false attribution. Scope-filtering and checking all matching entries
+    // avoids false-positive forgery when a device has space-specific or rotated keys
+    // (xiaoc-r7). Off-book signers are NOT forged (honest foreign replication is
+    // indistinguishable) — they degrade in the tier layer as unverified.
+    const scopedPins = verify.trustedKeys.filter(
+      (k) =>
+        k.device_id === proof.signer_device_id &&
+        k.namespace_id === verify.namespaceId &&
+        (k.space_id === verify.spaceId || k.space_id === undefined),
+    );
+    if (scopedPins.length > 0 && !scopedPins.some((k) => k.public_key_spki_b64 === proof.public_key_spki_b64)) {
       return {
         kind: 'forged',
         reason: `pinned identity ${proof.signer_device_id} claimed with contradicting key material — false attribution`,
@@ -285,12 +292,22 @@ export function deriveMemoryTrustTier(inputs: {
     };
   }
   const signerId = proof.signer_device_id;
-  const ledgerEntry = trustedKeys.find(
-    (k) =>
-      k.device_id === signerId &&
-      k.namespace_id === namespaceId &&
-      (k.space_id === undefined || k.space_id === spaceId),
+  // xiaoc-r7: match verifyCommitIntentProofSignature precedence — prefer space-scoped
+  // pins over namespace-wide pins, and within a scope prefer the entry whose key material
+  // matches proof.public_key_spki_b64 (so rotated or space-specific keys are never
+  // shadowed or falsely flagged revoked by an earlier entry for the same device_id).
+  const spacePins = trustedKeys.filter(
+    (k) => k.device_id === signerId && k.namespace_id === namespaceId && k.space_id === spaceId,
   );
+  const globalPins = trustedKeys.filter(
+    (k) => k.device_id === signerId && k.namespace_id === namespaceId && k.space_id === undefined,
+  );
+  const matchKey = (pins: readonly TrustedDeviceKey[]): TrustedDeviceKey | undefined =>
+    (proof.public_key_spki_b64
+      ? pins.find((k) => k.public_key_spki_b64 === proof.public_key_spki_b64)
+      : undefined) ?? pins[0];
+  const ledgerEntry =
+    spacePins.length > 0 ? matchKey(spacePins) : matchKey(globalPins);
   const keyStatus = ledgerEntry?.status ?? null;
   const committedAtInput = inputs.committedAt;
   const effectiveStatus = ledgerEntry ? effectiveKeyStatusAt(ledgerEntry, committedAtInput) : null;
@@ -373,6 +390,11 @@ export function deriveMemoryTrustTier(inputs: {
           e.signer_public_key_spki_b64 === dc.owner_public_key_spki_b64,
       ) &&
       ownerEntry !== undefined &&
+      Boolean(dc.scope) &&
+      typeof dc.scope === 'object' &&
+      Array.isArray(dc.scope.namespaces) &&
+      Array.isArray(dc.scope.operation_kinds) &&
+      TIER_STRENGTH.includes(dc.scope.tier_ceiling) &&
       dc.scope.namespaces.includes(namespaceId) &&
       // round-14 xiaoc addendum: undefined operationKind must fail CLOSED (count as
       // out-of-scope), not skip the check — otherwise a caller omitting the kind

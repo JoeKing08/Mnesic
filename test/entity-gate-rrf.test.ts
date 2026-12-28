@@ -40,3 +40,19 @@ test('wave-3: hop-2 chain completion in rrf mode — anchor guarantee passes cha
   assert.ok(tail, 'chain tail must enter the candidate pool through anchor guarantee');
   assert.equal(tail?.evidence.entity_hit, 2, 'tail carries hop-2 evidence annotation');
 });
+
+test('xiaoc-r4-R1: matchEntities is case-insensitive for mixed-case Latin and CJK+Latin entities', () => {
+  const entries = [
+    mem('m-latin', 'WaveVM architecture notes', ['WaveVM']),
+    mem('m-mixed', 'WaveVM内核调度设计', ['WaveVM内核']),
+  ];
+  const ranked1 = rankForInput(entries, 'tell me about wavevm design', { fusion: 'rrf', semanticScorer: fakeSemantic, topK: 5 });
+  const hit1 = ranked1.find((r) => r.entry.memory_id === 'm-latin');
+  assert.equal(hit1?.evidence.entity_hit, 1, 'mixed-case Latin entity must match lowercase query');
+  assert.deepEqual(hit1?.matched_entities, ['WaveVM']);
+
+  const ranked2 = rankForInput(entries, '讲讲wavevm内核的调度', { fusion: 'rrf', semanticScorer: fakeSemantic, topK: 5 });
+  const hit2 = ranked2.find((r) => r.entry.memory_id === 'm-mixed');
+  assert.equal(hit2?.evidence.entity_hit, 1, 'mixed-case CJK+Latin entity must match lowercase query');
+  assert.deepEqual(hit2?.matched_entities, ['WaveVM内核']);
+});

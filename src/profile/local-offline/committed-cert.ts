@@ -35,11 +35,26 @@ export function parseCertFilePayload(raw: string): CertFilePayload {
   return { cert: parsed as unknown as TransactionFinalizationCertificate, embeddedManifest: null };
 }
 
+function isSafeTxnId(txnId: string): boolean {
+  return (
+    typeof txnId === 'string' &&
+    txnId.length > 0 &&
+    txnId !== '.' &&
+    txnId !== '..' &&
+    !txnId.includes('/') &&
+    !txnId.includes('\\') &&
+    !txnId.includes('..') &&
+    !txnId.includes(':') &&
+    !txnId.includes('\0')
+  );
+}
+
 /** reads the certificate for a committed transaction, or null when absent */
 export function readCommittedCert(
   txnsCommittedDir: string,
   txnId: string,
 ): CertFilePayload | null {
+  if (!isSafeTxnId(txnId)) return null;
   const certPath = path.join(txnsCommittedDir, `${txnId}.finalized.json`);
   if (!fs.existsSync(certPath)) return null;
   return parseCertFilePayload(fs.readFileSync(certPath, 'utf8'));
@@ -54,6 +69,7 @@ export function readCommittedManifest(
   txnsCommittedDir: string,
   txnId: string,
 ): TransactionManifest | null {
+  if (!isSafeTxnId(txnId)) return null;
   const payload = readCommittedCert(txnsCommittedDir, txnId);
   if (payload?.embeddedManifest) return payload.embeddedManifest;
   const manifestPath = path.join(txnsCommittedDir, `${txnId}.manifest.json`);
@@ -69,12 +85,14 @@ export function readCommittedManifest(
  * lets a rewritten manifest (cert untouched) launder forged content into scan-time trust.
  */
 export function certBindsManifest(
-  cert: { manifest_hash?: unknown },
-  manifest: Record<string, unknown>,
+  cert: { manifest_hash?: unknown } | null | undefined,
+  manifest: Record<string, unknown> | null | undefined,
 ): boolean {
+  if (!cert || typeof cert !== 'object' || !manifest || typeof manifest !== 'object') return false;
   const { manifest_hash: scannedHash, ...unsignedManifest } = manifest;
   return (
     typeof scannedHash === 'string' &&
+    /^[0-9a-f]{64}$/.test(scannedHash) &&
     cert.manifest_hash === scannedHash &&
     canonicalSha256(unsignedManifest) === scannedHash
   );

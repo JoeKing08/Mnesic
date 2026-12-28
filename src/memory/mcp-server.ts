@@ -398,7 +398,7 @@ const TOOLS = [
         source: { type: 'string', description: 'Local file/directory path (stdio only) or public https:// share URL. Omit when fetching later chunks via stage_id.' },
         stage_id: { type: 'string', description: 'Existing stage_id returned by an earlier memory_ingest_stage call to fetch chunk_index > 0.' },
         chunk_index: { type: 'number', description: '0-based chunk index to fetch (default 0).' },
-        chunk_max_chars: { type: 'number', description: 'Soft char cap per chunk (2000..40000, default 12000).' },
+        chunk_max_chars: { type: 'number', description: 'Soft char cap per chunk (2000..40000, default 8000).' },
         confirm: { type: 'boolean', description: 'Set true after showing an unseen format preview to the user to cache the format fingerprint.' },
         force: { type: 'boolean', description: 'Ignore incremental file-hash cursor and re-scan unchanged files.' },
         allow_single_sided: { type: 'boolean', description: 'Allow single-sided transcripts without tripping the speaker-balance canary.' },
@@ -432,6 +432,7 @@ const TOOLS = [
               category: { type: 'string' },
               importance: { type: 'number' },
               tags: { type: 'array', items: { type: 'string' } },
+              entities: { type: 'array', items: { type: 'string' }, description: 'Canonical lowercase entity names for P4 entity-channel recall.' },
               action: { type: 'string', enum: ['add', 'update', 'close'] },
               target_id: { type: 'string' },
               evidence_mode: { type: 'string', enum: ['direct', 'proposal_ratification'] },
@@ -627,7 +628,14 @@ export function saveEmbedCache(homeDir: string, cache: EmbedCacheFile): void {
       nonce_b64: nonce.toString('base64'),
       ciphertext_b64: Buffer.concat([body, tag]).toString('base64'),
     };
-    fs.writeFileSync(embedCachePath(homeDir), JSON.stringify(envelope));
+    const fp = embedCachePath(homeDir);
+    const tmp = `${fp}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(envelope), { mode: 0o600 });
+      fs.renameSync(tmp, fp);
+    } finally {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore cleanup failure */ }
+    }
   } catch {
     // cache write failure is cost, never correctness
   }
@@ -1596,9 +1604,13 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
         for (let i = 0; i < count; i++) out.push(JSON.stringify({ entry_id: id, failed_at: at, compacted: true }));
       }
       for (const id of suspects) out.push(JSON.stringify({ entry_id: id, failed_at: at, kind: 'suspect', compacted: true }));
-      const tmp = `${fp}.tmp`;
-      fs.writeFileSync(tmp, out.join('\n') + '\n', { mode: 0o600 });
-      fs.renameSync(tmp, fp);
+      const tmp = `${fp}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+      try {
+        fs.writeFileSync(tmp, out.join('\n') + '\n', { mode: 0o600 });
+        fs.renameSync(tmp, fp);
+      } finally {
+        try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore cleanup failure */ }
+      }
     } catch { /* compaction failure is cost not correctness — next window retries */ }
   };
   const recordDistillFailureLines = (home: string, entryIds: string[], kind?: 'suspect'): void => {
@@ -2048,6 +2060,23 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
       return tier !== 'owner_self' && tier !== 'human_authority';
     });
   }
+  function scanExportableEntries(): ReturnType<MemoryBank['scan']> {
+    let raw: ReturnType<MemoryBank['scan']>;
+    if (isEdgeChannel && homeDir) {
+      const vis = readVisibleSpaces();
+      if (engine) {
+        raw = scanAcrossBanks(engine, vis, {});
+      } else {
+        raw = vis.includes(bank.spaceId) ? bank.scan({}) : [];
+      }
+    } else {
+      raw = bank.scan({});
+    }
+    if (egressLevel === null || egressLevel === 'open') return raw;
+    return raw
+      .filter((e) => e.category !== 'secret')
+      .filter((e) => !(Array.isArray(e.tags) && e.tags.includes('no-egress')));
+  }
   function egressRedactText(text: string): string {
     if (egressLevel === null || egressLevel === 'open') return text;
     // five families minimum (xiaoc round-1 C-ruling): the threat model is owner-mistake-
@@ -2445,7 +2474,11 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           let updPropagationLine = '';
           if (engine) {
             const propResolved = resolveWriteTargets(args.targets, typeof args.beacon === 'string' ? args.beacon : '');
-            const propSpaces = propResolved.ok ? propResolved.spaces : [...accessibleSpaces];
+            const propSpaces = propResolved.ok
+              ? propResolved.spaces
+              : args.targets !== undefined
+                ? []
+                : [...readVisibleSpaces()];
             const survivors: string[] = [];
             const propagated: string[] = [];
             for (const space of propSpaces) {
@@ -2586,7 +2619,11 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           let propagationLine = '';
           if (engine) {
             const propResolved = resolveWriteTargets(args.targets, typeof args.beacon === 'string' ? args.beacon : '');
-            const propSpaces = propResolved.ok ? propResolved.spaces : [...accessibleSpaces];
+            const propSpaces = propResolved.ok
+              ? propResolved.spaces
+              : args.targets !== undefined
+                ? []
+                : [...readVisibleSpaces()];
             const survivors: string[] = [];
             const tombstoned: string[] = [];
             for (const space of propSpaces) {
@@ -2653,6 +2690,14 @@ export function createMemoryMcpHandler(bank: MemoryBank, homeDir?: string, engin
           );
         }
         case 'memory_confirm_upgrade': {
+          if (isEdgeChannel) {
+            return textResult(
+              'refused — memory_confirm_upgrade is an owner-device ceremony and cannot run on a remote-mcp edge channel: ' +
+                'rewriting without delegation would mint owner_self provenance from an untrusted remote channel. ' +
+                'Run the upgrade or mns attest on the owner device directly.',
+              true,
+            );
+          }
           // YES/NO ceremony (charter §11.6): anti-dumb ONLY, zero anti-evil defense —
           // honest per charter R2 fix: a malicious model forging this call completes the
           // upgrade BY DESIGN (owner_self bypasses the 800 cap it rode in on); the tier
@@ -3148,6 +3193,16 @@ ${fenced}`,
           const mid = String(args.memory_id ?? '');
           {
             const branches = bank.scan({}).filter((e) => e.memory_id === mid && !e.superseded);
+            const callerChannelClass = (delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class;
+            const blockedBranch = branches.find((b) => !mutationAllowedByChannel((b as { trust_tier?: string }).trust_tier, callerChannelClass));
+            if (blockedBranch) {
+              const tier = (blockedBranch as { trust_tier?: string }).trust_tier;
+              return textResult(
+                `refused — memory ${mid} has ${tier ?? 'owner-grade'} tier branch: remote-channel callers may resolve conflicts only on remote_delegated-tier memories. ` +
+                  'Owner-tier content is immune to remote mutation/reconciliation at any importance — mutation authority is provenance-scoped.',
+                true,
+              );
+            }
             const peakImportance = Math.max(0, ...branches.map((e) => e.importance));
             const peakTier = branches.some((e) => (e as { trust_tier?: string }).trust_tier === 'human_authority');
             const peakDowngraded = branches.some((e) => (e as { downgraded_from?: string }).downgraded_from === 'human_authority');
@@ -3215,7 +3270,7 @@ ${block}`);
           if (egressLevel === 'strict') {
             return textResult(`refused — harvest rides memory_export pages, which never ride a strict-egress channel. Operator path: mns sync dump CLI ceremony, then hand the file to your AI — strict guards machine-face bulk egress, never the operator's sovereign right to share.`, true);
           }
-          const all = bank.scan({});
+          const all = scanExportableEntries();
           const id = `harvest-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           const startedAt = new Date().toISOString();
           harvestSessions.set(id, { started_at: startedAt, total: all.length, pages: 0, issuedCursors: [], finalReached: false, chain: new Map() });
@@ -3286,7 +3341,7 @@ ${block}`);
           const ENTRY_CAP = 50;
           const cursor = typeof args.cursor === 'string' ? args.cursor : '';
           const harvestId = typeof args.harvest_id === 'string' ? args.harvest_id : '';
-          const all = bank.scan({}).sort((a, b) => a.memory_id.localeCompare(b.memory_id));
+          const all = scanExportableEntries().sort((a, b) => a.memory_id.localeCompare(b.memory_id));
           const startIdx = cursor ? all.findIndex((e) => e.memory_id === cursor) + 1 : 0;
           const lines: string[] = [];
           let chars = 0;
@@ -3526,6 +3581,9 @@ ${block}`);
               ? Math.max(0, Math.min(1000, Math.round(c.importance)))
               : 400;
             const tags = Array.isArray(c.tags) ? c.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0) : [];
+            const entities = Array.isArray(c.entities)
+              ? c.entities.filter((e): e is string => typeof e === 'string' && e.trim().length > 0).map((e) => e.trim().toLowerCase())
+              : undefined;
             const action = c.action === 'update' || c.action === 'close' ? c.action : 'add';
             if (action === 'add' && !content) continue;
             const humanQuote = typeof c.human_quote === 'string' && c.human_quote.trim()
@@ -3538,6 +3596,7 @@ ${block}`);
               category,
               importance,
               tags,
+              ...(entities && entities.length > 0 ? { entities } : {}),
               ...(c.evidence_mode === 'direct' || c.evidence_mode === 'proposal_ratification' ? { evidence_mode: c.evidence_mode } : {}),
               ...(typeof c.evidence_event_id === 'string' && c.evidence_event_id.trim() ? { evidence_event_id: c.evidence_event_id.trim() } : {}),
               ...(humanQuote ? { human_quote: humanQuote } : {}),
@@ -3547,17 +3606,14 @@ ${block}`);
             });
           }
 
-          // Include prior_context_events in verification pool for cross-chunk proposal+ratification anchoring
-          const verificationEvents = chunk.prior_context_events && chunk.prior_context_events.length > 0
-            ? [...chunk.prior_context_events, ...chunk.events]
-            : chunk.events;
+          // Pass prior_context_events ONLY as read-only proposal context (never eligible for direct re-extraction)
           const chunkStream: CanonicalEventStream = {
             schema: EVENT_IR_SCHEMA,
             session_id: chunk.session_id,
             source: chunk.source,
             session_ts: chunk.session_ts,
             completeness: chunk.completeness,
-            events: verificationEvents,
+            events: chunk.events,
           };
 
           const writtenEntries: IngestBatchWrittenEntry[] = [];
@@ -3578,6 +3634,7 @@ ${block}`);
               ...(delegation ? { delegation } : {}),
               ...(isEdgeChannel ? { importanceCap: 500 } : {}),
               requireEvidenceAnchor: true,
+              priorContextEvents: chunk.prior_context_events,
               originTags,
               memoryIdSeed: `mcp-ingest:${session.batch_id}:${chunkIndex}`,
               extractor: async () => ({ status: 'ok', candidates: normalized }),
@@ -3603,6 +3660,7 @@ ${block}`);
               source: chunk.source,
               session_ts: chunk.session_ts,
               completeness: chunk.completeness,
+              turn_seq_offset: chunk.turn_seq_offset,
               events: chunk.events,
             }]);
             archivedBeacons = archRes.beacons;
@@ -3963,7 +4021,8 @@ Rules: never invent facts you cannot point to in a channel. Never write the same
 const invokedDirectly = process.argv[1]?.replace(/\\/g, '/').includes('memory/mcp-server');
 if (invokedDirectly) {
   const homeIdx = process.argv.indexOf('--home');
-  const home = homeIdx >= 0 ? process.argv[homeIdx + 1] : defaultHome();
+  const homeArg = homeIdx >= 0 ? process.argv[homeIdx + 1] : undefined;
+  const home = homeArg && !homeArg.startsWith('--') ? homeArg : defaultHome();
   if (process.argv.includes('--http')) {
     // circular-import deadlock repair: the old `--http` branch dynamically imported
     // mcp-http.js, which statically imports this module — a top-level-await cycle

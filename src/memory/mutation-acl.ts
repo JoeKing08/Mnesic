@@ -24,10 +24,11 @@ export type CallerChannelClass = 'remote-mcp' | 'stdio-local' | string | undefin
  * are honored by construction.
  */
 export function mutationAllowedByChannel(targetTier: string | undefined, callerChannelClass: CallerChannelClass): boolean {
-  if (callerChannelClass === 'remote-mcp') {
-    return targetTier === 'remote_delegated';
+  if (callerChannelClass === undefined || callerChannelClass === 'stdio-local') {
+    // owner-grade channels are unconstrained by this wall — importance floors and
+    // ceremonies govern them separately; this predicate owns ONLY the provenance axis.
+    return true;
   }
-  // owner-grade channels are unconstrained by this wall — importance floors and
-  // ceremonies govern them separately; this predicate owns ONLY the provenance axis.
-  return true;
+  // Fail-closed for 'remote-mcp' and any unrecognized non-local channel class.
+  return targetTier === 'remote_delegated';
 }

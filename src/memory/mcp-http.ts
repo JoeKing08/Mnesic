@@ -175,6 +175,7 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
       let bodyOverflow = false;
       let overflowKind: 'cap' | 'slow' | null = null;
       const reject413 = (): void => {
+        if (res.headersSent || res.writableEnded) return;
         // hunt-s2 probe-caught: destroying req BEFORE responding kills the socket with it —
         // the 413 never reaches the client (ECONNRESET). Respond first, drain/destroy after
         // the response flushes. The insurance must be visible to be a deterrent.
@@ -184,6 +185,7 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
         });
       };
       const readClock = setTimeout(() => { bodyOverflow = true; overflowKind = 'slow'; req.pause(); reject413(); }, BODY_READ_TIMEOUT_MS);
+      readClock.unref();
       const chunks: Buffer[] = [];
       try {
         for await (const c of req) {
@@ -198,7 +200,7 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
         if (overflowKind === 'cap') reject413();
         return; // slow-clock path already responded inside the timer
       }
-      let rpc;
+      let rpc: unknown;
       try {
         rpc = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch {
@@ -206,6 +208,12 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
         res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }));
         return;
       }
+      if (!rpc || typeof rpc !== 'object' || Array.isArray(rpc)) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'invalid request' } }));
+        return;
+      }
+      const rpcObj = rpc as Record<string, unknown>;
       const handler = handlers.get(label)!;
       // nail-5 (钉5) transport session channel: MCP streamable-HTTP carries Mcp-Session-Id
       // as a HOST-maintained header — attribution evidence that needs zero model cooperation.
@@ -217,14 +225,17 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
       // restart loses the bridge, the next turn mints fresh — fracture, the honest direction.
       const rawTransportId = typeof req.headers['mcp-session-id'] === 'string' ? String(req.headers['mcp-session-id']) : null;
       const transportSessionId = rawTransportId && /^[\x21-\x7e]{1,128}$/.test(rawTransportId) ? rawTransportId : null;
-      const isInitialize = rpc && typeof rpc === 'object' && (rpc as { method?: string }).method === 'initialize';
+      const isInitialize = rpcObj.method === 'initialize';
       const mintedTransportId = isInitialize ? `mns-ts-${crypto.randomBytes(16).toString('hex')}` : null;
-      const out = await dispatchRpc(handler, rpc, transportSessionId ? { transportSessionId } : undefined);
+      const out = await dispatchRpc(handler, rpcObj as never, transportSessionId ? { transportSessionId } : undefined);
       const outHeaders: Record<string, string> = { 'content-type': 'application/json' };
       if (mintedTransportId) outHeaders['mcp-session-id'] = mintedTransportId;
-      res.writeHead(200, outHeaders);
-      res.end(JSON.stringify(out ?? { jsonrpc: '2.0', id: rpc.id ?? null, result: null }));
+      if (!res.headersSent && !res.writableEnded) {
+        res.writeHead(200, outHeaders);
+        res.end(JSON.stringify(out ?? { jsonrpc: '2.0', id: rpcObj.id ?? null, result: null }));
+      }
     })().catch((err) => {
+      if (res.headersSent || res.writableEnded) return;
       res.writeHead(500, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: String((err as Error).message).slice(0, 200) }));
     });

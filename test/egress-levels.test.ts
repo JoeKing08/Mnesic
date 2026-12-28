@@ -159,3 +159,81 @@ test('LINEAGE-RED probe: local renewal must NEVER retire remote channel pins (li
   initRemoteChannel(home, 'default', { egress: 'strict' });
   assert.ok(activeLocalPins().length >= 1, 'remote renewal must NEVER touch local delegate pins');
 });
+
+test('xiaoc-r4-D1: loadRemoteChannel rejects self-signed cert with swapped owner keypair and rejects invalid label', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'egress-selfsign-'));
+  try {
+    fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 });
+    initRemoteChannel(home, 'default', { egress: 'strict' });
+    const certPath = path.join(home, 'delegate', 'remote-mcp-default-cert.json');
+    const cert = JSON.parse(fs.readFileSync(certPath, 'utf8'));
+
+    // Attacker generates their own Ed25519 keypair, swaps owner_public_key_spki_b64, flips egress to open, and re-signs
+    const crypto = await import('node:crypto');
+    const { canonicalJson } = await import('../src/core/canonical.js');
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const attackerPubB64 = (publicKey.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64');
+    const forgedBody = {
+      ...cert,
+      owner_public_key_spki_b64: attackerPubB64,
+      scope: { ...cert.scope, egress_level: 'open' },
+    };
+    delete forgedBody.signature_b64;
+    const sig = crypto.sign(null, Buffer.from(canonicalJson(forgedBody), 'utf8'), privateKey).toString('base64');
+    fs.writeFileSync(certPath, JSON.stringify({ ...forgedBody, signature_b64: sig }, null, 2), { mode: 0o600 });
+
+    assert.throws(
+      () => loadRemoteChannel(home, 'default'),
+      /owner key mismatch|signature INVALID/,
+      'self-signed cert with swapped owner public key must fail closed against local owner identity',
+    );
+    assert.throws(
+      () => loadRemoteChannel(home, '../evil'),
+      /label/i,
+      'path-traversal channel label must be rejected',
+    );
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('xiaob-r9: standard edge memory_export/harvest_start filter secret & no-egress, and edge refuses memory_confirm_upgrade & owner-tier memory_resolve_conflict', async () => {
+  const stdS = await edgeServer('r9-std', 'standard');
+  const openS = await edgeServer('r9-open', 'open');
+  try {
+    // Seed secret, no-egress, and ordinary memories on both homes
+    let ownerMid = '';
+    for (const { home } of [stdS, openS]) {
+      const ctx = openMemoryContext(home);
+      const w = ctx.bank.write({ content: 'r9 ordinary exportable fact', category: 'fact', importance: 500 });
+      if (!ownerMid) ownerMid = w.memory_id;
+      ctx.bank.write({ content: 'r9 secret category payload never standard export', category: 'secret', importance: 500 });
+      ctx.bank.write({ content: 'r9 tagged no-egress payload never standard export', category: 'fact', importance: 500, tags: ['no-egress'] });
+    }
+    // 1. Standard edge harvest_start + export must hide secret and no-egress
+    const hvStd = JSON.parse(await stdS.call('memory_harvest_start', {})) as { total_memories: number };
+    assert.equal(hvStd.total_memories, 1, `standard harvest must count only exportable entries, got ${hvStd.total_memories}`);
+    const expStd = await stdS.call('memory_export', {});
+    assert.ok(expStd.includes('r9 ordinary exportable fact'), 'ordinary fact exported on standard');
+    assert.ok(!expStd.includes('secret category payload'), 'secret category must never leak via standard memory_export');
+    assert.ok(!expStd.includes('tagged no-egress payload'), 'no-egress tag must never leak via standard memory_export');
+
+    // Positive control: open edge export remains unfiltered
+    const expOpen = await openS.call('memory_export', {});
+    assert.ok(expOpen.includes('secret category payload'), 'open channel remains unfiltered');
+    assert.ok(expOpen.includes('tagged no-egress payload'), 'open channel remains unfiltered');
+
+    // 2. Remote edge channel must refuse memory_confirm_upgrade (no provenance laundering)
+    const upg = await stdS.call('memory_confirm_upgrade', { memory_id: ownerMid, confirmation: 'YES' });
+    assert.match(upg, /refused/i, `edge memory_confirm_upgrade must refuse: ${upg}`);
+
+    // 3. Remote edge channel must refuse memory_resolve_conflict on owner_self memory
+    const resConf = await stdS.call('memory_resolve_conflict', { memory_id: ownerMid, merge_content: 'hijacked by edge', confirmation: 'YES' });
+    assert.match(resConf, /refused/i, `edge memory_resolve_conflict on owner_self must refuse: ${resConf}`);
+  } finally {
+    stdS.srv.close();
+    openS.srv.close();
+    fs.rmSync(stdS.home, { recursive: true, force: true });
+    fs.rmSync(openS.home, { recursive: true, force: true });
+  }
+});

@@ -99,7 +99,7 @@ async function clusterPage(body) {
       <h1>设备配对编排（invite / pair / pair-complete）</h1>
       <p class="status">多机同步支持三步配对：主端生成邀请令牌（<code>invite</code>）→ 对端持令牌执行 <code>pair</code> 并产生回执 → 主端录入回执执行 <code>pair-complete</code>。所有步骤均经 CLI 合约执行。</p>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0">
-        <input type="text" id="pair-banks" placeholder="共享库列表，如 default" value="default" style="width:200px;padding:4px">
+        <input type="text" id="pair-banks" placeholder="共享库列表，如 bank" value="bank" style="width:200px;padding:4px">
         <button class="act" id="btn-invite">1. 生成邀请令牌（invite）</button>
       </div>
       <div style="margin:8px 0">
@@ -176,7 +176,7 @@ async function clusterPage(body) {
       return;
     }
     const peers = fed.peers ?? [];
-    let html = `<p class="status">同步周期 cycle_ms=${fed.cycle_ms ?? 30000} <button class="act" id="btn-cycle" style="margin-left:8px">修改周期</button></p>`;
+    let html = `<p class="status">同步周期 cycle_ms=${esc(String(fed.cycle_ms ?? 30000))} <button class="act" id="btn-cycle" style="margin-left:8px">修改周期</button></p>`;
     if (peers.length === 0) {
       html += '<p class="status">（无 peer——封闭集默认，哪里都不复制。配对用 mns sync pair 流程产生 peer。）</p>';
     }
@@ -295,23 +295,36 @@ function connectPage(body) {
         <div id="conn-url" class="status" style="margin-top:4px;word-break:break-all">服务未运行——总览页启动后此处显示</div>
       </div>
     </div>`;
-  window.mns.chainStatus().then((st) => {
-    if (!st.capabilityUrl) return;
-    body.querySelector('#conn-url').textContent = st.capabilityUrl;
+  function renderConnStatus(st) {
+    const epEl = body.querySelector('#conn-endpoint');
+    const authEl = body.querySelector('#conn-auth');
+    const urlEl = body.querySelector('#conn-url');
+    if (!epEl || !authEl || !urlEl) return;
+    if (!st || !st.capabilityUrl) {
+      epEl.textContent = '服务未运行——总览页启动后此处显示';
+      authEl.textContent = '';
+      urlEl.textContent = '服务未运行——总览页启动后此处显示';
+      return;
+    }
+    urlEl.textContent = st.capabilityUrl;
     try {
       const u = new URL(st.capabilityUrl);
       const capMatch = u.pathname.match(/^\/mcp\/([a-z0-9][a-z0-9-]*)\/([A-Za-z0-9_-]{20,})$/);
       const queryToken = u.searchParams.get('token') || u.searchParams.get('t') || '';
       const token = capMatch ? capMatch[2] : queryToken;
       const cleanEndpoint = capMatch ? `${u.origin}/mcp` : `${u.origin}${u.pathname}`;
-      body.querySelector('#conn-endpoint').textContent = `Endpoint URL: ${cleanEndpoint}`;
-      body.querySelector('#conn-auth').textContent = token
+      epEl.textContent = `Endpoint URL: ${cleanEndpoint}`;
+      authEl.textContent = token
         ? `Header: Authorization: Bearer ${token}`
         : '（当前 URL 未携带令牌，直接使用上方 Endpoint URL 即可）';
     } catch {
-      body.querySelector('#conn-endpoint').textContent = st.capabilityUrl;
+      epEl.textContent = st.capabilityUrl;
+      authEl.textContent = '';
     }
-  });
+  }
+  if (typeof body._unsubConnStatus === 'function') body._unsubConnStatus();
+  window.mns.chainStatus().then(renderConnStatus);
+  body._unsubConnStatus = window.mns.onChainStatus(renderConnStatus);
 }
 
 function harvestPage(body) {
@@ -369,7 +382,7 @@ function browsePage(body) {
     if (!r.ok) { out.innerHTML = `<span class="status">${esc(r.error || '读取失败')}</span>`; return; }
     if (r.entries.length === 0) { out.innerHTML = '<span class="status">无匹配记忆</span>'; return; }
     out.innerHTML = '<table><tr><th>重要度</th><th>类别</th><th>内容</th><th>tier</th></tr>' + r.entries.slice(0, 100).map((e) =>
-      `<tr><td>${e.importance}</td><td>${esc(e.category || '')}</td><td>${esc((e.content || '').slice(0, 120))}</td><td class="tier">${esc(e.trust_tier || '')}</td></tr>`
+      `<tr><td>${esc(String(e.importance ?? ''))}</td><td>${esc(e.category || '')}</td><td>${esc((e.content || '').slice(0, 120))}</td><td class="tier">${esc(e.trust_tier || '')}</td></tr>`
     ).join('') + '</table>';
   }
   body.querySelector('#btn-q').addEventListener('click', run);
@@ -377,7 +390,7 @@ function browsePage(body) {
 }
 
 function esc(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 

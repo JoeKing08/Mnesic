@@ -131,3 +131,77 @@ test('wave-4 acceptance: dual-channel consistency — streaming receiver admits 
   assert.deepEqual(canon(streamedObjects), canon(pkgObjects),
     'principle-1: streaming channel carries exactly the evidence set the package channel carries — no filtering, no loss');
 });
+
+test('xiaoc-r5-T1: trust evidence mirrors to external mounted banks and fails closed on unparseable not_after', async () => {
+  const { saveSpaceLocations } = await import('../src/profile/local-offline/space-locations.js');
+  const {
+    admitTrustEvidence,
+    ensureGenesisTrustAdminAuthorization,
+    issueTrustAdminAuthorization,
+  } = await import('../src/profile/local-offline/trust-evidence.js');
+  const { pinTrustedDeviceKey, signCanonicalObject } = await import('../src/profile/local-offline/crypto-keys.js');
+
+  const home = homeOf('ext-mirror');
+  const extRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mnesic-ext-bank-'));
+  try {
+    saveSpaceLocations(home, { vault: extRoot });
+    const eng = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
+    pinTrustedDeviceKey(home, {
+      device_id: eng.identity.device_id,
+      namespace_id: 'memory',
+      space_id: 'vault',
+      public_key_spki_b64: eng.identity.public_key_spki_b64,
+      status: 'active',
+    });
+    issueTrustTransition({
+      homeDir: home,
+      identity: eng.identity,
+      namespaceId: 'memory',
+      spaceId: 'vault',
+      subjectDeviceId: 'dev_ext_peer',
+      subjectPublicKeySpkiB64: 'e'.repeat(32),
+      transition: 'pin',
+      toStatus: 'active',
+    });
+    const mirrorDir = path.join(extRoot, 'trust-evidence-mirror');
+    assert.ok(fs.existsSync(mirrorDir), 'external mounted bank must receive trust-evidence-mirror fan-out');
+
+    // Unparseable notAfter must fail closed at issuance
+    const genesis = ensureGenesisTrustAdminAuthorization(home, eng.identity, 'memory', 'vault');
+    assert.throws(
+      () => issueTrustAdminAuthorization({
+        homeDir: home,
+        identity: eng.identity,
+        namespaceId: 'memory',
+        spaceId: 'vault',
+        granteeDeviceId: 'dev_ext_peer',
+        allowedOperations: ['pin'],
+        notAfter: 'not-a-valid-date',
+        parentAuthorization: genesis,
+      }),
+      /unparseable not_after/,
+    );
+
+    // Crafted signed authorization with unparseable not_after must be quarantined at admission (never NaN fail-open)
+    const crafted = signCanonicalObject(eng.identity, {
+      schema_version: 'mnesic.trust-admin-auth.1' as const,
+      authorization_id: 'tauth_bad_date',
+      trust_domain_id: genesis.trust_domain_id,
+      grantee_device_id: 'dev_ext_peer',
+      issuer_device_id: eng.identity.device_id,
+      parent_authorization_ref: canonicalObjectHash(genesis),
+      allowed_operations: ['pin'] as Array<'pin' | 'retire' | 'revoke' | 'delegate'>,
+      not_after: 'not-a-valid-date',
+      causal_predecessors: [genesis.authorization_id],
+      issued_at: new Date().toISOString(),
+    });
+    const res = admitTrustEvidence(home, 'memory', 'vault', [crafted], [], { closureVerifiedTxnIds: [] });
+    assert.ok(
+      res.quarantined.some((q) => q.ref === 'tauth_bad_date'),
+      `unparseable not_after authorization must be quarantined, got ${JSON.stringify(res)}`,
+    );
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(extRoot, { recursive: true, force: true });
+  }
+});

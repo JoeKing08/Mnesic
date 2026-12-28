@@ -182,3 +182,48 @@ test('SM-L7: replication-time write into a retired bank — accepted but flagged
   // but the historical fact never washes away
   assert.equal((scan2.find((e) => e.memory_id === peerWrite.memory_id) as { post_retirement?: boolean }).post_retirement, true, 'the loud fact is permanent history');
 });
+
+test('SM-L8 (xiaob-r1): RELOCATE-CONFLICT never leaves a stuck intent and never hijacks future relocate to another space', () => {
+  const home = mkHome('l8');
+  const bank = openBankAt(home, 'bank');
+  const shared = bank.write({ content: 'origin truth', importance: 100, category: 'project', tags: ['mv'] } as never);
+  const cold = openBankAt(home, 'cold');
+  cold.write({ content: 'divergent truth in cold', importance: 100, category: 'project', memory_id: shared.memory_id } as never);
+
+  // conflict against 'cold'
+  const r = run(['split', '--home', home, '--from', 'bank', '--to', 'cold', '--tag', 'mv', '--reason', 'conflict probe']);
+  assert.match(r.err, /CONFLICT-skipped: 1/);
+
+  // ledger must NOT contain an open/stuck copying intent for the skipped memory
+  const ledgerPath = path.join(home, 'relocate-ledger.jsonl');
+  if (fs.existsSync(ledgerPath)) {
+    const open = fs.readFileSync(ledgerPath, 'utf8')
+      .split('\n').filter((l) => l.trim().length > 0)
+      .map((l) => JSON.parse(l) as { phase: string })
+      .filter((i) => i.phase !== 'done');
+    assert.equal(open.length, 0, 'pre-mutation RELOCATE-CONFLICT must leave zero open intents in relocate-ledger.jsonl');
+  }
+
+  // subsequent relocate of the same memory to a DIFFERENT target space must succeed (not be hijacked by stale 'cold' intent)
+  const r2 = run(['relocate', '--home', home, '--id', shared.memory_id, '--from', 'bank', '--to', 'otherbank', '--reason', 'reroute after conflict']);
+  assert.ok(r2.ok, `relocate to alternative space succeeds: ${r2.err}`);
+  assert.equal(openBankAt(home, 'otherbank').read(shared.memory_id)?.content, 'origin truth');
+});
+
+test('SM-L9 (xiaob-r1): single-item mns sync relocate enforces classificationGate on down-classification', () => {
+  const home = mkHome('l9');
+  fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({
+    vault: { classification: 2 },
+    bank: { classification: 1 },
+  }));
+  const vault = openBankAt(home, 'vault');
+  const w = vault.write({ content: 'tier-2 secret', importance: 100, category: 'project' } as never);
+
+  const refused = run(['relocate', '--home', home, '--id', w.memory_id, '--from', 'vault', '--to', 'bank', '--reason', 'single downgrade']);
+  assert.ok(!refused.ok, 'single relocate down-classification must refuse without --yes');
+  assert.match(refused.err, /DOWN-CLASSIFICATION/);
+
+  const confirmed = run(['relocate', '--home', home, '--id', w.memory_id, '--from', 'vault', '--to', 'bank', '--reason', 'single downgrade', '--yes']);
+  assert.ok(confirmed.ok, `single relocate down-classification succeeds with --yes: ${confirmed.err}`);
+  assert.equal(openBankAt(home, 'bank').read(w.memory_id)?.content, 'tier-2 secret');
+});

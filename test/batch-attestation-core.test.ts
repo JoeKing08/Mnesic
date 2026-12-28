@@ -14,6 +14,12 @@ import { canonicalJson, sha256Hex as canonicalSha256ForProbe } from '../src/core
 import * as profileReexport from '../src/profile/low-latency-directory/hot-path.js';
 import { assessEvidence, assessRecordEvidence } from '../src/core/evidence.js';
 import type { DegradationTiers } from '../src/core/types.js';
+import { DeterministicRuleArbiter, HLC_LWW_RULE_REF } from '../src/core/deterministic-arbiter.js';
+import {
+  certBindsManifest,
+  readCommittedCert,
+  readCommittedManifest,
+} from '../src/profile/local-offline/committed-cert.js';
 
 test('batch attestation machinery lives in core with a core-namespaced algorithm id', () => {
   assert.equal(BATCH_PROOF_ALGORITHM, 'core.batchproof.sha256-binary-merkle.1');
@@ -255,4 +261,104 @@ test('batch proof tick structure is unbound: duplicate-pairing merkle collision 
 
   // control: the honest blob still deep-verifies
   assert.equal(verifyProofBlobDeep(artifact.proof_blob_bytes).ok, true, 'honest blob must survive tick-structure validation');
+});
+
+test('xiaoc-r7-BA1: verifyInclusionProof enforces leaf_index/path depth bounds + DeterministicRuleArbiter rejects duplicate fact_ids', () => {
+  const seq = new HotPathSequencer('dom_inc', 'scope_inc');
+  const h0 = 'a'.repeat(64);
+  seq.record(0, h0, ['r0']);
+  const sealed = seq.sealPending()!;
+  const art = buildCheckpointArtifact({
+    trust_domain_id: 'dom_inc',
+    resource_scope: 'scope_inc',
+    start_tick: sealed.start_tick,
+    end_tick: sealed.end_tick,
+    transitions: sealed.transitions,
+  });
+  const blob = JSON.parse(new TextDecoder().decode(art.proof_blob_bytes));
+  const validProof = buildInclusionProof(blob, 0, 0);
+  assert.equal(verifyInclusionProof(validProof, sealed.transitions[0]!, art.state_root_sha256).ok, true);
+
+  // Out-of-range leaf_index on 1-leaf tree (previously passed with path: [])
+  assert.equal(
+    verifyInclusionProof({ ...validProof, leaf_index: 2 }, sealed.transitions[0]!, art.state_root_sha256).ok,
+    false,
+    'leaf_index >= leaf_count must be rejected',
+  );
+  // Negative leaf_index
+  assert.equal(
+    verifyInclusionProof({ ...validProof, leaf_index: -1 }, sealed.transitions[0]!, art.state_root_sha256).ok,
+    false,
+    'negative leaf_index must be rejected',
+  );
+  // Path length mismatch (claimed leaf_count: 2 with empty path)
+  assert.equal(
+    verifyInclusionProof({ ...validProof, leaf_count: 2 }, sealed.transitions[0]!, art.state_root_sha256).ok,
+    false,
+    'path length shorter than tree depth must be rejected',
+  );
+
+  // DeterministicRuleArbiter must reject duplicate fact_ids (breaks total-order determinism)
+  const arbiter = new DeterministicRuleArbiter({
+    arbiterId: 'arb_r7',
+    ruleRef: HLC_LWW_RULE_REF,
+    now: () => '2026-06-01T00:00:00Z',
+  });
+  const dupResult = arbiter.arbitrate(
+    {
+      resource_id: 'res_1',
+      epoch: 1,
+      policy: 'certified',
+      fact_ids: ['f_dup', 'f_dup'],
+      outcome: 'A',
+      content_sha256: 'b'.repeat(64),
+    },
+    {
+      rule_ref: HLC_LWW_RULE_REF,
+      facts: [
+        { fact_id: 'f_dup', hlc: { wall_ms: 1000, counter: 0, node_id: 'n1' }, outcome: 'A' },
+        { fact_id: 'f_dup', hlc: { wall_ms: 1000, counter: 0, node_id: 'n1' }, outcome: 'B' },
+      ],
+    },
+  );
+  assert.equal(dupResult.kind, 'conflict_receipt', 'duplicate fact_ids must return conflict_receipt, never certify');
+});
+
+test('xiaoc-r9-E1: assessRecordEvidence never upgrades unknown grade & committed-cert blocks txnId traversal / malformed manifests', () => {
+  // Unrecognized conflict_evidence + epoch_batch must remain 'unknown' even when covered: true
+  const unknownTiers = {
+    attestation: 'epoch_batch',
+    conflict_evidence: 'bogus_tier_value',
+    durability: 'certified_durable',
+  } as unknown as DegradationTiers;
+  assert.equal(assessEvidence(unknownTiers).grade, 'unknown');
+  const coveredUnknown = assessRecordEvidence(unknownTiers, { covered: true, proof_ref: 'a'.repeat(64) });
+  assert.equal(coveredUnknown.grade, 'unknown', 'covered: true must never upgrade unknown grade to degraded');
+
+  // committed-cert path traversal defense on txnId
+  assert.equal(readCommittedCert('C:\\nonexistent', '../escape'), null);
+  assert.equal(readCommittedCert('C:\\nonexistent', 'a/b'), null);
+  assert.equal(readCommittedCert('C:\\nonexistent', 'a\\b'), null);
+  assert.equal(readCommittedManifest('C:\\nonexistent', '../escape'), null);
+  assert.equal(readCommittedManifest('C:\\nonexistent', 'foo:bar'), null);
+
+  // certBindsManifest null / non-object / non-hex manifest_hash defense
+  assert.equal(certBindsManifest(null as never, null as never), false);
+  assert.equal(
+    certBindsManifest(
+      { txn_id: 't1', manifest_hash: 'not-hex', space_id: 's1' } as never,
+      { txn_id: 't1', space_id: 's1', state_records: [], evidence_records: [] } as never,
+    ),
+    false,
+  );
+});
+
+test('xiaoc-r10-C1: canonicalJson preserves own __proto__ keys without prototype mutation or hash collision', () => {
+  const withProto = JSON.parse('{"__proto__":{"polluted":true},"x":1}');
+  const withoutProto = { x: 1 };
+  const c1 = canonicalJson(withProto);
+  const c2 = canonicalJson(withoutProto);
+  assert.notEqual(c1, c2, 'canonicalJson must not drop __proto__ and collide with object lacking it');
+  assert.equal(c1, '{"__proto__":{"polluted":true},"x":1}');
+  assert.notEqual(canonicalSha256ForProbe(c1), canonicalSha256ForProbe(c2));
 });

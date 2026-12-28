@@ -182,14 +182,25 @@ export function formatEventsForDistiller(
 export function verifyEvidenceAnchor(
   anchor: EvidenceAnchor,
   events: readonly CanonicalEvent[],
-  options: { readonly maxProposalWindow?: number; readonly allowUnknownActor?: boolean } = {},
+  options: {
+    readonly maxProposalWindow?: number;
+    readonly allowUnknownActor?: boolean;
+    /** Read-only preceding events (e.g. prior chunk tail) eligible ONLY for `ai_proposal_quote` anchoring. */
+    readonly priorContextEvents?: readonly CanonicalEvent[];
+  } = {},
 ): EvidenceVerificationResult {
   const maxWindow = options.maxProposalWindow ?? 3;
   const allowUnknown = options.allowUnknownActor === true;
   const isDirectActorAllowed = (kind: EventActorKind): boolean =>
     kind === 'human' || (allowUnknown && kind === 'unknown');
-  const messageEvents = events.filter((e) => e.event_type === 'message' && e.text.trim().length > 0);
+  const priorMessageEvents = (options.priorContextEvents ?? []).filter((e) => e.event_type === 'message' && e.text.trim().length > 0);
+  const currentMessageEvents = events.filter((e) => e.event_type === 'message' && e.text.trim().length > 0);
+  const currentStartIdx = priorMessageEvents.length;
+  const messageEvents = priorMessageEvents.length > 0
+    ? [...priorMessageEvents, ...currentMessageEvents]
+    : currentMessageEvents;
   const byId = new Map(messageEvents.map((e, idx) => [e.event_id, { event: e, idx }]));
+  const currentById = new Map(currentMessageEvents.map((e, idx) => [e.event_id, { event: e, idx: currentStartIdx + idx }]));
 
   const normQuote = (q: string | undefined): string => (typeof q === 'string' ? normalizeForQuoteMatch(q) : '');
 
@@ -204,8 +215,13 @@ export function verifyEvidenceAnchor(
       return { valid: false, mode: null, reason: 'direct mode requires non-empty human_quote' };
     }
     if (anchor.evidence_event_id) {
-      const hit = byId.get(anchor.evidence_event_id);
-      if (!hit) return { valid: false, mode: null, reason: `evidence_event_id ${anchor.evidence_event_id} not found` };
+      const hit = currentById.get(anchor.evidence_event_id);
+      if (!hit) {
+        if (byId.has(anchor.evidence_event_id)) {
+          return { valid: false, mode: null, reason: `evidence_event_id ${anchor.evidence_event_id} is in read-only prior context and cannot be re-extracted` };
+        }
+        return { valid: false, mode: null, reason: `evidence_event_id ${anchor.evidence_event_id} not found` };
+      }
       if (!isDirectActorAllowed(hit.event.actor.kind)) {
         return { valid: false, mode: null, reason: `evidence_event_id ${anchor.evidence_event_id} is ${hit.event.actor.kind}, not human` };
       }
@@ -214,7 +230,7 @@ export function verifyEvidenceAnchor(
       }
       return { valid: true, mode: 'direct', matched_human_event_id: hit.event.event_id };
     }
-    for (const ev of messageEvents) {
+    for (const ev of currentMessageEvents) {
       if (!isDirectActorAllowed(ev.actor.kind)) continue;
       if (matchesNonNegatedQuote(normalizeForQuoteMatch(ev.text), hq)) {
         return { valid: true, mode: 'direct', matched_human_event_id: ev.event_id };
@@ -233,11 +249,17 @@ export function verifyEvidenceAnchor(
     return { valid: false, mode: null, reason: 'proposal_ratification requires substantive ai_proposal_quote' };
   }
 
-  // Locate candidate human ratification event(s)
+  // Locate candidate human ratification event(s) — strictly within current chunk events
   const humanCandidates: Array<{ event: CanonicalEvent; idx: number }> = [];
   if (anchor.evidence_event_id) {
-    const hit = byId.get(anchor.evidence_event_id);
-    if (!hit || hit.event.actor.kind !== 'human') {
+    const hit = currentById.get(anchor.evidence_event_id);
+    if (!hit) {
+      if (byId.has(anchor.evidence_event_id)) {
+        return { valid: false, mode: null, reason: `ratification event ${anchor.evidence_event_id} is in read-only prior context and cannot be re-extracted` };
+      }
+      return { valid: false, mode: null, reason: `ratification event ${anchor.evidence_event_id} missing or not human` };
+    }
+    if (hit.event.actor.kind !== 'human') {
       return { valid: false, mode: null, reason: `ratification event ${anchor.evidence_event_id} missing or not human` };
     }
     if (!matchesNonNegatedQuote(normalizeForQuoteMatch(hit.event.text), rq)) {
@@ -245,7 +267,7 @@ export function verifyEvidenceAnchor(
     }
     humanCandidates.push(hit);
   } else {
-    for (let i = 0; i < messageEvents.length; i += 1) {
+    for (let i = currentStartIdx; i < messageEvents.length; i += 1) {
       const ev = messageEvents[i];
       if (ev.actor.kind === 'human' && matchesNonNegatedQuote(normalizeForQuoteMatch(ev.text), rq)) {
         humanCandidates.push({ event: ev, idx: i });

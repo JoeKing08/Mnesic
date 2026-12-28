@@ -92,7 +92,7 @@ const { manifest_hash: manifestHash, ...unsigned } = bundle.manifest;
     const bytes = bundle.objects[rel];
     if (!bytes) throw new Error(`missing or corrupt closure object ${rel}`);
     if (typeof entry.byte_offset === 'number' && typeof entry.byte_length === 'number' && typeof entry.range_sha256 === 'string') {
-      if (entry.byte_offset < 0 || entry.byte_length <= 0 || entry.byte_offset + entry.byte_length > bytes.length) {
+      if (!Number.isSafeInteger(entry.byte_offset) || !Number.isSafeInteger(entry.byte_length) || entry.byte_offset < 0 || entry.byte_length <= 0 || entry.byte_offset + entry.byte_length > bytes.length) {
         throw new Error(`missing or corrupt closure object ${rel} (pinned range out of bounds)`);
       }
       const range = bytes.slice(entry.byte_offset, entry.byte_offset + entry.byte_length);
@@ -202,8 +202,12 @@ export class SharedLogCloudObjectProfile implements Omit<StoragePort, 'getLineag
         );
       }
     }
-    const highestFenceEpoch = priorIntents.reduce((max, entry) => Math.max(max, Number(entry.fencing_epoch ?? 0)), 0);
-    if (bundle.certificate.commit_intent_proof.fencing_epoch <= highestFenceEpoch) {
+    const highestFenceEpoch = priorIntents.reduce((max, entry) => {
+      const n = Number(entry.fencing_epoch ?? 0);
+      return Number.isFinite(n) ? Math.max(max, n) : max;
+    }, 0);
+    const candidateEpoch = bundle.certificate.commit_intent_proof.fencing_epoch;
+    if (!Number.isSafeInteger(candidateEpoch) || candidateEpoch <= highestFenceEpoch) {
       throw new CloudCasConflictError(`${logId}/fencing_epoch`);
     }
 

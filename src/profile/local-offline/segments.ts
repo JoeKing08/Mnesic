@@ -100,6 +100,9 @@ export function appendToSegment(
   offset: number,
   bytes: Uint8Array,
 ): AppendResult {
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new Error(`appendToSegment requires a non-negative safe integer offset, got ${String(offset)}`);
+  }
   const rangeSha = sha256Hex(bytes);
   const byteLength = bytes.byteLength;
   const existed = fs.existsSync(filePath);
@@ -159,6 +162,9 @@ export function appendToSegment(
  * full range is absent — a missing range is missing evidence, never an exception.
  */
 export function readSegmentRange(filePath: string, offset: number, byteLength: number): Buffer | null {
+  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(byteLength) || offset < 0 || byteLength < 0) {
+    return null;
+  }
   if (!fs.existsSync(filePath)) return null;
   const stat = fs.statSync(filePath);
   if (stat.size < offset + byteLength) return null;
@@ -229,8 +235,24 @@ export function isRangePinnedShard(entry: ShardEntry): entry is RangedShardEntry
  */
 export function readShardPinnedBytes(rootDir: string, entry: ShardEntry): Buffer | null {
   const rel = entry.relative_path;
-  if (!rel || rel.includes('..')) return null;
-  const filePath = path.join(rootDir, ...rel.split('/'));
+  if (
+    typeof rel !== 'string' ||
+    !rel ||
+    rel.includes('\0') ||
+    rel.includes('\\') ||
+    rel.includes(':') ||
+    rel.startsWith('/') ||
+    rel.endsWith('/')
+  ) {
+    return null;
+  }
+  const segments = rel.split('/');
+  if (segments.some((s) => !s || s === '.' || s === '..')) return null;
+  const rootResolved = path.resolve(rootDir);
+  const filePath = path.resolve(rootResolved, ...segments);
+  const normCmp = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const relBack = path.relative(normCmp(rootResolved), normCmp(filePath));
+  if (!relBack || relBack.startsWith('..') || path.isAbsolute(relBack)) return null;
   if (isRangePinnedShard(entry)) {
     if (!Number.isSafeInteger(entry.byte_offset) || !Number.isSafeInteger(entry.byte_length)) return null;
     if (entry.byte_offset! < 0 || entry.byte_length! <= 0) return null;
@@ -299,18 +321,28 @@ export function parseExtentGapKey(key: string): { segPath: string; start: number
  * from the map either way: they are transport encoding, never artifact shape.
  */
 export function materializeSegmentObjects(objects: Record<string, Uint8Array>): void {
-  const groups = new Map<string, Array<{ offset: number; bytes: Uint8Array; key: string }>>();
+  const groups = new Map<string, Array<{ offset: number; bytes: Uint8Array; key: string; invalid?: boolean }>>();
   for (const key of Object.keys(objects)) {
     const parsed = parseExtentKey(key);
     if (parsed) {
       if (!groups.has(parsed.segPath)) groups.set(parsed.segPath, []);
-      groups.get(parsed.segPath)!.push({ offset: parsed.offset, bytes: objects[key], key });
+      const invalid = !Number.isSafeInteger(parsed.offset) || parsed.offset < 0;
+      groups.get(parsed.segPath)!.push({ offset: parsed.offset, bytes: objects[key], key, invalid });
       continue;
     }
     const gap = parseExtentGapKey(key);
     if (gap) {
       if (!groups.has(gap.segPath)) groups.set(gap.segPath, []);
-      groups.get(gap.segPath)!.push({ offset: gap.start, bytes: objects[key], key });
+      const bytes = objects[key];
+      // xiaob-r8: validate gap bounds and exact declared length so truncated/malformed
+      // gap fillers fail closed instead of silently tiling a corrupt prefix.
+      const invalid =
+        !Number.isSafeInteger(gap.start) ||
+        !Number.isSafeInteger(gap.end) ||
+        gap.start < 0 ||
+        gap.end < gap.start ||
+        bytes.length !== gap.end - gap.start;
+      groups.get(gap.segPath)!.push({ offset: gap.start, bytes, key, invalid });
     }
   }
   for (const [segPath, extents] of groups) {
@@ -320,7 +352,7 @@ export function materializeSegmentObjects(objects: Record<string, Uint8Array>): 
     // byte-for-byte — disagreement means tampering and fails closed exactly like a gap.
     extents.sort((a, b) => a.offset - b.offset || b.bytes.length - a.bytes.length);
     const keys = extents.map((e) => e.key);
-    let ok = extents.length > 0 && extents[0].offset === 0;
+    let ok = extents.length > 0 && !extents.some((e) => e.invalid) && extents[0].offset === 0;
     let merged = new Uint8Array(0);
     if (ok) {
       for (const ext of extents) {
@@ -363,8 +395,12 @@ export function extentObjectFor(segRelPath: string, byteOffset: number, rangeByt
 export function txnPinnedBytesFromObject(objectBytes: Uint8Array, entry: ShardEntry): Uint8Array | null {
   if (isRangePinnedShard(entry)) {
     const start = entry.byte_offset!;
-    const end = start + entry.byte_length!;
-    if (start < 0 || end > objectBytes.length) return null;
+    const len = entry.byte_length!;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(len) || start < 0 || len <= 0) {
+      return null;
+    }
+    const end = start + len;
+    if (end > objectBytes.length) return null;
     return objectBytes.slice(start, end);
   }
   return objectBytes;

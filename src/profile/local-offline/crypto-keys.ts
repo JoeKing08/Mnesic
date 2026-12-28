@@ -397,7 +397,10 @@ export function saveTrustedDeviceKeys(
 ): void {
   ensureExclusiveAcl(homeDir, 'dir');
   const filePath = path.join(homeDir, 'trusted-device-keys.json');
-  fs.writeFileSync(filePath, JSON.stringify(registry, null, 2), 'utf8');
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(registry, null, 2), 'utf8');
+  ensureExclusiveAcl(tmpPath, 'file');
+  fs.renameSync(tmpPath, filePath);
   ensureExclusiveAcl(filePath, 'file');
 }
 

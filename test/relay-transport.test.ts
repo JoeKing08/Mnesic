@@ -335,3 +335,81 @@ test('B14 cross-cell (xiaoc impl-r1 kill-1 probe): sealed batch through the REAL
     if (srv) srv.close();
   }
 });
+
+test('xiaob-r2-RL1: ack-channel quota is reclaimed on ack-delete and overwrite (no permanent ack-cap-full lockout)', async () => {
+  const relayHome = mkHome('mns-rl-ackcap-');
+  let srv: ReturnType<typeof startRelayServer> | null = null;
+  try {
+    srv = startRelayServer(relayHome, {
+      port: 0,
+      allow_insecure_plaintext: true,
+      devices: { 'dev-a': 'tok-a', 'dev-b': 'tok-b' },
+      quota_mb: 1,
+      ack_cap_mb: 0.001, // ~1048 bytes cap
+      ttl_days: 7,
+    }, { log: () => {} });
+    await new Promise((r) => setTimeout(r, 200));
+    const port = (srv.address() as { port: number }).port;
+    const { relayPut, relayAck } = await import('../src/memory/relay-client.js');
+    const ep = { host: '127.0.0.1', port };
+    const chunk = Buffer.alloc(700, 0x41);
+    const r1 = await relayPut(ep, 'tok-a', 'dev-a', 'dev-b', 'dev-a/ack1.json', chunk, 'ack');
+    assert.ok(r1.ok, 'first ack fits under cap');
+    // overwrite same filename must retire prior ack bytes, not double-charge
+    const rOverwrite = await relayPut(ep, 'tok-a', 'dev-a', 'dev-b', 'dev-a/ack1.json', chunk, 'ack');
+    assert.ok(rOverwrite.ok, 'same-filename ack overwrite retires prior ack bytes');
+    // second distinct ack exceeds cap while first is still unconsumed
+    const rFull = await relayPut(ep, 'tok-a', 'dev-a', 'dev-b', 'dev-a/ack2.json', chunk, 'ack');
+    assert.ok(!rFull.ok && rFull.quota_full, 'cap enforced while unconsumed');
+    // consume ack1 -> frees ack quota
+    await relayAck(ep, 'tok-b', 'dev-b', 'dev-a/ack1.json');
+    const rAfterAck = await relayPut(ep, 'tok-a', 'dev-a', 'dev-b', 'dev-a/ack2.json', chunk, 'ack');
+    assert.ok(rAfterAck.ok, 'ack-delete reclaims ack-channel quota — no permanent lockout');
+  } finally {
+    srv?.close();
+    fs.rmSync(relayHome, { recursive: true, force: true });
+  }
+});
+
+test('xiaob-r2-RL2: relay-client fails fast when server drops socket without response', async () => {
+  const net = await import('node:net');
+  const dropper = net.createServer((s) => s.destroy());
+  await new Promise<void>((resolve) => dropper.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = (dropper.address() as { port: number }).port;
+    const { relayList } = await import('../src/memory/relay-client.js');
+    const t0 = Date.now();
+    await assert.rejects(() => relayList({ host: '127.0.0.1', port }, 'tok', 'dev-a'), /closed|error/i);
+    assert.ok(Date.now() - t0 < 2000, 'dropped socket fails immediately instead of hanging 15s');
+  } finally {
+    dropper.close();
+  }
+});
+
+test('xiaob-r2-RL3: startup sweep cleans aged federation-ingress/<peer>/.landing-* and *.tmp corpses', async () => {
+  const home = mkHome('mns-fed-sweep-');
+  try {
+    const peerDir = path.join(home, 'federation-ingress', 'dev-peer');
+    fs.mkdirSync(peerDir, { recursive: true });
+    const agedLanding = path.join(peerDir, '.landing-99-100');
+    const agedTmp = path.join(peerDir, 'batch.json.tmp');
+    const freshTmp = path.join(peerDir, 'fresh.json.tmp');
+    fs.writeFileSync(agedLanding, 'old');
+    fs.writeFileSync(agedTmp, 'old');
+    fs.writeFileSync(freshTmp, 'new');
+    const twoHoursAgo = new Date(Date.now() - 2 * 3600_000);
+    fs.utimesSync(agedLanding, twoHoursAgo, twoHoursAgo);
+    fs.utimesSync(agedTmp, twoHoursAgo, twoHoursAgo);
+    const { startClusterServer } = await import('../src/memory/cluster-net.js');
+    const srv = startClusterServer(home, 0);
+    try {
+      assert.equal(fs.existsSync(agedLanding), false, 'aged .landing-* in federation-ingress/<peer> swept');
+      assert.equal(fs.existsSync(agedTmp), false, 'aged *.tmp in federation-ingress/<peer> swept');
+      assert.equal(fs.existsSync(freshTmp), true, 'fresh *.tmp spared');
+    } finally {
+      srv.close();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

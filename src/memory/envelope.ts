@@ -91,15 +91,35 @@ export function openEnvelope(
   if (env.recipient_device_id !== recipientDeviceId) {
     throw new EnvelopeOpenError(`envelope addressed to '${env.recipient_device_id}' not '${recipientDeviceId}' — wrong-recipient is loud`);
   }
-  const shared = crypto.diffieHellman({ privateKey: x25519Priv(recipientEncPrivPkcs8B64), publicKey: x25519Pub(env.ephem_pub_b64) });
-  const key = deriveKey(shared, env.ephem_pub_b64, env.recipient_device_id, env.sender_device_id);
+  if (
+    typeof env.ephem_pub_b64 !== 'string' ||
+    typeof env.sender_device_id !== 'string' ||
+    typeof env.nonce_b64 !== 'string' ||
+    typeof env.ct_b64 !== 'string'
+  ) {
+    throw new EnvelopeOpenError('envelope missing required fields — malformed envelope refused loudly');
+  }
+  const nonce = Buffer.from(env.nonce_b64, 'base64');
+  if (nonce.length !== 12) {
+    throw new EnvelopeOpenError(`envelope nonce invalid length (${nonce.length}, expected 12) — malformed envelope refused loudly`);
+  }
   const ct = Buffer.from(env.ct_b64, 'base64');
+  if (ct.length < 16) {
+    throw new EnvelopeOpenError(`envelope ciphertext truncated (${ct.length} bytes < 16-byte GCM tag) — malformed envelope refused loudly`);
+  }
+  let key: Buffer;
+  try {
+    const shared = crypto.diffieHellman({ privateKey: x25519Priv(recipientEncPrivPkcs8B64), publicKey: x25519Pub(env.ephem_pub_b64) });
+    key = deriveKey(shared, env.ephem_pub_b64, env.recipient_device_id, env.sender_device_id);
+  } catch {
+    throw new EnvelopeOpenError('envelope key agreement failed — malformed ephemeral public key or recipient key');
+  }
   const tag = ct.subarray(ct.length - 16);
   const body = ct.subarray(0, ct.length - 16);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(env.nonce_b64, 'base64'));
-  decipher.setAAD(aadOf(env.ephem_pub_b64, env.recipient_device_id, env.sender_device_id));
-  decipher.setAuthTag(tag);
   try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce);
+    decipher.setAAD(aadOf(env.ephem_pub_b64, env.recipient_device_id, env.sender_device_id));
+    decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(body), decipher.final()]);
   } catch {
     throw new EnvelopeOpenError('GCM authentication failed — tampered ciphertext or header; destroyed loudly');

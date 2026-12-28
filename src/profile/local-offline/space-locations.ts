@@ -43,7 +43,7 @@ export function saveSpaceLocations(homeDir: string, locations: Record<string, st
     _comment: 'spaceId -> absolute external root. home-local operator decision — NEVER replicated, never propagated (bank-sovereignty v1 §3 round-2 patch). Missing root = loud error at open, never silent rebuild.',
     ...locations,
   };
-  const tmp = `${file}.tmp`;
+  const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
   fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, file);
 }

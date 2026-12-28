@@ -219,3 +219,68 @@ test('T4-3 endorsement chain recomputation: complete three-piece evidence yields
   assert.ok(TIER_RANK(incomplete.tier) < TIER_RANK(complete.tier),
     `incomplete chain must degrade — got ${incomplete.tier}`);
 });
+
+test('xiaoc-r7-T1: multi-key device scope precedence + malformed delegation scope fail-closed', () => {
+  const globalKp = keypair();
+  const spaceKp = keypair();
+  const proofSpace = makeProof({ deviceId: 'dev_multi', pub: spaceKp.pub }, spaceKp.priv);
+
+  // 1) Space-scoped active key must NOT be shadowed by an earlier global key for the same device_id
+  const pinsGlobalFirst = [
+    { device_id: 'dev_multi', public_key_spki_b64: globalKp.pub, status: 'active' as const, namespace_id: 'memory' },
+    { device_id: 'dev_multi', public_key_spki_b64: spaceKp.pub, status: 'active' as const, namespace_id: 'memory', space_id: 'bank' },
+  ];
+  const resSpace = deriveMemoryTrustTier(baseInputs({
+    proof: { kind: 'valid', proof: proofSpace },
+    trustedKeys: pinsGlobalFirst,
+  }));
+  assert.equal(resSpace.tier, 'device_verified', 'space-scoped active key must verify even when global key appears first');
+
+  // 2) Space-scoped revoked key must take precedence over an earlier global active key
+  const pinsSpaceRevoked = [
+    { device_id: 'dev_multi', public_key_spki_b64: spaceKp.pub, status: 'active' as const, namespace_id: 'memory' },
+    {
+      device_id: 'dev_multi', public_key_spki_b64: spaceKp.pub, status: 'revoked' as const, namespace_id: 'memory', space_id: 'bank',
+      pinned_at: '2026-01-01T00:00:00Z',
+      status_history: [{ at: '2026-02-01T00:00:00Z', status: 'revoked' as const }],
+    },
+  ];
+  const resRevoked = deriveMemoryTrustTier(baseInputs({
+    proof: { kind: 'valid', proof: proofSpace },
+    trustedKeys: pinsSpaceRevoked,
+    committedAt: '2026-03-01T00:00:00Z',
+  }));
+  assert.equal(resRevoked.tier, 'revoked_untrusted', 'space-scoped revocation must override global active pin');
+
+  // 3) Malformed delegation cert scope (non-array namespaces or unknown tier_ceiling) must degrade cleanly without throwing
+  const owner = keypair();
+  const badCertBase = {
+    schema_version: 1 as const,
+    cert_id: 'delg_bad_scope',
+    delegate_device_id: 'dev_multi',
+    delegate_public_key_spki_b64: spaceKp.pub,
+    owner_device_id: 'dev_owner',
+    owner_public_key_spki_b64: owner.pub,
+    scope: { namespaces: ['memory'], operation_kinds: ['mem:write'], tier_ceiling: 'bogus_tier' as unknown as 'owner_delegated' },
+    issued_at: '2026-01-01T00:00:00Z',
+    expires_at: '2027-01-01T00:00:00Z',
+  };
+  const badSig = crypto.sign(null, Buffer.from(canonicalJson(badCertBase), 'utf8'), owner.priv).toString('base64');
+  const badRes = deriveMemoryTrustTier(baseInputs({
+    proof: { kind: 'valid', proof: proofSpace },
+    trustedKeys: [
+      ...pinsGlobalFirst,
+      { device_id: 'dev_owner', public_key_spki_b64: owner.pub, status: 'active', namespace_id: 'memory', pinned_at: '2025-12-01T00:00:00Z' },
+    ],
+    delegationCert: { ...badCertBase, signature_b64: badSig },
+    endorsements: [{
+      cert_id: 'delg_bad_scope',
+      delegate_device_id: 'dev_multi',
+      owner_device_id: 'dev_owner',
+      signer_device_id: 'dev_owner',
+      signer_public_key_spki_b64: owner.pub,
+    }],
+    committedAt: '2026-06-01T00:00:00Z',
+  }));
+  assert.equal(badRes.tier, 'unverified_import', 'unknown tier_ceiling must degrade fail-closed to unverified_import');
+});

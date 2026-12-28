@@ -64,9 +64,14 @@ export function arbitrateWildFork(branches: readonly ArbitrationBranchFacts[]): 
   // exempts the fork from mechanical arbitration entirely — re-arbitrating it would be
   // the machine second-guessing the operator, i.e. the death loop the immunity exists
   // to close. Note immunity does NOT leak: a fork among other branches is unaffected.
-  const pinned = branches.find((b) => b.human_arbitrated_tip);
-  if (pinned) {
-    return { kind: 'immune', pinned_commit_txn_id: pinned.commit_txn_id };
+  const pinnedBranches = branches.filter((b) => b.human_arbitrated_tip);
+  if (pinnedBranches.length > 0) {
+    // xiaob-r7: deterministic selection across merge orders when 2+ competing branches
+    // carry human_arbitrated_tip (lexicographically smallest commit_txn_id).
+    const canonicalPinned = [...pinnedBranches].sort((a, b) =>
+      a.commit_txn_id < b.commit_txn_id ? -1 : a.commit_txn_id > b.commit_txn_id ? 1 : 0,
+    )[0]!;
+    return { kind: 'immune', pinned_commit_txn_id: canonicalPinned.commit_txn_id };
   }
   // R1 — owner-verified precedence. Exactly one verified branch wins outright;
   // both-verified is a genuine human-vs-human disagreement: mechanical层无权裁决。
@@ -116,9 +121,13 @@ export function evaluateChainResolution(input: {
   hops: ReadonlyArray<{ revision: number; tier: MemoryTrustTier; commit_txn_id: string }>;
 }): { resolved: true; cut_at_seq: null } | { resolved: false; cut_at_seq: number; degradedTail: readonly { revision: number; tier: MemoryTrustTier; commit_txn_id: string }[] } {
   const headRank = tierRank(input.forkHeadTier);
+  if (headRank < 0) {
+    throw new Error(`evaluateChainResolution: unrecognized forkHeadTier '${String(input.forkHeadTier)}'`);
+  }
   for (let i = 0; i < input.hops.length; i++) {
     const hop = input.hops[i]!;
-    if (tierRank(hop.tier) < headRank) {
+    const hopRank = tierRank(hop.tier);
+    if (hopRank < 0 || hopRank < headRank) {
       return {
         resolved: false,
         cut_at_seq: hop.revision,

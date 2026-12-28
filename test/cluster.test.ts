@@ -264,3 +264,42 @@ test('CL-L6: steady-state staleness — hot incremental write visibility latency
     bridgeB.close();
   }
 });
+
+test('xiaob-r2-CL1: completePairing enforces inviter-side restrictive-wins role cap and refuses expired invites', async () => {
+  const crypto = await import('node:crypto');
+  const { createInvite, consumeInvite, completePairing } = await import('../src/memory/cluster.js');
+  const { loadOrCreateDeviceIdentity } = await import('../src/profile/local-offline/crypto-keys.js');
+  const homeA = mkHome('r2a');
+  const homeB = mkHome('r2b');
+  try {
+    const idA = loadOrCreateDeviceIdentity(homeA);
+    const idB = loadOrCreateDeviceIdentity(homeB);
+    // A offers read-only; malicious B crafts a valid signed response claiming accepted_role: 'full'
+    const inv = createInvite(homeA, idA, 4, 'read-only', 'full');
+    const { response } = consumeInvite(homeB, inv, idB, 'full');
+    assert.equal(response.accepted_role, 'read-only', 'honest consumeInvite respects offered_role');
+    const forgedRespUnsigned = { ...response, accepted_role: 'full' as const };
+    const { signature_b64: _drop, ...rest } = forgedRespUnsigned;
+    const canonical = JSON.stringify(rest, Object.keys(rest).sort());
+    const privB = crypto.createPrivateKey({ key: Buffer.from(idB.private_key_pkcs8_b64, 'base64'), type: 'pkcs8', format: 'der' });
+    const escalatedResp = {
+      ...rest,
+      signature_b64: crypto.sign(null, Buffer.from(canonical), privB).toString('base64'),
+    };
+    assert.throws(
+      () => completePairing(homeA, inv, escalatedResp),
+      /role escalation/i,
+      'inviter MUST refuse accepted_role=full when offered_role=read-only',
+    );
+    // expired invite refused at completePairing too
+    const expiredInv = createInvite(homeA, idA, -1, 'full', 'full');
+    assert.throws(
+      () => completePairing(homeA, expiredInv, { ...response, invite_id: expiredInv.invite_id, nonce_echo: expiredInv.nonce }),
+      /EXPIRED/i,
+      'inviter MUST refuse completing an expired invite',
+    );
+  } finally {
+    fs.rmSync(homeA, { recursive: true, force: true });
+    fs.rmSync(homeB, { recursive: true, force: true });
+  }
+});

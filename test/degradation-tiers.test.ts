@@ -16,7 +16,9 @@ import { HIGHEST_TIERS, type DegradationTiers, type JournalEventRecord, type Ope
 import { wavevmPageStatusType } from './fixtures/heterogeneous-records.js';
 import { LocalOfflineEngine, collectEpochBatchCoverage, manifestDigestPayload } from '../src/profile/local-offline/txn-engine.js';
 import { MnesicService } from '../test/fixtures/harness/mnesic/shell/service.js';
-import { pinTrustedDeviceKey, loadTrustedDeviceKeys, canonicalObjectHash } from '../src/profile/local-offline/crypto-keys.js';
+import { pinTrustedDeviceKey, loadTrustedDeviceKeys, canonicalObjectHash, loadOrCreateDeviceIdentity, signCommitIntentProof } from '../src/profile/local-offline/crypto-keys.js';
+import { StateStore } from '../src/profile/local-offline/state-store.js';
+import { saveSpaceLocations } from '../src/profile/local-offline/space-locations.js';
 import { recoverCommittedCheckpointTick } from '../src/profile/low-latency-directory/hot-path-session.js';
 import { trustDomainId, issueTrustAdminAuthorization, issueTrustTransition, readTrustEvidence } from '../src/profile/local-offline/trust-evidence.js';
 import { readCommittedManifest } from '../src/profile/local-offline/committed-cert.js';
@@ -3022,5 +3024,164 @@ test('sync trust evidence federation split wedges fleet expansion — auth chain
     fs.rmSync(homeC, { recursive: true, force: true });
     fs.rmSync(homeD, { recursive: true, force: true });
     fs.rmSync(transfer, { recursive: true, force: true });
+  }
+});
+
+test('xiaob-r5: StateStore.putCertified cross-resource_id same-epoch collision quarantines and surfaces in listCertifiedConflicts', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-r5-cert-'));
+  const store = new StateStore(path.join(dir, 'state.sqlite'));
+  try {
+    const spaceId = 'sp_r5';
+    const certSha = sha256Hex('cert_shared');
+    const r1 = store.projections(spaceId, 'txn_1').putCertified('ledger', 'k1', { v: 1 }, {
+      resource_id: 'res_a',
+      epoch: 1,
+      certificate_sha256: certSha,
+      outcome: 'committed',
+    });
+    assert.equal(r1.status, 'activated');
+    assert.deepEqual(store.projections(spaceId).get('ledger', 'k1'), { v: 1 });
+
+    // Same (certificate_sha256, outcome, value_canonical_sha256) at same epoch, different resource_id
+    const r2 = store.projections(spaceId, 'txn_2').putCertified('ledger', 'k1', { v: 1 }, {
+      resource_id: 'res_b',
+      epoch: 1,
+      certificate_sha256: certSha,
+      outcome: 'committed',
+    });
+    assert.equal(r2.status, 'quarantined_conflict');
+    assert.equal(store.projections(spaceId).get('ledger', 'k1'), undefined, 'conflicted projection must be deleted');
+
+    const conflicts = store.projections(spaceId).listCertifiedConflicts('ledger');
+    assert.equal(conflicts.length, 1, 'cross-resource_id quarantine must be reported by listCertifiedConflicts');
+    assert.deepEqual(
+      conflicts[0].participants.map((p) => p.resource_id).sort(),
+      ['res_a', 'res_b'],
+    );
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('xiaob-r5: collectEpochBatchCoverage honors explicit scope.homeDir for externally-mounted spaces and CRLF/no-newline shards', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-r5-home-'));
+  const extRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-r5-ext-'));
+  try {
+    const ns = 'proj_r5';
+    const sp = 'sp_ext_r5';
+    saveSpaceLocations(home, { [sp]: extRoot });
+    const identity = loadOrCreateDeviceIdentity(home);
+    pinTrustedDeviceKey(home, {
+      device_id: identity.device_id,
+      namespace_id: ns,
+      space_id: sp,
+      public_key_spki_b64: identity.public_key_spki_b64,
+      status: 'active',
+    });
+
+    const committedRoot = path.join(extRoot, 'history', 'committed');
+    const lineageDir = path.join(committedRoot, 'strm_main');
+    const txnsDir = path.join(extRoot, 'transactions', 'committed');
+    fs.mkdirSync(lineageDir, { recursive: true });
+    fs.mkdirSync(txnsDir, { recursive: true });
+
+    const artifact = buildCheckpointArtifact({
+      trust_domain_id: 'td_r5',
+      resource_scope: 'wavevm:r5_note',
+      start_tick: 1,
+      end_tick: 1,
+      transitions: [{ tick: 1, state_root_sha256: 'aa'.repeat(32), record_ids: ['evt_crlf_1', 'evt_no_nl_2'] }],
+    });
+    const blobDir = path.join(extRoot, 'blobs', 'objects', artifact.proof_blob_ref.slice(0, 2));
+    fs.mkdirSync(blobDir, { recursive: true });
+    fs.writeFileSync(path.join(blobDir, artifact.proof_blob_ref), Buffer.from(artifact.proof_blob_bytes));
+
+    const recordLine = JSON.stringify({
+      kind: 'control',
+      commit_txn_id: 'txn_r5_crlf',
+      payload: {
+        type: 'core:epoch_batch_certificate',
+        certificate: {
+          trust_domain_id: 'td_r5',
+          resource_scope: 'wavevm:r5_note',
+          start_tick: 1,
+          end_tick: 1,
+          covered_record_ids: ['evt_crlf_1', 'evt_no_nl_2'],
+          proof_algorithm: 'core.batchproof.sha256-binary-merkle.1',
+          proof_blob_ref: artifact.proof_blob_ref,
+        },
+      },
+    });
+    // CRLF prefix line + target line with NO trailing newline
+    const prefixBuf = Buffer.from(JSON.stringify({ kind: 'padding' }) + '\r\n', 'utf8');
+    const targetBuf = Buffer.from(recordLine, 'utf8');
+    const fullBuf = Buffer.concat([prefixBuf, targetBuf]);
+    const segRel = 'history/committed/strm_main/seg_r5_000001.jsonl';
+    fs.writeFileSync(path.join(extRoot, segRel), fullBuf);
+
+    const shardEntry = {
+      kind: 'lineage' as const,
+      lineage_id: 'strm_main',
+      relative_path: segRel,
+      byte_offset: prefixBuf.length,
+      byte_length: targetBuf.length,
+      range_sha256: createHash('sha256').update(targetBuf).digest('hex'),
+      sha256: createHash('sha256').update(fullBuf).digest('hex'),
+      record_count: 1,
+    };
+    const unsignedManifest = {
+      schema_version: SCHEMA_VERSION,
+      txn_id: 'txn_r5_crlf',
+      namespace_id: ns,
+      space_id: sp,
+      fencing_epoch: 1,
+      affected_lineages: ['strm_main'],
+      expected_parent_heads: {},
+      shards: [shardEntry],
+      blobs: [],
+      created_at: new Date().toISOString(),
+    };
+    const manifestHash = manifestDigestPayload(unsignedManifest as never);
+    const manifestObj = { ...unsignedManifest, manifest_hash: manifestHash };
+    const proof = signCommitIntentProof(identity, {
+      txn_id: 'txn_r5_crlf',
+      namespace_id: ns,
+      space_id: sp,
+      manifest_hash: manifestHash,
+      expected_parent_heads: {},
+      expected_journal_head: null,
+      fencing_epoch: 1,
+      issued_at: new Date().toISOString(),
+    });
+    const certObj = {
+      schema_version: SCHEMA_VERSION,
+      txn_id: 'txn_r5_crlf',
+      manifest_hash: manifestHash,
+      commit_intent_proof: proof,
+      publication_closure_proof: {
+        txn_id: 'txn_r5_crlf',
+        manifest_hash: manifestHash,
+        verified_objects_count: 1,
+        verified_at: new Date().toISOString(),
+        closure_digest: sha256Hex('r5'),
+      },
+      finalized_at: new Date().toISOString(),
+    };
+    fs.writeFileSync(
+      path.join(txnsDir, 'txn_r5_crlf.finalized.json'),
+      JSON.stringify({ certificate: certObj, embedded_manifest: manifestObj }),
+    );
+
+    const coverage = collectEpochBatchCoverage(committedRoot, {
+      homeDir: home,
+      namespaceId: ns,
+      spaceId: sp,
+    }).coveredIds;
+    assert.equal(coverage.has('evt_crlf_1'), true, 'explicit scope.homeDir + CRLF/no-newline span must credit covered id 1');
+    assert.equal(coverage.has('evt_no_nl_2'), true, 'explicit scope.homeDir + CRLF/no-newline span must credit covered id 2');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(extRoot, { recursive: true, force: true });
   }
 });

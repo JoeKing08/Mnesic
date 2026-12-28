@@ -164,18 +164,20 @@ export class MemoryQuorumBackend {
     if (!this.quorumAvailable()) throw new QuorumUnavailableError();
     const digest = sha256Hex(value);
     const certHash = canonicalSha256(cert);
-    let saw = false;
     for (const member of this.reachableMembers()) {
       const existing = this.objects.get(member)?.get(key);
       if (existing) {
-        saw = true;
         if (sha256Hex(existing.bytes) !== digest) throw new QuorumConflictError(`object conflict: ${key}`);
       }
     }
-    if (saw) return;
+    // xiaoc-r8: idempotently replicate to any reachable member still missing the key
+    // (previously returning early on the first hit left lagging members un-repaired
+    // after partition shifts, causing subsequent quorum reads to degrade to stale_read).
     for (const member of this.reachableMembers()) {
       if (!this.objects.has(member)) this.objects.set(member, new Map());
-      this.objects.get(member)!.set(key, { bytes: new Uint8Array(value), certificate_hash: certHash });
+      if (!this.objects.get(member)!.has(key)) {
+        this.objects.get(member)!.set(key, { bytes: new Uint8Array(value), certificate_hash: certHash });
+      }
     }
   }
 
@@ -256,7 +258,7 @@ export class MemoryQuorumBackend {
     try {
       const parsed = JSON.parse(new TextDecoder().decode(bytes)) as { kind?: string; txn_id?: string };
       if (!parsed.kind) return;
-      const key = `${logId}${parsed.kind}${parsed.txn_id ?? ''}`;
+      const key = `${logId}\0${parsed.kind}\0${parsed.txn_id ?? ''}`;
       if (!this.logEntryIndex.has(key)) this.logEntryIndex.set(key, []);
       const list = this.logEntryIndex.get(key)!;
       if (!list.some((e) => e.seq === seq)) list.push({ seq, bytes: new Uint8Array(bytes) });
@@ -265,7 +267,7 @@ export class MemoryQuorumBackend {
 
   /** Indexed lookup of log entries by kind (and optionally txn_id). Falls back to a scan for entries predating the index. */
   findLogEntries(logId: string, kind: string, txnId?: string): Array<{ seq: number; bytes: Uint8Array }> {
-    const key = `${logId}${kind}${txnId ?? ''}`;
+    const key = `${logId}\0${kind}\0${txnId ?? ''}`;
     const indexed = this.logEntryIndex.get(key) ?? [];
     const scanned: Array<{ seq: number; bytes: Uint8Array }> = [];
     const entries = this.readLog(logId).value;
@@ -322,30 +324,35 @@ export class MemoryQuorumBackend {
     // re-activates — the consensus log restarts from scratch and history forks. State
     // continuity across membership change is THE safety property of reconfiguration, so the
     // new members must catch up with the union of all prior replicas before serving.
-    const unionObjects = new Map<string, { bytes: Uint8Array; certificate_hash: string }>();
-    for (const memberObjects of this.objects.values()) {
-      for (const [key, value] of memberObjects) if (!unionObjects.has(key)) unionObjects.set(key, value);
-    }
-    const unionLogs = new Map<string, Array<{ bytes: Uint8Array; certificate_hash: string }>>();
-    for (const memberLogs of this.logs.values()) {
-      for (const [id, entries] of memberLogs) {
-        const current = unionLogs.get(id) ?? [];
-        if (entries.length > current.length) unionLogs.set(id, entries);
-      }
-    }
-    // L1+L2 (ledger implementation): the transfer source is restricted to the OUTGOING
-    // config's legitimate members — anything stranded on members removed in an earlier
-    // reconfiguration is not a valid source of truth, since only the last config's quorum
-    // could have certified the most recent state. And every transferred object/log entry is
-    // hash-verified against the set of certificates this quorum actually issued (the hash
-    // chain is the simulator's stand-in for merkle-proof catch-up in a real backend):
-    // entries whose certificate_hash was never quorum-issued are refused transfer outright
-    // rather than silently laundered into the new epoch's replicas.
+    // L1+L2 + xiaoc-r8: restrict transfer source to the OUTGOING config's legitimate
+    // members, and resolve each object key by majority vote across outgoing members
+    // instead of first-seen-wins (previously a stale member that missed a casObject head
+    // update during a partition could appear first in this.objects and silently roll back
+    // the quorum-committed head on all new members). Every transferred object/log entry
+    // is also verified against issuedCertificateHashes.
     const outgoingMembers = new Set(this.config.members.map((m) => m.member_id));
-    const legitObjects = new Map<string, { bytes: Uint8Array; certificate_hash: string }>();
+    const objectVotes = new Map<string, Map<string, { value: { bytes: Uint8Array; certificate_hash: string }; count: number }>>();
     for (const [member, memberObjects] of this.objects) {
       if (!outgoingMembers.has(member)) continue;
-      for (const [key, value] of memberObjects) if (!legitObjects.has(key)) legitObjects.set(key, value);
+      for (const [key, value] of memberObjects) {
+        const digest = `${sha256Hex(value.bytes)}:${value.certificate_hash}`;
+        let byDigest = objectVotes.get(key);
+        if (!byDigest) {
+          byDigest = new Map();
+          objectVotes.set(key, byDigest);
+        }
+        const entry = byDigest.get(digest);
+        if (entry) entry.count += 1;
+        else byDigest.set(digest, { value, count: 1 });
+      }
+    }
+    const legitObjects = new Map<string, { bytes: Uint8Array; certificate_hash: string }>();
+    for (const [key, byDigest] of objectVotes) {
+      const ranked = [...byDigest.values()].sort((a, b) => b.count - a.count);
+      if (ranked.length > 1 && ranked[0]!.count === ranked[1]!.count) {
+        throw new QuorumConflictError(`reconfiguration state transfer cannot resolve tied divergent replicas for ${key}`);
+      }
+      legitObjects.set(key, ranked[0]!.value);
     }
     const legitLogs = new Map<string, Array<{ bytes: Uint8Array; certificate_hash: string }>>();
     for (const [member, memberLogs] of this.logs) {

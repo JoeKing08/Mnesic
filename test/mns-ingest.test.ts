@@ -1310,4 +1310,230 @@ describe('mns ingest — Canonical Event IR & acquisition invariants', () => {
 
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  it('xiaoc-r1: multi-chunk MCP archival uses contiguous turn_seq_offset (zero --collision), enforces read-only prior_context_events, and propagates entities', async () => {
+    const dir = makeTempDir('mns-xiaoc-r1-');
+    const homeDir = path.join(dir, 'home');
+    fs.mkdirSync(homeDir, { recursive: true });
+
+    // Create a multi-chunk JSONL session (u1+a1 in chunk 0, u2+a2 in chunk 1 under chunk_max_chars=2000)
+    const padA = 'alpha-detail '.repeat(60);
+    const padB = 'beta-detail '.repeat(60);
+    const jsonlPath = path.join(dir, 'long-session.jsonl');
+    fs.writeFileSync(
+      jsonlPath,
+      [
+        JSON.stringify({ uuid: 'u1', role: 'user', content: `Chunk0 user fact: I build WaveVM on Rust. ${padA}` }),
+        JSON.stringify({ uuid: 'a1', role: 'assistant', content: `Proposal: switch Mnesic default chunk cap to 8000 chars. ${padA}` }),
+        JSON.stringify({ uuid: 'u2', role: 'user', content: `Agreed, lock that in! Also I prefer strict TypeScript. ${padB}` }),
+        JSON.stringify({ uuid: 'a2', role: 'assistant', content: `Noted, strict TypeScript enabled. ${padB}` }),
+      ].join('\n'),
+      'utf8',
+    );
+
+    const engine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
+    const bank = new MemoryBank(engine);
+    const handler = createMemoryMcpHandler(bank, homeDir, engine);
+
+    const turnRes = await handler('memory_turn', { turn_seq: 1, user_msg_digest: 'r1 ingest', user_msg: 'r1 ingest' });
+    const beacon = turnRes.content[0].text.match(/beacon:\s*([a-zA-Z0-9_-]+)/)![1];
+
+    // Stage with confirm=true and chunk_max_chars=2000 -> must produce >= 2 chunks
+    const stage0 = await handler('memory_ingest_stage', {
+      source: jsonlPath,
+      confirm: true,
+      chunk_max_chars: 2000,
+    });
+    assert.notEqual(stage0.isError, true, stage0.content[0].text);
+    const meta0 = JSON.parse(stage0.content[0].text.split('\n\n=== TRANSCRIPT CHUNK')[0]) as {
+      stage_id: string;
+      batch_id: string;
+      total_chunks: number;
+    };
+    assert.ok(meta0.total_chunks >= 2, `expected >= 2 chunks, got ${meta0.total_chunks}`);
+
+    // Commit chunk 0 with entities propagation
+    const commit0 = await handler('memory_ingest_commit', {
+      stage_id: meta0.stage_id,
+      chunk_index: 0,
+      beacon,
+      candidates: [
+        {
+          content: 'User builds WaveVM on Rust',
+          category: 'fact',
+          importance: 600,
+          tags: ['project'],
+          entities: ['WaveVM', 'Rust'],
+          evidence_mode: 'direct',
+          evidence_event_id: 'u1',
+          human_quote: 'I build WaveVM on Rust',
+        },
+      ],
+    });
+    assert.notEqual(commit0.isError, true, commit0.content[0].text);
+    const parsed0 = JSON.parse(commit0.content[0].text) as { written: string[]; archived_beacons: string[] };
+    assert.equal(parsed0.written.length, 1);
+    assert.equal(parsed0.archived_beacons.length, 1);
+    const written0 = bank.read(parsed0.written[0]);
+    assert.deepEqual(written0?.entities, ['wavevm', 'rust'], 'entities must be lowercased and persisted');
+
+    // Commit chunk 1:
+    //  (a) direct re-extraction of prior_context event 'u1' MUST be rejected
+    //  (b) cross-chunk proposal_ratification (proposal 'a1' in prior_context + ratification 'u2' in chunk 1) MUST pass
+    const commit1 = await handler('memory_ingest_commit', {
+      stage_id: meta0.stage_id,
+      chunk_index: 1,
+      beacon,
+      candidates: [
+        {
+          content: 'Duplicate re-extraction from prior context',
+          category: 'fact',
+          importance: 500,
+          tags: ['dup'],
+          evidence_mode: 'direct',
+          evidence_event_id: 'u1',
+          human_quote: 'I build WaveVM on Rust',
+        },
+        {
+          content: 'Mnesic default chunk cap locked to 8000 chars',
+          category: 'decision',
+          importance: 650,
+          tags: ['ingest'],
+          entities: ['Mnesic'],
+          evidence_mode: 'proposal_ratification',
+          proposal_event_id: 'a1',
+          ai_proposal_quote: 'switch Mnesic default chunk cap to 8000 chars',
+          evidence_event_id: 'u2',
+          human_ratification_quote: 'Agreed, lock that in!',
+        },
+      ],
+    });
+    assert.notEqual(commit1.isError, true, commit1.content[0].text);
+    const parsed1 = JSON.parse(commit1.content[0].text) as {
+      written: string[];
+      rejected: Array<{ content: string; reason: string }>;
+      archived_beacons: string[];
+    };
+    assert.equal(parsed1.written.length, 1, 'cross-chunk proposal+ratification must pass');
+    assert.equal(parsed1.rejected.length, 1, 'direct re-extraction of prior_context event must be rejected');
+    assert.match(parsed1.rejected[0].reason, /prior context/i);
+
+    // Verify StreamStore archival: ALL turns from chunk 0 + chunk 1 live on the primary beacon with ZERO --collision fork
+    const archBeacon = parsed0.archived_beacons[0];
+    assert.equal(parsed1.archived_beacons[0], archBeacon);
+    const store = new StreamStore(homeDir);
+    const entries = store.entriesOf(archBeacon);
+    const collisions = store.entriesOf(`${archBeacon}--collision`);
+    assert.equal(collisions.length, 0, 'multi-chunk archival must never collide into --collision segment');
+    assert.equal(entries.length, 2, 'both chunk 0 and chunk 1 turns must be archived contiguously');
+    assert.deepEqual(entries.map((e) => e.turn_seq), [1, 2]);
+
+    // Verify undoIngestBatch shreds ALL archived turns from both chunks
+    const undoRes = undoIngestBatch(homeDir, meta0.batch_id);
+    assert.equal(undoRes.ok, true);
+    assert.equal(undoRes.forgotten_memories, 2);
+    assert.equal(undoRes.shredded_stream_entries, 2);
+
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('xiaoc-r6-I1: blocks IPv4-mapped/expanded IPv6 SSRF, survives out-of-range HTML entities, and caps SQLite LIMIT bypass', async () => {
+    const { assertSafePublicUrl, decodeHtmlEntities, extractFromSqlite } = await import('../src/memory/ingest.js');
+    const { createRequire } = await import('node:module');
+    const req = createRequire(import.meta.url);
+
+    // 1. WHATWG URL normalizes [::ffff:127.0.0.1] -> [::ffff:7f00:1]; must be blocked!
+    for (const badUrl of [
+      'http://[::ffff:127.0.0.1]/secret',
+      'http://[::ffff:169.254.169.254]/latest/meta-data/',
+      'http://[0:0:0:0:0:0:0:1]/',
+      'http://[0:0:0:0:0:ffff:7f00:1]/',
+      'http://[64:ff9b::127.0.0.1]/',
+    ]) {
+      assert.throws(() => assertSafePublicUrl(badUrl), /Blocked/, `SSRF guard must block ${badUrl}`);
+    }
+    // Public IPv6 must still pass
+    assert.equal(assertSafePublicUrl('https://[2606:4700:4700::1111]/').hostname, '[2606:4700:4700::1111]');
+
+    // 2. Out-of-range numeric HTML entities must NOT throw RangeError
+    assert.equal(decodeHtmlEntities('a&#x110000;b&#999999999;c&#65;'), 'a&#x110000;b&#999999999;cA');
+
+    // 3. SQLite LIMIT 999999 cannot bypass maxRows cap
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoc-r6-sql-'));
+    const dbPath = path.join(dir, 'chat.sqlite');
+    try {
+      const sqlite = req('node:sqlite') as { DatabaseSync: new (p: string) => { exec(s: string): void; close(): void } };
+      const db = new sqlite.DatabaseSync(dbPath);
+      db.exec('CREATE TABLE msgs (id INT, role TEXT, text TEXT);');
+      for (let i = 1; i <= 10; i += 1) {
+        db.exec(`INSERT INTO msgs VALUES (${i}, '${i % 2 ? 'user' : 'assistant'}', 'msg ${i}');`);
+      }
+      db.close();
+      const res = extractFromSqlite(dbPath, {
+        query: 'SELECT id, role, text FROM msgs ORDER BY id ASC LIMIT 999999',
+        roleColumn: 'role',
+        textColumn: 'text',
+        maxRows: 3,
+      });
+      assert.equal(res.stream.events.length, 3, 'outer LIMIT must enforce maxRows even when query specifies larger LIMIT');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('xiaoc-r10-D1: enforces ADD_VOLUME_CAP on dup-coexist, clamps NaN/negative importance, blocks prototype-key trust_tier, and fails closed on unknown channel_class', async () => {
+    const { applyTrustCeiling, entityTrustFactor } = await import('../src/memory/retrieval.js');
+    const { mutationAllowedByChannel } = await import('../src/memory/mutation-acl.js');
+    const { distillTranscript } = await import('../src/memory/distiller.js');
+
+    // 1. Object.prototype property names as trust_tier must fail closed (never bypass exclusion or return Function)
+    const protoEntry = {
+      memory_id: 'm_proto',
+      content: 'forged tier',
+      category: 'fact',
+      importance: 1000,
+      tags: [],
+      recorded_at: new Date().toISOString(),
+      trust_tier: 'toString',
+    } as never;
+    assert.equal(entityTrustFactor(protoEntry), 0);
+    assert.equal(applyTrustCeiling([protoEntry]).length, 0);
+
+    // 2. mutationAllowedByChannel fails closed on unknown non-local channel classes
+    assert.equal(mutationAllowedByChannel('owner_self', undefined), true);
+    assert.equal(mutationAllowedByChannel('owner_self', 'stdio-local'), true);
+    assert.equal(mutationAllowedByChannel('owner_self', 'remote-mcp'), false);
+    assert.equal(mutationAllowedByChannel('owner_self', 'unknown-remote-edge'), false);
+    assert.equal(mutationAllowedByChannel('remote_delegated', 'unknown-remote-edge'), true);
+
+    // 3. distillTranscript enforces ADD_VOLUME_CAP (20) on dup-coexist path and clamps NaN/negative importance
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoc-r10-dist-'));
+    try {
+      const engine = new LocalOfflineEngine({ homeDir: dir, registry: memoryRegistry() });
+      const bank = new MemoryBank(engine);
+      bank.write({
+        content: 'User strongly prefers ergonomic split mechanical keyboards for daily coding work',
+        category: 'preference',
+        importance: 700,
+        tags: ['hardware'],
+      });
+      // 25 near-duplicates of the importance=700 entry (all hit dup-coexist because importance > 500)
+      const candidates = Array.from({ length: 25 }, (_, i) => ({
+        content: `User strongly prefers ergonomic split mechanical keyboards for daily coding work variant alpha${i} beta${i} gamma${i}`,
+        category: 'preference',
+        importance: i === 0 ? Number.NaN : (i === 1 ? -50 : 600),
+        tags: ['hardware'],
+      }));
+      const res = await distillTranscript(bank, 'human: ergonomic split mechanical keyboards', {
+        extractor: async () => ({ status: 'ok', candidates }),
+      });
+      assert.equal(res.written.length, 20, 'dup-coexist must respect ADD_VOLUME_CAP=20');
+      const live = bank.scan({});
+      for (const e of live) {
+        assert.ok(Number.isFinite(e.importance) && e.importance >= 0 && e.importance <= 1000, `invalid importance: ${e.importance}`);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

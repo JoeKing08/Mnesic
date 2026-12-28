@@ -70,3 +70,14 @@ test('close_origin synthetic turns are auditable in the transcript (xiaoc round-
   assert.ok(t.includes('CLOSE_ORIGIN synthetic-final'), 'synthetic close turn must be marked — gap accounting semantics otherwise dilute');
   assert.ok(!t.split('\n')[0].includes('CLOSE_ORIGIN'), 'real turns carry no such mark');
 });
+
+test('xiaob-r3-TS1: permanent_failure buckets are skipped by dueForDistillation and evicted when closed', () => {
+  const st = new TurnStaging();
+  st.ingest('poison', { turn_seq: 1, user_msg_digest: 'bad' });
+  st.close('poison');
+  const b = st.get('poison')!;
+  b.permanent_failure = 'exhausted 3 attempts';
+  assert.equal(st.dueForDistillation(Date.now(), { turnRhythm: 1, idleMs: 0 }).length, 0, 'permanently failed bucket never re-queues');
+  assert.equal(st.evictDistilledClosed(), 1, 'closed permanent_failure bucket evicted');
+  assert.equal(st.get('poison'), undefined);
+});

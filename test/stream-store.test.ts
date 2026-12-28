@@ -17,6 +17,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { StreamStore, StreamKeyMissingError } from '../src/memory/stream-store.js';
+import { beaconForSession, beaconLookup, isLegalBeacon, settleBeacon } from '../src/memory/beacons.js';
+import { appendToSegment, materializeSegmentObjects, readSegmentRange, readShardPinnedBytes, txnPinnedBytesFromObject } from '../src/profile/local-offline/segments.js';
+import { assessTierDelivery, LOCAL_OFFLINE_TIER_CAPABILITIES } from '../src/profile/local-offline/tier-capability.js';
+import { MEMORY_RECORD_TYPES, MEM_ENDORSE, MEM_RELOCATE_EVIDENCE, MEM_WRITE } from '../src/memory/schema.js';
 
 function freshHome(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'stream-s1-'));
@@ -170,4 +174,166 @@ test('collision verdict: identical retry is replay, divergent same-seq is preser
   } finally {
     fs.rmSync(h, { recursive: true, force: true });
   }
+});
+
+test('xiaoc-r3: appendWithVerdict on shredded entry must NOT resurrect a key file, and collision updates stream-index', () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-xiaoc-r3-'));
+  try {
+    const store = new StreamStore(h);
+    const first = store.appendWithVerdict({ beacon: 'bc-shred', turn_seq: 1, user_msg: 'secret turn', verbatim: true });
+    assert.equal(store.shredKey(first.entry.entry_id), true);
+    assert.equal(store.hasKey(first.entry.entry_id), false);
+
+    // retry on the shredded (beacon, turn_seq) must NOT recreate the shredded entry's key file
+    const second = store.appendWithVerdict({ beacon: 'bc-shred', turn_seq: 1, user_msg: 'secret turn', verbatim: true });
+    assert.equal(second.outcome, 'collision');
+    assert.equal(store.hasKey(first.entry.entry_id), false, 'shredded entry must stay permanently shredded (no phantom key resurrection)');
+    // collision append must keep stream-index fresh (scanIndex returns non-null)
+    const fast = store.scanIndex();
+    assert.ok(fast !== null, 'stream-index must stay fresh after collision append');
+    assert.ok(fast!.some((e) => e.entry_id === second.entry.entry_id && e.beacon === 'bc-shred--collision'));
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});
+
+test('xiaoc-r3: markConsumedMany only updates index for newly marked entries (never resets prior consumed_at)', () => {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-xiaoc-r3-mc-'));
+  try {
+    const store = new StreamStore(h);
+    const e1 = store.append({ beacon: 'bc-mc', turn_seq: 1, user_msg: 'turn 1', verbatim: true });
+    const e2 = store.append({ beacon: 'bc-mc', turn_seq: 2, user_msg: 'turn 2', verbatim: true });
+    // mark e1 consumed with an old timestamp in both segment and index
+    const oldTs = '2020-01-01T00:00:00.000Z';
+    const segFile = path.join(h, 'stream', 'seg-bc-mc.jsonl');
+    const lines = fs.readFileSync(segFile, 'utf8').split('\n').filter(Boolean).map((l) => {
+      const obj = JSON.parse(l);
+      return obj.entry_id === e1.entry_id ? JSON.stringify({ ...obj, consumed_at: oldTs }) : l;
+    });
+    fs.writeFileSync(segFile, lines.join('\n') + '\n');
+    store.rebuildIndex();
+
+    // call markConsumedMany with both already-consumed e1 and fresh e2
+    const marked = store.markConsumedMany([e1.entry_id, e2.entry_id], 'bc-mc');
+    assert.equal(marked, 1, 'only e2 should be newly marked');
+    const meta = store.scanIndex();
+    assert.ok(meta !== null);
+    const m1 = meta!.find((m) => m.entry_id === e1.entry_id);
+    const m2 = meta!.find((m) => m.entry_id === e2.entry_id);
+    assert.equal(m1?.consumed_at, oldTs, 'prior consumed_at of e1 must NOT be reset in stream-index');
+    assert.ok(m2?.consumed_at && m2.consumed_at !== oldTs, 'e2 should receive fresh consumed_at');
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});
+
+test('xiaob-r8: settlement-only beacon is never legal/lookupable and settleBeacon creates missing homeDir', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'beacon-xiaob-r8-'));
+  const home = path.join(base, 'nested-home');
+  try {
+    const fakeBeacon = 'mns-sid-' + 'a'.repeat(32);
+    settleBeacon(home, fakeBeacon, 'distilled');
+    assert.equal(isLegalBeacon(home, fakeBeacon), false, 'settlement-only record must never pass isLegalBeacon');
+    assert.equal(beaconLookup(home, fakeBeacon), null, 'settlement-only record must never be returned by beaconLookup');
+    const issued = beaconForSession(home, 'sess#1', 2);
+    assert.equal(isLegalBeacon(home, issued.beacon), true);
+    assert.equal(beaconLookup(home, issued.beacon)?.session_base, 'sess#1');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('xiaob-r8: segments reject unsafe paths, NaN/negative ranges, and truncated gap fillers', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seg-xiaob-r8-'));
+  try {
+    const segFile = path.join(root, 'seg_dev_000001.jsonl');
+    fs.writeFileSync(segFile, 'hello world\n');
+    assert.throws(() => appendToSegment(segFile, -1, new Uint8Array([1])), /non-negative safe integer/);
+    assert.equal(readSegmentRange(segFile, Number.NaN, 4), null);
+    assert.equal(readSegmentRange(segFile, 0, Number.NaN), null);
+    assert.equal(
+      readShardPinnedBytes(root, { relative_path: 'C:/Windows/win.ini', sha256: '0'.repeat(64) } as never),
+      null,
+    );
+    assert.equal(
+      readShardPinnedBytes(root, { relative_path: '/etc/passwd', sha256: '0'.repeat(64) } as never),
+      null,
+    );
+    const bytes = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    assert.equal(
+      txnPinnedBytesFromObject(bytes, { relative_path: 's', sha256: '0'.repeat(64), byte_offset: 3, byte_length: -2, range_sha256: '0'.repeat(64) } as never),
+      null,
+    );
+    assert.equal(
+      txnPinnedBytesFromObject(bytes, { relative_path: 's', sha256: '0'.repeat(64), byte_offset: Number.NaN, byte_length: 2, range_sha256: '0'.repeat(64) } as never),
+      null,
+    );
+    const objs: Record<string, Uint8Array> = {
+      'h/seg_a_000001.jsonl.extent_gap_0_10': new Uint8Array([1, 2, 3]), // truncated: declares 10 bytes, holds 3
+      'h/seg_a_000001.jsonl.extent_3': new Uint8Array([4, 5]),
+    };
+    materializeSegmentObjects(objs);
+    assert.equal(objs['h/seg_a_000001.jsonl'], undefined, 'truncated gap filler must fail closed');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('xiaob-r8: tier-capability rejects unknown tier enums and schema rejects null hop payload, control-char entity, invalid endorsed_at', () => {
+  assert.throws(
+    () =>
+      assessTierDelivery(
+        'test:unknown',
+        { attestation: 'bogus' as never, durability: 'certified_durable', conflict_evidence: 'preserve_receipt' },
+        LOCAL_OFFLINE_TIER_CAPABILITIES,
+      ),
+    /unrecognized attestation tier/,
+  );
+
+  const defOf = (t: string) => {
+    const d = MEMORY_RECORD_TYPES.find((r) => r.type === t);
+    assert.ok(d);
+    return d!;
+  };
+  const writeDef = defOf(MEM_WRITE);
+  assert.throws(() =>
+    writeDef.validate!({
+      type: MEM_WRITE,
+      memory_id: 'mem_1',
+      revision: 1,
+      aad_sha256: 'a'.repeat(64),
+      nonce_b64: 'AAAA',
+      ciphertext_b64: 'BBBB',
+      encoding: 'utf8',
+      importance: 500,
+      category: 'fact',
+      tags: [],
+      entities: ['good', 'bad\nentity'],
+      valid_from: null,
+      valid_to: null,
+    } as never),
+  );
+
+  const relocEvDef = defOf(MEM_RELOCATE_EVIDENCE);
+  assert.throws(() =>
+    relocEvDef.validate!({
+      type: MEM_RELOCATE_EVIDENCE,
+      memory_id: 'mem_1',
+      source_space: 'bank',
+      revisions: [{ revision: 1, original_txn_id: 't1', original_recorded_at: '2026-01-01T00:00:00Z', original_payload: {}, original_commit_proof: null }],
+      hops: [{ source_space: 'bank', target_space: 'work', payload: null, txn_id: 't2', commit_proof: null }],
+      canonical_version: 1,
+    } as never),
+  );
+
+  const endorseDef = defOf(MEM_ENDORSE);
+  assert.throws(() =>
+    endorseDef.validate!({
+      type: MEM_ENDORSE,
+      cert_id: 'c1',
+      delegate_device_id: 'd1',
+      owner_device_id: 'o1',
+      endorsed_at: 'not-a-date',
+    } as never),
+  );
 });

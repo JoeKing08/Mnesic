@@ -117,10 +117,17 @@ export class DeterministicRuleArbiter implements ArbiterPort<DeterministicEviden
       return receipt('evidence does not carry the declared deterministic rule reference');
     }
     if (!evidence.facts?.length) return receipt('no competing facts supplied');
+    const seenFactIds = new Set<string>();
     for (const fact of evidence.facts) {
-      if (!fact.fact_id || !fact.hlc || typeof fact.hlc.wall_ms !== 'number' || typeof fact.hlc.counter !== 'number' || !fact.hlc.node_id) {
+      if (!fact.fact_id || typeof fact.outcome !== 'string' || !fact.hlc || typeof fact.hlc.wall_ms !== 'number' || typeof fact.hlc.counter !== 'number' || !fact.hlc.node_id) {
         return receipt('fact is missing a well-formed HLC timestamp');
       }
+      // xiaoc-r7: duplicate fact_ids with equal HLCs make selectWinner input-order-dependent
+      // (fact_id > winner.fact_id is false on equality, so the first occurrence wins).
+      if (seenFactIds.has(fact.fact_id)) {
+        return receipt(`duplicate fact_id ${fact.fact_id} in arbitration evidence: duplicate ids break total-order determinism`);
+      }
+      seenFactIds.add(fact.fact_id);
       // NaN/Infinity make compareHlc non-total (NaN !== NaN), which turns winner selection
       // input-order-dependent — the exact non-determinism this arbiter exists to eliminate.
       if (!Number.isFinite(fact.hlc.wall_ms) || !Number.isFinite(fact.hlc.counter)) {

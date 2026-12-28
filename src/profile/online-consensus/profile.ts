@@ -56,10 +56,52 @@ export class OnlineConsensusProfile implements Pick<StoragePort, 'getAnchor'> {
         return JSON.parse(new TextDecoder().decode(bytes)) as {
           kind?: string; txn_id?: string; manifest_hash?: string;
           expected_parent_heads?: Record<string, string | null>; expected_journal_head?: string | null;
+          has_journal_shard?: boolean;
           quorum_certificate?: QuorumCertificate;
         };
       } catch { return {}; }
     });
+    const replicateBundleObjects = (cert: QuorumCertificate): void => {
+      // migration-boundary extents (v2 ruling (C)): range-pinned shard entries live in
+      // append-only segments, which cannot replicate as single immutable objects. The
+      // replication boundary stores each pinned RANGE as an immutable extent object
+      // (idempotent by putIfAbsent — a conflict means already migrated, bytes identical).
+      // Legacy whole-file entries replicate as-is. Cloud-native commits never produce
+      // segments, so this branch is migration-only by construction.
+      const replicateShardObject = (shard: { relative_path: string; byte_offset?: number; byte_length?: number }) => {
+        const source = bundle.objects[shard.relative_path];
+        if (!source) throw new QuorumConflictError(`missing shard object bytes for ${shard.relative_path}`);
+        if (typeof shard.byte_offset === 'number' && typeof shard.byte_length === 'number') {
+          const rangeBytes = source.slice(shard.byte_offset, shard.byte_offset + shard.byte_length);
+          const ext = extentObjectFor(shard.relative_path, shard.byte_offset, rangeBytes);
+          this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, ext.key), ext.bytes, cert);
+          if (shard.byte_offset > 0) {
+            const filler = source.slice(0, shard.byte_offset);
+            const gapKey = extentGapKeyFor(shard.relative_path, 0, shard.byte_offset);
+            this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, gapKey), filler, cert);
+          }
+        } else {
+          this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, shard.relative_path), source, cert);
+        }
+      };
+      for (const shard of m.shards) replicateShardObject(shard);
+      if (m.journal_shard) replicateShardObject(m.journal_shard);
+      for (const blob of m.blobs) this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, blob.relative_path), bundle.objects[blob.relative_path], cert);
+      const certRelPath = `transactions/committed/${m.txn_id}.finalized.json`;
+      const manifestRelPath = `transactions/committed/${m.txn_id}.manifest.json`;
+      if (bundle.objects[certRelPath]) {
+        // file-backed migration input: replicate the exact artifact bytes, shape included —
+        // never synthesize a separate manifest the post-consolidation source never carried
+        this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, certRelPath), bundle.objects[certRelPath], cert);
+        if (bundle.objects[manifestRelPath]) {
+          this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, manifestRelPath), bundle.objects[manifestRelPath], cert);
+        }
+      } else {
+        // cloud-native commit: synthesize the legacy pair
+        this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, manifestRelPath), textBytes(m), cert);
+        this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, certRelPath), textBytes(bundle.certificate), cert);
+      }
+    };
     const priorIntentIndex = parsedLog.findIndex((entry) => entry.kind === 'commit_intent' && entry.txn_id === m.txn_id);
     if (priorIntentIndex >= 0) {
       const priorIntent = parsedLog[priorIntentIndex];
@@ -71,6 +113,26 @@ export class OnlineConsensusProfile implements Pick<StoragePort, 'getAnchor'> {
       const priorFinalizeIndex = parsedLog.findIndex((entry, idx) => idx > priorIntentIndex && entry.kind === 'finalize' && entry.txn_id === m.txn_id);
       if (priorFinalizeIndex >= 0 && priorIntent.quorum_certificate) {
         return { txn_id: m.txn_id, certificate: priorIntent.quorum_certificate, intent_seq: priorIntentIndex + 1, finalize_seq: priorFinalizeIndex + 1 };
+      }
+      // xiaob-r8: crash-recovery resumption when commit_intent was logged but process
+      // crashed before finalize — idempotently finish replicating objects and append
+      // finalize using the original quorum certificate instead of colliding with our
+      // own pending intent at the precondition gate.
+      if (priorIntent.quorum_certificate) {
+        replicateBundleObjects(priorIntent.quorum_certificate);
+        const finalizeEntry = {
+          kind: 'finalize', txn_id: m.txn_id, manifest_hash: m.manifest_hash,
+          certificate_sha256: canonicalSha256(bundle.certificate),
+          quorum_certificate_hash: this.backend.certificateHash(priorIntent.quorum_certificate),
+        };
+        const finalize = this.backend.appendIfSeq(
+          log,
+          this.backend.readLog(log).value.length + 1,
+          textBytes(finalizeEntry),
+          priorIntent.quorum_certificate,
+        );
+        this.certificates.set(m.txn_id, priorIntent.quorum_certificate);
+        return { txn_id: m.txn_id, certificate: priorIntent.quorum_certificate, intent_seq: priorIntentIndex + 1, finalize_seq: finalize.seq };
       }
     }
     // xiaoc 10r2-r1 probe: certification without precondition validation certifies conflicts.
@@ -116,7 +178,12 @@ export class OnlineConsensusProfile implements Pick<StoragePort, 'getAnchor'> {
           `certification precondition failed on journal head: expected ${m.expected_journal_head ?? null} but replicated head is ${current}`,
         );
       }
-      const journalClaimed = intentEntries.some((entry) => entry.expected_journal_head !== undefined && entry.expected_journal_head === (m.expected_journal_head ?? null));
+      const journalClaimed = intentEntries.some(
+        (entry) =>
+          entry.has_journal_shard !== false &&
+          entry.expected_journal_head !== undefined &&
+          entry.expected_journal_head === (m.expected_journal_head ?? null),
+      );
       if (journalClaimed) {
         throw new QuorumConflictError(
           `certification precondition failed on journal head: position ${m.expected_journal_head ?? null} is already claimed by a pending certified intent`,
@@ -136,53 +203,15 @@ export class OnlineConsensusProfile implements Pick<StoragePort, 'getAnchor'> {
     };
     const cert = this.backend.requestCertificate(subject, this.backend.getLeaderLease());
     if (!this.backend.verifyCertificate(cert, subject)) throw new QuorumCertificateError();
-    const intentEntry = { ...subject, kind: 'commit_intent' as const, quorum_certificate: cert };
+    const intentEntry = {
+      ...subject,
+      kind: 'commit_intent' as const,
+      has_journal_shard: Boolean(m.journal_shard),
+      quorum_certificate: cert,
+    };
     const nextSeq = this.backend.readLog(log).value.length + 1;
     const intent = this.backend.appendIfSeq(log, nextSeq, textBytes(intentEntry), cert);
-    // migration-boundary extents (v2 ruling (C)): range-pinned shard entries live in
-    // append-only segments, which cannot replicate as single immutable objects. The
-    // replication boundary stores each pinned RANGE as an immutable extent object
-    // (idempotent by putIfAbsent — a conflict means already migrated, bytes identical).
-    // Legacy whole-file entries replicate as-is. Cloud-native commits never produce
-    // segments, so this branch is migration-only by construction.
-    const replicateShardObject = (shard: { relative_path: string; byte_offset?: number; byte_length?: number }) => {
-      const source = bundle.objects[shard.relative_path];
-      if (!source) throw new QuorumConflictError(`missing shard object bytes for ${shard.relative_path}`);
-      if (typeof shard.byte_offset === 'number' && typeof shard.byte_length === 'number') {
-        const rangeBytes = source.slice(shard.byte_offset, shard.byte_offset + shard.byte_length);
-        const ext = extentObjectFor(shard.relative_path, shard.byte_offset, rangeBytes);
-        this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, ext.key), ext.bytes, cert);
-        // gap filler (xiaoc hard point): orphan bytes before this pin would otherwise hole
-        // the reassembly tiling — one crash would permanently bar cloud migration. The
-        // filler honestly carries the full preceding bytes; overlaps with other pins/fillers
-        // are byte-consistent by construction (same append-only source) and reassembly is
-        // overlap-tolerant.
-        if (shard.byte_offset > 0) {
-          const filler = source.slice(0, shard.byte_offset);
-          const gapKey = extentGapKeyFor(shard.relative_path, 0, shard.byte_offset);
-          this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, gapKey), filler, cert);
-        }
-      } else {
-        this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, shard.relative_path), source, cert);
-      }
-    };
-    for (const shard of m.shards) replicateShardObject(shard);
-    if (m.journal_shard) replicateShardObject(m.journal_shard);
-    for (const blob of m.blobs) this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, blob.relative_path), bundle.objects[blob.relative_path], cert);
-    const certRelPath = `transactions/committed/${m.txn_id}.finalized.json`;
-    const manifestRelPath = `transactions/committed/${m.txn_id}.manifest.json`;
-    if (bundle.objects[certRelPath]) {
-      // file-backed migration input: replicate the exact artifact bytes, shape included —
-      // never synthesize a separate manifest the post-consolidation source never carried
-      this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, certRelPath), bundle.objects[certRelPath], cert);
-      if (bundle.objects[manifestRelPath]) {
-        this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, manifestRelPath), bundle.objects[manifestRelPath], cert);
-      }
-    } else {
-      // cloud-native commit: synthesize the legacy pair
-      this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, manifestRelPath), textBytes(m), cert);
-      this.backend.putIfAbsent(objectKey(m.namespace_id, m.space_id, certRelPath), textBytes(bundle.certificate), cert);
-    }
+    replicateBundleObjects(cert);
     const finalizeEntry = {
       kind: 'finalize', txn_id: m.txn_id, manifest_hash: m.manifest_hash,
       certificate_sha256: canonicalSha256(bundle.certificate), quorum_certificate_hash: this.backend.certificateHash(cert),

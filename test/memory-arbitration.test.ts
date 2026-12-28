@@ -352,3 +352,23 @@ test('loser annotation: defeated branches surface auto_arbitrated_loser + commit
   const tip = hist.reduce((a, b) => (a.revision > b.revision ? a : b));
   assert.equal(tip.revision, 3);
 });
+
+test('xiaob-r7: arbitrateWildFork immune pin is order-invariant and evaluateChainResolution fails closed on unknown tier', () => {
+  const b1 = facts({ commit_txn_id: 'txn_zeta', human_arbitrated_tip: true, tier: 'human_authority' });
+  const b2 = facts({ commit_txn_id: 'txn_alpha', human_arbitrated_tip: true, tier: 'human_authority' });
+  const v1 = arbitrateWildFork([b1, b2]);
+  const v2 = arbitrateWildFork([b2, b1]);
+  assert.deepEqual(v1, { kind: 'immune', pinned_commit_txn_id: 'txn_alpha' });
+  assert.deepEqual(v2, v1, 'immune pinned_commit_txn_id must not depend on branch input order');
+
+  assert.throws(
+    () => evaluateChainResolution({ forkHeadTier: 'bogus_tier' as never, hops: [{ revision: 2, tier: 'human_authority', commit_txn_id: 't2' }] }),
+    /unrecognized forkHeadTier/,
+  );
+  const unknownHop = evaluateChainResolution({
+    forkHeadTier: 'human_authority',
+    hops: [{ revision: 2, tier: 'bogus_hop' as never, commit_txn_id: 't2' }],
+  });
+  assert.equal(unknownHop.resolved, false);
+  assert.equal(unknownHop.cut_at_seq, 2);
+});

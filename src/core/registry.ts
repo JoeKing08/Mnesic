@@ -126,13 +126,13 @@ export class RecordTypeRegistry {
   }
 
   private static assertValidDefinition(def: RecordTypeDefinition): void {
-    if (!RecordTypeRegistry.NAME_RE.test(def.namespace)) {
+    if (typeof def.namespace !== 'string' || !RecordTypeRegistry.NAME_RE.test(def.namespace)) {
       throw new Error(`Record namespace ${JSON.stringify(def.namespace)} must match ${RecordTypeRegistry.NAME_RE}`);
     }
-    if (!def.contract_version.trim()) {
+    if (typeof def.contract_version !== 'string' || !def.contract_version.trim()) {
       throw new Error(`Record type ${def.type} has an empty contract_version`);
     }
-    if (!RecordTypeRegistry.isCanonicalQualifiedType(def.type)) {
+    if (typeof def.type !== 'string' || !RecordTypeRegistry.isCanonicalQualifiedType(def.type)) {
       throw new Error(`Record type ${def.type} must use canonical namespace:type wire format`);
     }
     const qualified = RecordTypeRegistry.splitQualifiedType(def.type);

@@ -30,8 +30,12 @@ import { formatInjectionBlock } from './retrieval.js';
 function extractPrompt(raw: string): string {
   // Claude Code UserPromptSubmit passes a JSON payload on stdin; accept plain text too
   try {
-    const parsed = JSON.parse(raw) as { prompt?: string; user_prompt?: string };
-    return parsed.prompt ?? parsed.user_prompt ?? raw;
+    const parsed = JSON.parse(raw) as { prompt?: unknown; user_prompt?: unknown };
+    if (parsed && typeof parsed === 'object') {
+      if (typeof parsed.prompt === 'string') return parsed.prompt;
+      if (typeof parsed.user_prompt === 'string') return parsed.user_prompt;
+    }
+    return raw;
   } catch {
     return raw;
   }

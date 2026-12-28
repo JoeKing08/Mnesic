@@ -135,6 +135,16 @@ export interface InclusionProofVerification {
  * is recomputed from transition content) and whole-blob deep verification (where only
  * leaf hashes are available). Returns the folded root or a failure reason.
  */
+function merkleTreeDepth(leafCount: number): number {
+  let depth = 0;
+  let width = leafCount;
+  while (width > 1) {
+    width = Math.ceil(width / 2);
+    depth += 1;
+  }
+  return depth;
+}
+
 function foldInclusionPath(
   leafSha256: string,
   leafIndex: number,
@@ -143,12 +153,18 @@ function foldInclusionPath(
   let acc = leafSha256;
   let cursor = leafIndex;
   for (const step of path) {
+    if (!step || (step.position !== 'left' && step.position !== 'right') || typeof step.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(step.sha256)) {
+      return { ok: false, reason: 'proof path contains a malformed step' };
+    }
     const isRightChild = cursor % 2 === 1;
     if ((step.position === 'left') !== isRightChild) {
       return { ok: false, reason: `proof path position inconsistency at level for index ${cursor}` };
     }
     acc = isRightChild ? sha256Hex(`${step.sha256}${acc}`) : sha256Hex(`${acc}${step.sha256}`);
     cursor = Math.floor(cursor / 2);
+  }
+  if (cursor !== 0) {
+    return { ok: false, reason: `proof path truncated: cursor ended at ${cursor} instead of root 0` };
   }
   return { ok: true, root: acc };
 }
@@ -164,8 +180,26 @@ export function verifyInclusionProof(
   transition: { tick: number; state_root_sha256: string; record_ids?: readonly string[] },
   expectedRootSha256: string,
 ): InclusionProofVerification {
+  if (!proof || typeof proof !== 'object') {
+    return { ok: false, reason: 'inclusion proof must be an object' };
+  }
   if (proof.algorithm !== BATCH_PROOF_ALGORITHM) {
     return { ok: false, reason: `unsupported proof algorithm: ${proof.algorithm}` };
+  }
+  if (!Number.isSafeInteger(proof.leaf_count) || proof.leaf_count < 1) {
+    return { ok: false, reason: `invalid leaf_count: ${String(proof.leaf_count)}` };
+  }
+  if (!Number.isSafeInteger(proof.leaf_index) || proof.leaf_index < 0 || proof.leaf_index >= proof.leaf_count) {
+    return { ok: false, reason: `leaf_index ${String(proof.leaf_index)} out of range for leaf_count ${proof.leaf_count}` };
+  }
+  if (!Array.isArray(proof.path) || proof.path.length !== merkleTreeDepth(proof.leaf_count)) {
+    return { ok: false, reason: `proof path length ${Array.isArray(proof.path) ? proof.path.length : 'invalid'} does not match tree depth ${merkleTreeDepth(proof.leaf_count)}` };
+  }
+  if (typeof expectedRootSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(expectedRootSha256)) {
+    return { ok: false, reason: 'expected root hash must be lowercase sha256 hex' };
+  }
+  if (!transition || typeof transition !== 'object' || !Number.isSafeInteger(transition.tick) || typeof transition.state_root_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(transition.state_root_sha256)) {
+    return { ok: false, reason: 'transition is malformed' };
   }
   if (proof.tick !== transition.tick) {
     return { ok: false, reason: `proof tick ${proof.tick} does not match transition tick ${transition.tick}` };

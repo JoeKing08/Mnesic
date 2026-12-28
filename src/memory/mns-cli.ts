@@ -48,6 +48,11 @@ const child = spawn(process.execPath, [route.target, ...process.argv.slice(3)], 
   stdio: 'inherit',
   env: process.env,
 });
+const forwardSignal = (sig: NodeJS.Signals): void => {
+  try { child.kill(sig); } catch { /* already exited */ }
+};
+process.on('SIGINT', () => forwardSignal('SIGINT'));
+process.on('SIGTERM', () => forwardSignal('SIGTERM'));
 child.on('exit', (code) => process.exit(code ?? 1));
 child.on('error', (err) => {
   console.error(`mns: failed to spawn ${verb}: ${err.message}`);

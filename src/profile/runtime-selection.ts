@@ -50,9 +50,13 @@ function readConfig(homeDir: string): ProfileConfigFile {
 function writeConfig(homeDir: string, config: ProfileConfigFile): void {
   fs.mkdirSync(homeDir, { recursive: true });
   const file = configPath(homeDir);
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, `${canonicalJson(config)}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  try {
+    fs.writeFileSync(tmp, `${canonicalJson(config)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } finally {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
+  }
 }
 
 export function getSpaceProfile(homeDir: string, namespaceId: string, spaceId: string): SpaceProfileConfig {

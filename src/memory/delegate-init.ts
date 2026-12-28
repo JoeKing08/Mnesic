@@ -272,6 +272,9 @@ export function loadRemoteChannel(homeDir: string, label: string): {
   identity: { device_id: string; public_key_spki_b64: string; private_key_pkcs8_b64: string; created_at: string };
   cert: DelegationCertificate;
 } {
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(label)) {
+    throw new Error(`remote channel label '${label}' is invalid — must be lowercase alnum-dash, 1-32 chars`);
+  }
   const dir = path.join(homeDir, 'delegate');
   const identityPath = path.join(dir, `remote-mcp-${label}-identity.json`);
   const certPath = path.join(dir, `remote-mcp-${label}-cert.json`);
@@ -280,19 +283,32 @@ export function loadRemoteChannel(homeDir: string, label: string): {
       `remote channel '${label}' not initialized — run: mns sync remote-init --home <dir> --label ${label}`,
     );
   }
+  const owner = loadOrCreateDeviceIdentity(homeDir);
   const identity = JSON.parse(fs.readFileSync(identityPath, 'utf8'));
   const cert = JSON.parse(fs.readFileSync(certPath, 'utf8')) as DelegationCertificate;
-  // load-time signature verification (proto2 nail-4 graduation): egress level security
-  // depends on cert integrity. Self-consistency is sufficient for the threat — editing
-  // ANY signed field (egress included) invalidates the signature, and re-signing needs
-  // the owner private key the editor does not have. Fail closed, loudly.
+  // load-time signature verification (proto2 nail-4 graduation + xiaoc-r4 owner-key pinning):
+  // egress level security depends on cert integrity bound to THIS home's actual owner key —
+  // never trust a self-claimed owner_public_key_spki_b64 inside the cert file, or an editor
+  // could swap in their own keypair and re-sign egress_level='open'. Fail closed, loudly.
+  if (cert.owner_device_id !== owner.device_id || cert.owner_public_key_spki_b64 !== owner.public_key_spki_b64) {
+    throw new Error(
+      `remote channel '${label}' cert owner key mismatch — cert claims owner '${cert.owner_device_id}' ` +
+        `instead of local owner '${owner.device_id}'. Refusing self-signed/foreign cert: re-run mns sync remote-init.`,
+    );
+  }
+  const scope = cert.scope as { channel_class?: string; channel_label?: string } | undefined;
+  if (cert.delegate_device_id !== identity.device_id || scope?.channel_class !== 'remote-mcp' || scope?.channel_label !== label) {
+    throw new Error(
+      `remote channel '${label}' cert identity/scope binding mismatch — refusing tampered or swapped channel files.`,
+    );
+  }
   const { signature_b64, ...unsigned } = cert;
   const ownerPub = crypto.createPublicKey({
-    key: Buffer.from(cert.owner_public_key_spki_b64, 'base64'),
+    key: Buffer.from(owner.public_key_spki_b64, 'base64'),
     format: 'der',
     type: 'spki',
   });
-  const ok = crypto.verify(null, Buffer.from(canonicalJson(unsigned), 'utf8'), ownerPub, Buffer.from(signature_b64, 'base64'));
+  const ok = typeof signature_b64 === 'string' && crypto.verify(null, Buffer.from(canonicalJson(unsigned), 'utf8'), ownerPub, Buffer.from(signature_b64, 'base64'));
   if (!ok) {
     throw new Error(
       `remote channel '${label}' cert signature INVALID — the certificate was tampered with after signing ` +
@@ -333,10 +349,14 @@ if (invokedDirectly) {
   const daysIdx = process.argv.indexOf('--days');
   const neverExpires = process.argv.includes('--never-expires');
   const days = daysIdx >= 0 ? Number(process.argv[daysIdx + 1]) : 90;
+  if (!neverExpires && (!Number.isFinite(days) || days <= 0)) {
+    process.stderr.write('delegate-init failed: --days must be a positive number (or pass --never-expires)\n');
+    process.exit(1);
+  }
   const ceilIdx = process.argv.indexOf('--ceiling');
   const ceiling = ceilIdx >= 0 ? process.argv[ceilIdx + 1] as MemoryTrustTier : undefined;
   try {
-    const r = initDelegate(home, { ...(neverExpires ? { never_expires: true } : { days }), ...(ceiling ? { ceiling } : {}) });
+    const r = initDelegate(home, { days: neverExpires ? 0 : days, ...(ceiling ? { ceiling } : {}) });
     process.stdout.write(`delegate ${r.delegate_device_id} initialized, cert ${r.cert_id}, expires ${r.expires_at ?? 'never'}\n`);
   } catch (err) {
     process.stderr.write(`delegate-init failed: ${err instanceof Error ? err.message : String(err)}\n`);

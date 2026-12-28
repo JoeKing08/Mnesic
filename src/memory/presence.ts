@@ -159,6 +159,26 @@ function canonicalJsonOf(rec: unknown): string {
   return `{${Object.keys(obj).sort().map((k) => `${JSON.stringify(k)}:${canonicalJsonOf(obj[k])}`).join(',')}}`;
 }
 
+function comparePresenceSegmentNames(a: string, b: string): number {
+  const ma = a.match(/\.seg(\d+)\.jsonl$/);
+  const mb = b.match(/\.seg(\d+)\.jsonl$/);
+  if (ma && mb) return Number(ma[1]) - Number(mb[1]);
+  if (ma && !mb) return 1; // legacy single-file stream precedes segmented streams
+  if (!ma && mb) return -1;
+  return a.localeCompare(b);
+}
+
+function isNewerBeat(candidate: PresenceBeat, current: PresenceBeat | null): boolean {
+  if (!current) return true;
+  if (typeof candidate.beat_seq === 'number' && typeof current.beat_seq === 'number' && candidate.beat_seq !== current.beat_seq) {
+    return candidate.beat_seq > current.beat_seq;
+  }
+  const candMs = Date.parse(candidate.wall_iso);
+  const currMs = Date.parse(current.wall_iso);
+  if (!Number.isNaN(candMs) && !Number.isNaN(currMs)) return candMs >= currMs;
+  return true;
+}
+
 export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<string>, nowMs = Date.now(), freshWindowMs = 30 * 60 * 1000): InstanceLiveness[] {
   const out: InstanceLiveness[] = [];
   const issuerOfInstance = new Map<string, string | null>();
@@ -217,12 +237,12 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
     const hasRemote = (inboxGrouped.get(instanceId) ?? []).length > 0;
     const provenance: 'local' | 'remote' | 'both' = hasLocal && hasRemote ? 'both' : hasRemote ? 'remote' : 'local';
     const lines: string[] = [];
-    for (const f of (grouped.get(instanceId) ?? []).sort()) {
+    for (const f of (grouped.get(instanceId) ?? []).sort(comparePresenceSegmentNames)) {
       try {
         lines.push(...fs.readFileSync(path.join(presenceDir(homeDir), f), 'utf8').split('\n').filter((l) => l.trim().length > 0));
       } catch { /* unreadable segment — skipped, absence visible downstream */ }
     }
-    for (const f of (inboxGrouped.get(instanceId) ?? []).sort()) {
+    for (const f of (inboxGrouped.get(instanceId) ?? []).sort(comparePresenceSegmentNames)) {
       const digestFile = inboxDigest.get(`${instanceId}/${f}`);
       if (!digestFile) continue;
       try {
@@ -278,7 +298,9 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
           if (prev !== undefined && prev !== bodyHash) seqForkSeen = true;
           seqBodies.set(seqKey, bodyHash);
         }
-        lastBeat = rec;
+        if (isNewerBeat(rec, lastBeat)) {
+          lastBeat = rec;
+        }
       } catch {
         // malformed line is corruption evidence — skip, never crash the scan
       }

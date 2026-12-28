@@ -247,8 +247,16 @@ export function decryptMemoryContent(
   payload: { nonce_b64: string; ciphertext_b64: string },
   aadParts: readonly string[],
 ): string {
+  if (
+    !payload ||
+    typeof payload.nonce_b64 !== 'string' ||
+    typeof payload.ciphertext_b64 !== 'string'
+  ) {
+    throw new MemoryContentIntegrityError(memoryId);
+  }
   const { aad } = aadFor(aadParts);
   const nonce = Buffer.from(payload.nonce_b64, 'base64');
+  if (nonce.length !== NONCE_LEN) throw new MemoryContentIntegrityError(memoryId);
   const blob = Buffer.from(payload.ciphertext_b64, 'base64');
   if (blob.length < 16) throw new MemoryContentIntegrityError(memoryId);
   const body = blob.subarray(0, blob.length - 16);

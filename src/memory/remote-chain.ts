@@ -21,11 +21,12 @@
  * the credential. Printed once here, never logged, never committed.
  * Bare /mcp/<label> is an enumerable doorplate and dies 404.
  */
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
+import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
 function argVal(name: string): string | undefined {
@@ -75,8 +76,9 @@ if (!tokens[label]) {
 const token = tokens[label];
 
 // dist-layout sibling resolution: this file compiles to dist/src/memory/remote-chain.js
-// and the http server is its neighbor — no repo-root computation survives packaging anyway
-const hereDir = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+// and the http server is its neighbor — use fileURLToPath so install paths with spaces
+// or non-ASCII characters (e.g. C:\Program Files\...) decode cleanly instead of %20
+const hereDir = path.dirname(fileURLToPath(import.meta.url));
 const serverPath = path.join(hereDir, 'mcp-http-server.js');
 if (!fs.existsSync(serverPath)) {
   fail(`build missing — run first: node node_modules/typescript/bin/tsc  (expected ${serverPath})`);
@@ -94,13 +96,26 @@ const preBin = (argVal('tunnel') ?? process.env.MNS_TUNNEL) === 'ngrok' ? null :
 // custom subdomains are paid-only (ERR_NGROK_313). ngrok as backend therefore means
 // "the operator dedicates their one free domain to mns, or pays".
 const tunnelSuffixArgs: string[] = preBin ? ['--allowed-host-suffix', 'trycloudflare.com'] : ['--allowed-host-suffix', 'ngrok-free.dev', '--allowed-host-suffix', 'ngrok-free.app', '--allowed-host-suffix', 'ngrok.io'];
+let activeTunnel: ChildProcess | null = null;
+let shuttingDown = false;
 const server = spawn(process.execPath, [serverPath, '--home', home, '--port', String(port), '--host', '127.0.0.1', '--token-file', tokenFile, ...tunnelSuffixArgs], {
   stdio: ['ignore', 'pipe', 'pipe'],
 });
+function shutdown(code: number): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try { activeTunnel?.kill('SIGTERM'); } catch { /* already exited */ }
+  try { server.kill('SIGTERM'); } catch { /* already exited */ }
+  process.exit(code);
+}
+process.on('SIGINT', () => shutdown(0));
+process.on('SIGTERM', () => shutdown(0));
 server.stderr.on('data', (d) => process.stderr.write(`[mcp-http] ${d}`));
 server.on('exit', (code) => {
-  console.error(`remote-chain: mns mcp-http exited (${code}) — chain down`);
-  process.exit(code ?? 1);
+  if (!shuttingDown) {
+    console.error(`remote-chain: mns mcp-http exited (${code}) — chain down`);
+  }
+  shutdown(code ?? 1);
 });
 
 async function waitReady(timeoutMs = 8000): Promise<void> {
@@ -202,6 +217,7 @@ const cfBin = tunnelChoice === 'ngrok' ? null : findBin('cloudflared');
 if (cfBin) {
   console.error('remote-chain: cloudflared found — opening zero-config quick tunnel (no account, no token; URL is random per restart — the connector URL re-pastes, that is the price of zero-config)');
   const tunnel = spawn(cfBin, ['tunnel', '--url', `http://127.0.0.1:${port}`, '--no-autoupdate'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  activeTunnel = tunnel;
   let urlPrinted = false;
   const onData = (d: Buffer) => {
     const m = /https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/.exec(String(d));
@@ -229,6 +245,7 @@ try {
 if (ngrokBin) {
   console.error('remote-chain: ngrok found — opening tunnel…');
   const tunnel = spawn(ngrokBin, ['http', String(port), '--log', 'stdout', '--log-format', 'json'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  activeTunnel = tunnel;
   let urlPrinted = false;
   const tryApi = async () => {
     try {

@@ -91,18 +91,23 @@ function createWindow() {
   mainWindow.on('closed', () => { mainWindow = null; });
 }
 
-function createTray() {
-  // tray icon — placeholder asset path; real icon ships with the installer
-  const iconPath = path.join(__dirname, 'ui', 'tray.png');
-  if (!fs.existsSync(iconPath)) return; // tray optional until assets land
-  tray = new Tray(iconPath);
-  tray.setToolTip('mns-console');
+function updateTrayMenu() {
+  if (!tray) return;
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开控制台', click: () => { if (mainWindow) mainWindow.show(); } },
     { label: chainRunning() ? '停止记忆服务' : '启动记忆服务', click: () => (chainRunning() ? stopChain() : startChain()) },
     { type: 'separator' },
     { label: '退出', click: () => { quitting = true; app.quit(); } },
   ]));
+}
+
+function createTray() {
+  // tray icon — placeholder asset path; real icon ships with the installer
+  const iconPath = path.join(__dirname, 'ui', 'tray.png');
+  if (!fs.existsSync(iconPath)) return; // tray optional until assets land
+  tray = new Tray(iconPath);
+  tray.setToolTip('mns-console');
+  updateTrayMenu();
   tray.on('click', () => { if (mainWindow) mainWindow.show(); });
 }
 
@@ -125,6 +130,7 @@ const RESTART_CAP = 4;
 function chainRunning() { return chainState.child !== null; }
 
 function broadcastChain() {
+  updateTrayMenu();
   if (!mainWindow) return;
   mainWindow.webContents.send('chain-status', chainStatusPayload());
 }
@@ -170,9 +176,13 @@ function readCapabilityUrl() {
   }
 }
 
-function startChain() {
+function startChain(manual = true) {
   if (chainState.child) return { ok: false, error: 'already running' };
-  if (chainState.restarts.length >= RESTART_CAP) {
+  const now = Date.now();
+  chainState.restarts = chainState.restarts.filter((t) => now - t < RESTART_WINDOW_MS);
+  if (manual) {
+    chainState.restarts = [];
+  } else if (chainState.restarts.length >= RESTART_CAP) {
     return { ok: false, error: 'crash-loop cap reached — service kept DOWN loudly; inspect the error before retrying (retry resets the counter)' };
   }
   if (!fs.existsSync(MNS_CLI)) return { ok: false, error: `missing ${MNS_CLI}` };
@@ -195,11 +205,13 @@ function startChain() {
   // without this handler the start button dies silently, which is the exact despair the
   // console exists to eliminate (GUI honesty contract: every failure reaches the surface)
   child.on('error', (err) => {
+    if (chainState.child !== child) return;
     chainState.child = null;
     chainState.lastError = 'spawn failed: ' + err.message + ' — check node runtime availability (MNS_NODE env or bundled runtime)';
     broadcastChain();
   });
   child.on('exit', (code) => {
+    if (chainState.child !== child) return;
     chainState.child = null;
     chainState.lastError = `chain exited code ${code}`;
     broadcastChain();
@@ -210,7 +222,7 @@ function startChain() {
         chainState.restarts.push(now);
         // backoff: 2s * count — never a tight respawn loop
         setTimeout(() => {
-          if (!chainState.intentionalStop && !chainState.child) startChain();
+          if (!chainState.intentionalStop && !chainState.child) startChain(false);
         }, 2000 * chainState.restarts.length);
       } else {
         // crash-loop loud surface: the service stays DOWN and the overview page says WHY —
@@ -248,9 +260,9 @@ ipcMain.handle('chain:status', () => chainStatusPayload());
 // contract. GUI passes verbs+args through untouched; zero re-implemented logic.
 function runSync(verb, extraArgs) {
   return new Promise((resolve) => {
-    const args = [cli.memorySync(), verb, '--home', homeDir(), ...extraArgs];
+    const args = [cli.memorySync(), String(verb), '--home', homeDir(), ...extraArgs.map(String)];
     execFile(resolveNode(), args, { timeout: 60000 }, (err, stdout, stderr) => {
-      resolve({ ok: !err, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), code: err && typeof err.code === 'number' ? err.code : 0 });
+      resolve({ ok: !err, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), code: err ? (typeof err.code === 'number' ? err.code : 1) : 0 });
     });
   });
 }
@@ -268,19 +280,19 @@ ipcMain.handle('dialog:pick-file', async () => {
 });
 ipcMain.handle('sync:run', (_e, verb, extraArgs) => runSync(verb, Array.isArray(extraArgs) ? extraArgs : []));
 ipcMain.handle('ingest:run', (_e, extraArgs) => new Promise((resolve) => {
-  const args = [cli.mnsIngest(), ...(Array.isArray(extraArgs) ? extraArgs : []), '--home', homeDir()];
+  const args = [cli.mnsIngest(), ...(Array.isArray(extraArgs) ? extraArgs.map(String) : []), '--home', homeDir()];
   execFile(resolveNode(), args, { timeout: 180000 }, (err, stdout, stderr) => {
-    resolve({ ok: !err, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), code: err && typeof err.code === 'number' ? err.code : 0 });
+    resolve({ ok: !err, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), code: err ? (typeof err.code === 'number' ? err.code : 1) : 0 });
   });
 }));
 ipcMain.handle('home:path', () => homeDir());
-ipcMain.handle('home:exists', () => fs.existsSync(homeDir()));
+ipcMain.handle('home:exists', () => fs.existsSync(path.join(homeDir(), 'device-identity', 'device-key.json')));
 ipcMain.handle('remote:initialized', () => fs.existsSync(path.join(homeDir(), 'delegate', 'remote-mcp-default-cert.json')));
 ipcMain.handle('delegate:initialized', () => fs.existsSync(path.join(homeDir(), 'delegate', 'delegate-cert.json')));
 ipcMain.handle('delegate:init', () => new Promise((resolve) => {
   const args = [cli.delegateInit(), '--home', homeDir()];
   execFile(resolveNode(), args, { timeout: 60000 }, (err, stdout, stderr) => {
-    resolve({ ok: !err, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), code: err && typeof err.code === 'number' ? err.code : 0 });
+    resolve({ ok: !err, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), code: err ? (typeof err.code === 'number' ? err.code : 1) : 0 });
   });
 }));
 
@@ -302,8 +314,9 @@ ipcMain.handle('bank:scan', async (_e, query) => {
   try {
     const { pathToFileURL } = require('node:url');
     const mod = await import(pathToFileURL(path.join(DIST, 'mcp-server.js')).href);
+    const bankMod = await import(pathToFileURL(path.join(DIST, 'bank.js')).href);
     const ctx = mod.openMemoryContext(homeDir());
-    const entries = ctx.bank.scan().filter((e) => !e.forgotten && !e.superseded);
+    const entries = bankMod.scanAcrossBanks(ctx.engine, ctx.scanSpaces, { view: 'projected' }).filter((e) => !e.forgotten && !e.superseded);
     const q = String(query ?? '').toLowerCase();
     const filtered = q ? entries.filter((e) => (e.content ?? '').toLowerCase().includes(q) || (e.tags ?? []).join(' ').toLowerCase().includes(q)) : entries;
     filtered.sort((a, b) => (b.importance ?? 0) - (a.importance ?? 0));

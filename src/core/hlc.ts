@@ -52,7 +52,14 @@ export class HybridLogicalClock {
   merge(remote: HlcTimestamp): HlcTimestamp {
     // Reject malformed remote input before it can poison local state: a single NaN or
     // Infinity wall_ms otherwise corrupts the clock irreversibly (see tick).
-    if (!remote || !Number.isFinite(remote.wall_ms) || !Number.isFinite(remote.counter) || typeof remote.node_id !== 'string' || !remote.node_id) {
+    if (
+      !remote ||
+      !Number.isFinite(remote.wall_ms) ||
+      !Number.isSafeInteger(remote.counter) ||
+      remote.counter < 0 ||
+      typeof remote.node_id !== 'string' ||
+      !remote.node_id
+    ) {
       throw new Error('HLC merge refuses a malformed or non-finite remote timestamp');
     }
     const wall = this.now();

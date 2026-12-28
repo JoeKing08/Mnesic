@@ -178,7 +178,10 @@ export class SessionRegistry {
         } catch { /* next sweep retries */ }
         continue;
       }
-      const youngest = Math.max(...lines.map((l) => l.at));
+      let youngest = -Infinity;
+      for (const l of lines) {
+        if (l.at > youngest) youngest = l.at;
+      }
       if (now - youngest > this.ttlMs) {
         try { fs.unlinkSync(file); reaped += 1; } catch { /* concurrent readers tolerate — unlink is atomic, they either saw it or not */ }
       }

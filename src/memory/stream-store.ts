@@ -120,6 +120,7 @@ export interface StreamIndexEntry {
 
 interface ScanIndexParse {
   mtimeMs: number;
+  size: number;
   entries: Map<string, StreamIndexEntry>;
   lastSize: Map<string, number>;
 }
@@ -161,11 +162,14 @@ export class StreamStore {
     // it is O(beacon-count) stats, which is the correct floor for correctness:
     // segments change without the index changing (append before index line lands).
     let mtimeMs = 0;
+    let indexSize = 0;
     try {
-      mtimeMs = fs.statSync(ip).mtimeMs;
+      const st = fs.statSync(ip);
+      mtimeMs = st.mtimeMs;
+      indexSize = st.size;
     } catch { return null; }
     let parsed = scanIndexParseCache.get(ip);
-    if (!parsed || parsed.mtimeMs !== mtimeMs) {
+    if (!parsed || parsed.mtimeMs !== mtimeMs || parsed.size !== indexSize) {
       let lines: string[];
       try {
         lines = fs.readFileSync(ip, 'utf8').split('\n').filter((l) => l.trim().length > 0);
@@ -198,7 +202,7 @@ export class StreamStore {
           }
         }
       } catch { return null; }
-      parsed = { mtimeMs, entries, lastSize };
+      parsed = { mtimeMs, size: indexSize, entries, lastSize };
       scanIndexParseCache.set(ip, parsed);
     }
     const { entries, lastSize } = parsed;
@@ -339,11 +343,13 @@ export class StreamStore {
     if (existing) {
       let sameBytes = false;
       try {
-        const key = this.createKey(existing.entry_id);
-        const dec = decryptMemoryContent(key, existing.entry_id, existing, ['stream-entry', existing.entry_id, existing.beacon]);
+        // read-only decrypt: NEVER call createKey() here — a shredded entry has no key on disk
+        // and calling createKey() would resurrect a random garbage key file for a dead entry!
+        const decObj = this.readVerbatim(existing);
+        const dec = JSON.stringify({ user_msg: decObj.user_msg, ...(decObj.ai_reply !== undefined ? { ai_reply: decObj.ai_reply } : {}) });
         const want = JSON.stringify({ user_msg: input.user_msg, ...(input.ai_reply !== undefined ? { ai_reply: input.ai_reply } : {}) });
         sameBytes = dec === want;
-      } catch { /* undecryptable — divergent by caution */ }
+      } catch { /* shredded or undecryptable — divergent by caution */ }
       if (sameBytes) return { entry: existing, outcome: 'replay' };
       // collision: preserve the loser's bytes whole in the collision segment — durable,
       // auditable, and NEVER in the distillation input of the victim conversation
@@ -365,7 +371,19 @@ export class StreamStore {
         consumed_at: null,
         ...enc,
       };
-      atomicAppendLine(this.segmentPath(collBeacon), JSON.stringify({ ...entry, collision_victim_entry: victim, collision_origin_beacon: input.beacon }));
+      const collSegFile = this.segmentPath(collBeacon);
+      atomicAppendLine(collSegFile, JSON.stringify({ ...entry, collision_victim_entry: victim, collision_origin_beacon: input.beacon }));
+      try {
+        const collSegBytes = fs.statSync(collSegFile).size;
+        this.appendIndexLine({
+          kind: 'entry', entry_id: entryId, beacon: collBeacon, turn_seq: input.turn_seq,
+          received_at: entry.received_at, verbatim: input.verbatim,
+          ...(input.event_hint ? { event_hint: input.event_hint } : {}),
+          ...(input.backfilled ? { backfilled: true } : {}),
+          ...(input.speaker ? { speaker: input.speaker } : {}),
+          seg_bytes: collSegBytes,
+        });
+      } catch { /* index append failure degrades to cold-path rebuild */ }
       return { entry, outcome: 'collision' };
     }
     return { entry: this.append(input), outcome: 'minted' };
@@ -542,27 +560,27 @@ export class StreamStore {
     const wanted = new Set(entryIds);
     const lines = fs.readFileSync(file, 'utf8').split('\n');
     const now = new Date().toISOString();
-    let hit = 0;
+    const markedIds: string[] = [];
     const rewritten = lines.map((l) => {
       if (!l.trim()) return l;
       const e = JSON.parse(l) as StreamEntry;
       if (wanted.has(e.entry_id) && e.consumed_at === null) {
-        hit++;
+        markedIds.push(e.entry_id);
         return JSON.stringify({ ...e, consumed_at: now });
       }
       return l;
     });
-    if (hit === 0) return 0;
+    if (markedIds.length === 0) return 0;
     const tmp = `${file}.tmp-${process.pid}`;
     fs.writeFileSync(tmp, rewritten.join('\n'), { mode: 0o600 });
     fs.renameSync(tmp, file);
     const segBytes = fs.statSync(file).size;
-    for (const id of entryIds) {
+    for (const id of markedIds) {
       try {
         this.appendIndexLine({ kind: 'consumed', entry_id: id, beacon, consumed_at: now, seg_bytes: segBytes });
       } catch { /* projection failure — cold rebuild covers it */ }
     }
-    return hit;
+    return markedIds.length;
   }
 }
 

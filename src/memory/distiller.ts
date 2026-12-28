@@ -24,6 +24,7 @@ import { sha256Hex } from '../core/canonical.js';
 import { rankForInput, tokenize } from './retrieval.js';
 import { SlidingWindowRedactor } from '../profile/local-offline/redaction.js';
 import {
+  CanonicalEvent,
   CanonicalEventStream,
   CommittedBeaconRecord,
   EvidenceAnchor,
@@ -171,9 +172,12 @@ async function callExtractionEndpoint(
     if (!text) return { status: 'empty', candidates: [] };
     const jsonText = text.startsWith('[') ? text : (text.match(/\[[\s\S]*\]/)?.[0] ?? '');
     if (!jsonText) return { status: 'parse_error', candidates: [] };
-    const parsed = JSON.parse(jsonText) as Array<Partial<DistilledCandidate>>;
+    const parsed = JSON.parse(jsonText) as unknown;
+    if (!Array.isArray(parsed)) return { status: 'parse_error', candidates: [] };
     const candidates: DistilledCandidate[] = [];
-    for (const c of parsed) {
+    for (const rawItem of parsed) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const c = rawItem as Partial<DistilledCandidate>;
       // close actions carry no content — they name a target to invalidate; everything else needs text
       const isClose = (c as { action?: unknown }).action === 'close';
       if ((!isClose || typeof c.content === 'string') && (typeof c.content !== 'string' || c.content.trim().length < 8)) continue;
@@ -505,11 +509,19 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
         // the facts sit side by side, merge remains the operator ceremony's power.
         const dupTier = (dup as { trust_tier?: string }).trust_tier;
         const dupChannelClass = (options.delegation as { cert?: { scope?: { channel_class?: string } } } | undefined)?.cert?.scope?.channel_class;
+        const ADD_VOLUME_CAP = 20;
+        const safeImportance = Number.isFinite(c.importance)
+          ? Math.max(0, Math.min(Math.round(c.importance), importanceCap))
+          : Math.min(400, importanceCap);
         if (dup.importance > 500 || !mutationAllowedByChannel(dupTier, dupChannelClass)) {
+          if (result.written.length >= ADD_VOLUME_CAP) {
+            result.rejected.push({ content: c.content.slice(0, 60), reason: `add volume cap ${ADD_VOLUME_CAP}/session exceeded (dup-coexist) — overflow held for human review` });
+            continue;
+          }
           const w = bank.write({
             content: c.content,
             category: c.category,
-            importance: Math.min(c.importance, importanceCap),
+            importance: safeImportance,
             tags: [...c.tags, 'distilled', 'dup-coexist', ...(options.originTags ?? [])],
             ...(c.entities ? { entities: c.entities } : {}),
             ...(options.delegation ? { delegation: options.delegation } : {}),
@@ -547,7 +559,10 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
         result.rejected.push({ content: c.content.slice(0, 60), reason: `add volume cap ${ADD_VOLUME_CAP}/session exceeded — cultivation shape vs distillation shape is separable by magnitude; overflow held for human review` });
         continue;
       }
-      const w = bank.write({ content: c.content, category: c.category, importance: Math.min(c.importance, importanceCap), tags: [...c.tags, 'distilled', ...(options.originTags ?? [])], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}), ...(options.memoryIdSeed ? { memory_id: deterministicMemoryId(options.memoryIdSeed, candidateIndex) } : {}) });
+      const safeImportance = Number.isFinite(c.importance)
+        ? Math.max(0, Math.min(Math.round(c.importance), importanceCap))
+        : Math.min(400, importanceCap);
+      const w = bank.write({ content: c.content, category: c.category, importance: safeImportance, tags: [...c.tags, 'distilled', ...(options.originTags ?? [])], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}), ...(options.memoryIdSeed ? { memory_id: deterministicMemoryId(options.memoryIdSeed, candidateIndex) } : {}) });
       result.written.push(w.memory_id);
     } catch (err) {
       result.rejected.push({ content: c.content.slice(0, 60), reason: err instanceof Error ? err.message : String(err) });
@@ -563,21 +578,22 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
  */
 export function transcriptFromHookPayload(rawStdin: string, tailLines = 80): string | null {
   try {
-    const payload = JSON.parse(rawStdin) as { transcript_path?: string };
-    if (!payload.transcript_path) return null;
+    const payload = JSON.parse(rawStdin) as { transcript_path?: unknown } | null;
+    if (!payload || typeof payload.transcript_path !== 'string' || !payload.transcript_path.trim()) return null;
     if (!fs.existsSync(payload.transcript_path)) return null;
     // huge-transcript guard (r4 self-scan): transcripts are append-only logs that can grow
     // unbounded over a long session — reading the whole file to slice the tail is a memory
     // blowout in a hook process. Only the last chunk is ever relevant; read bounded bytes.
     const TAIL_READ_BYTES = 2 * 1024 * 1024;
     const stat = fs.statSync(payload.transcript_path);
+    if (!stat.isFile()) return null;
     let raw: string;
     if (stat.size > TAIL_READ_BYTES) {
       const fd = fs.openSync(payload.transcript_path, 'r');
       try {
         const buf = Buffer.alloc(TAIL_READ_BYTES);
-        fs.readSync(fd, buf, 0, TAIL_READ_BYTES, stat.size - TAIL_READ_BYTES);
-        raw = buf.toString('utf8');
+        const bytesRead = fs.readSync(fd, buf, 0, TAIL_READ_BYTES, stat.size - TAIL_READ_BYTES);
+        raw = buf.subarray(0, bytesRead).toString('utf8');
       } finally {
         fs.closeSync(fd);
       }
@@ -616,6 +632,7 @@ export async function distillEventStream(
     readonly requireEvidenceAnchor?: boolean;
     readonly maxProposalWindow?: number;
     readonly committedBeacons?: ReadonlyMap<string, CommittedBeaconRecord>;
+    readonly priorContextEvents?: readonly CanonicalEvent[];
   } = {},
 ): Promise<DistillResult> {
   const effectiveStream = options.committedBeacons
@@ -646,6 +663,7 @@ export async function distillEventStream(
       ? (candidate) => verifyEvidenceAnchor(candidate, effectiveStream.events, {
         maxProposalWindow: options.maxProposalWindow,
         allowUnknownActor: effectiveStream.source === 'plain-text',
+        priorContextEvents: options.priorContextEvents,
       })
       : undefined,
   });

@@ -77,3 +77,37 @@ test('G1-G4 gui probes', async () => {
     srv.close();
   }
 });
+
+test('xiaob-r3-GUI1: token prefix spoofing returns 404 and GUI scans multiple spaces', async () => {
+  const { MemoryBank } = await import('../src/memory/bank.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-r3-'));
+  const prevBanks = process.env.MNS_MEMORY_BANKS;
+  process.env.MNS_MEMORY_BANKS = 'bank,work';
+  const ctx = openMemoryContext(home);
+  const workBank = new MemoryBank(ctx.engine, { spaceId: 'work' });
+  ctx.bank.write({ content: 'default space fact', importance: 400, category: 'fact' } as never);
+  workBank.write({ content: 'secondary work space fact', importance: 600, category: 'fact' } as never);
+
+  const captured: string[] = [];
+  const orig = console.log;
+  console.log = (...a: unknown[]) => captured.push(String(a[0]));
+  const srv = serveMemoryGui(home, 0);
+  await new Promise((r) => setTimeout(r, 300));
+  console.log = orig;
+  const port = (srv.address() as { port: number }).port;
+  const token = extractToken(captured);
+  try {
+    const spoof = await fetch(`http://127.0.0.1:${port}/${token}extra/`);
+    assert.equal(spoof.status, 404, 'token prefix spoofing must 404');
+    const res = await fetch(`http://127.0.0.1:${port}/${token}/`);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.ok(html.includes('default space fact'), 'default space rendered');
+    assert.ok(html.includes('secondary work space fact'), 'secondary space rendered via scanAcrossBanks');
+  } finally {
+    if (prevBanks === undefined) delete process.env.MNS_MEMORY_BANKS;
+    else process.env.MNS_MEMORY_BANKS = prevBanks;
+    srv.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

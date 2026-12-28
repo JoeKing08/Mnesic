@@ -46,15 +46,73 @@ function isPrivateIpv4(ip: string): boolean {
   return false;
 }
 
-function isPrivateIpv6(ip: string): boolean {
-  const lower = ip.toLowerCase().replace(/^\[|\]$/g, '');
-  if (lower === '::1' || lower === '::') return true;
-  if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // ULA fc00::/7
-  if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) return true; // link-local
-  if (lower.startsWith('::ffff:')) {
-    const v4 = lower.slice('::ffff:'.length);
-    if (net.isIPv4(v4)) return isPrivateIpv4(v4);
+function parseIpv6Hextets(ip: string): number[] | null {
+  const cleaned = ip.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0] ?? '';
+  if (!cleaned) return null;
+  const dblIdx = cleaned.indexOf('::');
+  if (dblIdx !== -1 && cleaned.indexOf('::', dblIdx + 2) !== -1) return null;
+
+  const parseSide = (side: string, allowIpv4Tail: boolean): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(':');
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]!;
+      if (allowIpv4Tail && i === tokens.length - 1 && tok.includes('.')) {
+        const octets = tok.split('.').map((p) => Number(p));
+        if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+        out.push((octets[0]! << 8) | octets[1]!, (octets[2]! << 8) | octets[3]!);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        out.push(Number.parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+
+  if (dblIdx === -1) {
+    const all = parseSide(cleaned, true);
+    return all && all.length === 8 ? all : null;
   }
+  const left = parseSide(cleaned.slice(0, dblIdx), false);
+  const right = parseSide(cleaned.slice(dblIdx + 2), true);
+  if (!left || !right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function isPrivateIpv6(ip: string): boolean {
+  const h = parseIpv6Hextets(ip);
+  if (!h) return true; // fail-closed on unparseable IPv6
+  const allZero = h.every((v) => v === 0);
+  if (allZero) return true; // ::
+  // ::1 loopback
+  if (h.slice(0, 7).every((v) => v === 0) && h[7] === 1) return true;
+  // IPv4-mapped (::ffff:0:0/96) — covers both ::ffff:127.0.0.1 and WHATWG-normalized ::ffff:7f00:1
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+    const v4 = `${h[6]! >> 8}.${h[6]! & 0xff}.${h[7]! >> 8}.${h[7]! & 0xff}`;
+    return isPrivateIpv4(v4);
+  }
+  // Deprecated IPv4-compatible (::/96)
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    const v4 = `${h[6]! >> 8}.${h[6]! & 0xff}.${h[7]! >> 8}.${h[7]! & 0xff}`;
+    return isPrivateIpv4(v4);
+  }
+  // NAT64 well-known prefix (64:ff9b::/96) & local-use (64:ff9b:1::/48)
+  if (h[0] === 0x0064 && h[1] === 0xff9b) {
+    if (h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+      const v4 = `${h[6]! >> 8}.${h[6]! & 0xff}.${h[7]! >> 8}.${h[7]! & 0xff}`;
+      return isPrivateIpv4(v4);
+    }
+    if (h[2] === 1) return true;
+  }
+  if ((h[0]! & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
+  if ((h[0]! & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
+  if ((h[0]! & 0xffc0) === 0xfec0) return true; // deprecated site-local fec0::/10
+  if ((h[0]! & 0xff00) === 0xff00) return true; // multicast ff00::/8
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true; // discard-only 100::/64
+  if (h[0] === 0x2001 && h[1] === 0x0db8) return true; // documentation 2001:db8::/32
   return false;
 }
 
@@ -214,11 +272,11 @@ export function decodeHtmlEntities(input: string): string {
   return input.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (full, ent: string) => {
     if (ent.startsWith('#x') || ent.startsWith('#X')) {
       const code = Number.parseInt(ent.slice(2), 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : full;
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full;
     }
     if (ent.startsWith('#')) {
       const code = Number.parseInt(ent.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : full;
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full;
     }
     return NAMED_ENTITIES[ent.toLowerCase()] ?? full;
   });
@@ -676,7 +734,7 @@ export function extractFromSqlite(
 ): { stream: CanonicalEventStream; leafPool: string[] } {
   const safeSql = assertSafeReadOnlySelect(options.query);
   const maxRows = Math.max(1, Math.min(options.maxRows ?? 5000, 50000));
-  const boundedSql = /\blimit\s+\d+/i.test(safeSql) ? safeSql : `${safeSql} LIMIT ${maxRows}`;
+  const boundedSql = `SELECT * FROM (${safeSql}) LIMIT ${maxRows}`;
   const stat = fs.statSync(dbPath);
   const sourceHash = sha256Hex(`${path.resolve(dbPath)}:${stat.size}:${stat.mtimeMs}`);
   const sessionId = options.sessionId ?? `sqlite_${sourceHash.slice(0, 16)}`;

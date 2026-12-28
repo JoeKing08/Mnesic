@@ -71,6 +71,26 @@ export function assessTierDelivery(
   capabilities: ProfileTierCapabilities,
 ): TierDivergence[] {
   if (!tiers) return [];
+  // xiaob-r8: reject unrecognized tier enum values fail-closed (previously an unknown
+  // string looked up `undefined`, making both `>` and `<` false and silently returning []).
+  if (!Object.prototype.hasOwnProperty.call(ATTESTATION_DELIVERY_STRENGTH, tiers.attestation)) {
+    throw new Error(`record type ${typeName} declares unrecognized attestation tier ${JSON.stringify(tiers.attestation)}`);
+  }
+  if (!Object.prototype.hasOwnProperty.call(ATTESTATION_DELIVERY_STRENGTH, capabilities.attestation)) {
+    throw new Error(`hosting profile declares unrecognized attestation capability ${JSON.stringify(capabilities.attestation)}`);
+  }
+  if (!Object.prototype.hasOwnProperty.call(CONFLICT_EVIDENCE_DELIVERY_STRENGTH, tiers.conflict_evidence)) {
+    throw new Error(`record type ${typeName} declares unrecognized conflict_evidence tier ${JSON.stringify(tiers.conflict_evidence)}`);
+  }
+  if (!Object.prototype.hasOwnProperty.call(CONFLICT_EVIDENCE_DELIVERY_STRENGTH, capabilities.conflict_evidence)) {
+    throw new Error(`hosting profile declares unrecognized conflict_evidence capability ${JSON.stringify(capabilities.conflict_evidence)}`);
+  }
+  if (!Object.prototype.hasOwnProperty.call(DURABILITY_DELIVERY_STRENGTH, tiers.durability)) {
+    throw new Error(`record type ${typeName} declares unrecognized durability tier ${JSON.stringify(tiers.durability)}`);
+  }
+  if (!Object.prototype.hasOwnProperty.call(DURABILITY_DELIVERY_STRENGTH, capabilities.durability)) {
+    throw new Error(`hosting profile declares unrecognized durability capability ${JSON.stringify(capabilities.durability)}`);
+  }
   if (ATTESTATION_DELIVERY_STRENGTH[tiers.attestation] > ATTESTATION_DELIVERY_STRENGTH[capabilities.attestation]) {
     throw new Error(
       `record type ${typeName} declares attestation:${tiers.attestation} but the hosting profile can only deliver attestation:${capabilities.attestation}; ` +

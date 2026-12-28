@@ -93,6 +93,8 @@ export function startRelayServer(
   // per-PUT full-tree walks were a DoS amplifier (vandal small-file floods made each
   // quota check pricier). initialized once by scan, exact thereafter (event-loop race-free).
   const byteLedger = new Map<string, { data: number; ack: number }>();
+  const fileChannel = new Map<string, 'ack' | 'data'>();
+  const channelKey = (dev: string, relName: string): string => `${dev}/${relName.split(path.sep).join('/')}`;
   const ledgerOf = (dev: string): { data: number; ack: number } => {
     let l = byteLedger.get(dev);
     if (!l) { l = { data: 0, ack: 0 }; byteLedger.set(dev, l); }
@@ -151,10 +153,14 @@ export function startRelayServer(
               continue;
             }
             if (!e.name.includes('.tmp-') && now - st.mtimeMs > ttlMs) {
+              const rel = path.relative(mailboxDir(homeDir, dev), p);
+              const k = channelKey(dev, rel);
+              const ch = fileChannel.get(k) ?? 'data';
               const l = ledgerOf(dev);
-              l.data = Math.max(0, l.data - st.size);
+              l[ch] = Math.max(0, l[ch] - st.size);
+              fileChannel.delete(k);
               fs.unlinkSync(p);
-              log(`mns-relay: TTL expired ${dev}/${path.relative(mailboxDir(homeDir, dev), p)} — undelivered mail reaped (sender retention holds the bytes; losslessness is not ours to break)`);
+              log(`mns-relay: TTL expired ${dev}/${rel} — undelivered mail reaped (sender retention holds the bytes; losslessness is not ours to break)`);
             }
           } catch { /* next sweep */ }
         }
@@ -227,7 +233,7 @@ export function startRelayServer(
         if (!asDevice) return fail('unknown token — destroyed at header arrival, never after payload buffering');
         state.header._authed = asDevice;
         const need = state.header.op === 'put' ? Number(state.header.size ?? -1) : 0;
-        if (state.header.op === 'put' && (need < 0 || need > PAYLOAD_CAP)) return fail(`payload size invalid/capped ${need}`);
+        if (state.header.op === 'put' && (!Number.isFinite(need) || need < 0 || need > PAYLOAD_CAP)) return fail(`payload size invalid/capped ${need}`);
         state.header._need = need;
       }
       const need = Number(state.header._need ?? 0);
@@ -251,31 +257,36 @@ export function startRelayServer(
         if (!filename.startsWith(asDevice + '/')) return fail(`filename must carry the sender's own prefix (${asDevice}/…) — cross-sender overwrite is refused at the door`);
         const channel = channelOf(filename, h.channel);
         const l = ledgerOf(target);
-        if (channel === 'data' && l.data + payload.length > quotaBytes) {
+        const dest = path.join(mailboxDir(homeDir, target), filename);
+        const k = channelKey(target, filename);
+        // compute prior size/channel BEFORE quota check so idempotent same-filename
+        // overwrites (at-least-once retries) are charged only their net delta
+        let prior = 0;
+        let priorCh: 'ack' | 'data' = 'data';
+        try {
+          prior = fs.statSync(dest).size;
+          priorCh = fileChannel.get(k) ?? 'data';
+        } catch { /* no prior */ }
+        const projectedData = l.data - (priorCh === 'data' ? prior : 0) + (channel === 'data' ? payload.length : 0);
+        const projectedAck = l.ack - (priorCh === 'ack' ? prior : 0) + (channel === 'ack' ? payload.length : 0);
+        if (channel === 'data' && projectedData > quotaBytes) {
           respond(sock, { ok: false, error: 'mailbox-quota-full', quota_full: true });
           log(`mns-relay: PUT refused for ${target} — data quota full (${(l.data / 1048576).toFixed(1)}MB/${(quotaBytes / 1048576).toFixed(0)}MB); sender retention keeps the bytes, refusal is the honest shape`);
           return;
         }
-        if (channel === 'ack' && l.ack + payload.length > ackCapBytes) {
+        if (channel === 'ack' && projectedAck > ackCapBytes) {
           respond(sock, { ok: false, error: 'ack-cap-full', quota_full: true });
           log(`mns-relay: ACK-channel PUT refused for ${target} — ack cap full; vandalism-grade not loss-grade (sender retention stands)`);
           return;
         }
-        const dest = path.join(mailboxDir(homeDir, target), filename);
         try {
           fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-          // replacement accounting: an overwrite retires the prior bytes before adding new.
-          // xiaoc closing bookkeeping(1): the prior bytes' channel is unknowable once mixed —
-          // rather than mis-charging forever, same-filename overwrites always retire through
-          // the DATA ledger (the fail-safe direction: never undercount) — documented imprecision
-          try {
-            const prior = fs.statSync(dest).size;
-            l.data = Math.max(0, l.data - prior);
-          } catch { /* no prior */ }
           const tmp = dest + '.tmp-' + crypto.randomBytes(4).toString('hex');
           fs.writeFileSync(tmp, payload, { mode: 0o600 });
           fs.renameSync(tmp, dest); // atomic publication — listers never see half a write
+          if (prior > 0) l[priorCh] = Math.max(0, l[priorCh] - prior);
           l[channel] += payload.length;
+          fileChannel.set(k, channel);
           respond(sock, { ok: true });
           log(`mns-relay: put ${asDevice} -> ${target}/${filename} (${payload.length}B, channel=${channel})`);
         } catch (e) {
@@ -324,10 +335,13 @@ export function startRelayServer(
         const filename = String(h.filename ?? '');
         if (!safeName(filename)) return fail('filename refuses traversal shapes');
         const fp = path.join(mailboxDir(homeDir, device), filename);
+        const k = channelKey(device, filename);
         try {
           const st = fs.statSync(fp);
+          const ch = fileChannel.get(k) ?? 'data';
           const l = ledgerOf(device);
-          l.data = Math.max(0, l.data - st.size);
+          l[ch] = Math.max(0, l[ch] - st.size);
+          fileChannel.delete(k);
           fs.unlinkSync(fp);
           log(`mns-relay: ack-delete ${device}/${filename} — receiver ingest evidence consumed the mail`);
         } catch { /* already gone — ack is idempotent */ }

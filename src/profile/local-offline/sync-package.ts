@@ -122,12 +122,34 @@ function listFiles(root: string): string[] {
 function validateManifestShape(manifest: unknown): manifest is SyncPackageManifest {
   if (!manifest || typeof manifest !== 'object') return false;
   const m = manifest as SyncPackageManifest;
-  return m.schema_version === 'mnesic.syncpkg.1' &&
-    typeof m.package_id === 'string' && typeof m.namespace_id === 'string' && typeof m.space_id === 'string' &&
-    typeof m.created_by_device_id === 'string' && typeof m.created_at === 'string' &&
-    typeof m.source_format_fingerprint === 'string' && Array.isArray(m.artifact_entries) &&
-    Array.isArray(m.included_txn_ids) && Array.isArray(m.excluded) && Array.isArray(m.trust_evidence_refs) &&
-    typeof m.closure_sha256 === 'string';
+  if (
+    m.schema_version !== 'mnesic.syncpkg.1' ||
+    typeof m.package_id !== 'string' || typeof m.namespace_id !== 'string' || typeof m.space_id !== 'string' ||
+    typeof m.created_by_device_id !== 'string' || typeof m.created_at !== 'string' ||
+    typeof m.source_format_fingerprint !== 'string' || !Array.isArray(m.artifact_entries) ||
+    !Array.isArray(m.included_txn_ids) || !Array.isArray(m.excluded) || !Array.isArray(m.trust_evidence_refs) ||
+    typeof m.closure_sha256 !== 'string'
+  ) {
+    return false;
+  }
+  if (m.unattested_observation_records !== undefined) {
+    if (!Array.isArray(m.unattested_observation_records)) return false;
+    for (const ref of m.unattested_observation_records) {
+      if (
+        !ref ||
+        typeof ref !== 'object' ||
+        typeof ref.record_id !== 'string' ||
+        ref.record_id.length === 0 ||
+        typeof ref.type !== 'string' ||
+        ref.type.length === 0 ||
+        typeof ref.content_sha256 !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(ref.content_sha256)
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 /** Export a finalized, closure-verified canonical artifact set as an atomic offline sync package directory. */
@@ -658,25 +680,45 @@ function importSyncPackageInner(
           } catch { /* ignore malformed ledger lines */ }
         }
       }
-      // round-5 xiaoc MEDIUM-2: first-pin-wins without conflict detection let a hostile source
-      // squat a record_id with a loose annotation and silently bar the honest precise pin forever.
-      // Records are immutable — same record_id MUST carry the same content hash; a mismatch is
-      // corruption or active interference, never a legitimate shape, so the import fails closed.
+      // round-5 xiaoc MEDIUM-2 + xiaob-r6: detect both cross-import AND intra-package
+      // record_id pin conflicts (same record_id with differing content_sha256) fail-closed,
+      // and deduplicate identical intra-package entries before appending to the ledger.
+      const seenInBatch = new Map<string, string>();
+      const additions: UnattestedObservationRef[] = [];
       for (const ref of refs) {
-        const pinnedHash = existing.get(ref.record_id);
-        if (pinnedHash !== undefined && pinnedHash !== ref.content_sha256) {
-          return {
-            ...baseReport,
-            package_id: manifest.package_id,
-            status: 'import_invalid',
-            errors: [
-              ...baseReport.errors,
-              `pin conflict on ${ref.record_id}: ledger pins content_sha256 ${pinnedHash.slice(0, 12)} but package pins ${ref.content_sha256.slice(0, 12)} — records are immutable, same id with different content is corruption or interference; refusing the whole import fail-closed`,
-            ],
-          };
+        const prevInBatch = seenInBatch.get(ref.record_id);
+        if (prevInBatch !== undefined) {
+          if (prevInBatch !== ref.content_sha256) {
+            return {
+              ...baseReport,
+              package_id: manifest.package_id,
+              status: 'import_invalid',
+              errors: [
+                ...baseReport.errors,
+                `intra-package pin conflict on ${ref.record_id}: package pins conflicting content_sha256 ${prevInBatch.slice(0, 12)} vs ${ref.content_sha256.slice(0, 12)} — refusing the whole import fail-closed`,
+              ],
+            };
+          }
+          continue;
         }
+        seenInBatch.set(ref.record_id, ref.content_sha256);
+        const pinnedHash = existing.get(ref.record_id);
+        if (pinnedHash !== undefined) {
+          if (pinnedHash !== ref.content_sha256) {
+            return {
+              ...baseReport,
+              package_id: manifest.package_id,
+              status: 'import_invalid',
+              errors: [
+                ...baseReport.errors,
+                `pin conflict on ${ref.record_id}: ledger pins content_sha256 ${pinnedHash.slice(0, 12)} but package pins ${ref.content_sha256.slice(0, 12)} — records are immutable, same id with different content is corruption or interference; refusing the whole import fail-closed`,
+              ],
+            };
+          }
+          continue;
+        }
+        additions.push(ref);
       }
-      const additions = refs.filter((r) => !existing.has(r.record_id));
       if (additions.length > 0) {
         const content = [...existingLines, ...additions.map((r) => JSON.stringify(r))].join('\n') + '\n';
         const tmpPath = path.join(metaDir, `.pin-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`);
@@ -777,7 +819,7 @@ function importSyncPackageInner(
             if (!shard?.relative_path) continue;
             const fileName = shard.relative_path.split('/').pop() ?? '';
             if (!SEGMENT_FILE_RE.test(fileName)) continue;
-            if (typeof shard.byte_offset !== 'number' || typeof shard.byte_length !== 'number' || typeof shard.range_sha256 !== 'string') continue;
+            if (typeof shard.byte_offset !== 'number' || !Number.isSafeInteger(shard.byte_offset) || typeof shard.byte_length !== 'number' || !Number.isSafeInteger(shard.byte_length) || typeof shard.range_sha256 !== 'string') continue;
             const segPkgEntry = manifest.artifact_entries.find((e) => e.path === shard.relative_path);
             if (!segPkgEntry) continue;
             const segBytes = fs.readFileSync(path.join(packageDir, ...shard.relative_path.split('/')));

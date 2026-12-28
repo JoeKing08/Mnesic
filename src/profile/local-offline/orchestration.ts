@@ -76,9 +76,9 @@ export function unionRegistry(config: FederationConfig): string[] {
   return [...out].sort();
 }
 
-/** per-bank scan root — banks live under the home's namespace tree */
+/** per-bank scan root — external registry placement wins, in-home default otherwise */
 function bankRoot(homeDir: string, bank: string): string {
-  return path.join(homeDir, 'namespaces', 'memory', 'spaces', bank);
+  return loadSpaceLocations(homeDir)[bank] ?? path.join(homeDir, 'namespaces', 'memory', 'spaces', bank);
 }
 
 /** enumerate local banks — federation scope is the intersection of what exists

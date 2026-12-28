@@ -80,13 +80,32 @@ export function prekeyPoolSize(homeDir: string): number {
   }
 }
 
+function isSafeDeviceId(id: string): boolean {
+  return typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id);
+}
+
 /** consumed-ledger entries — receiver-side final arbitration memory */
 export function loadConsumed(homeDir: string): Array<{ prekey_id: string; wrap_memory_id: string; consumed_at: string }> {
+  let raw: string;
   try {
-    return fs.readFileSync(consumedPath(homeDir), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    raw = fs.readFileSync(consumedPath(homeDir), 'utf8');
   } catch {
     return [];
   }
+  const out: Array<{ prekey_id: string; wrap_memory_id: string; consumed_at: string }> = [];
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line) as { prekey_id?: unknown; wrap_memory_id?: unknown; consumed_at?: unknown };
+      if (typeof parsed.prekey_id === 'string' && typeof parsed.wrap_memory_id === 'string' && typeof parsed.consumed_at === 'string') {
+        out.push({ prekey_id: parsed.prekey_id, wrap_memory_id: parsed.wrap_memory_id, consumed_at: parsed.consumed_at });
+      }
+    } catch {
+      // single corrupted/truncated trailing line must NEVER wipe the rest of the consumed ledger
+      console.error('prekey-store: skipped malformed line in consumed.jsonl (preserving prior arbitration records)');
+    }
+  }
+  return out;
 }
 
 /**
@@ -160,6 +179,7 @@ export function publishBundle(homeDir: string, identity: LocalDeviceIdentity): P
 
 /** load + verify a peer's replicated bundle — signature pinned to trusted device keys, forgery refuses */
 export function loadPeerBundle(homeDir: string, peerDeviceId: string): PrekeyBundle | null {
+  if (!isSafeDeviceId(peerDeviceId)) return null;
   const fp = path.join(homeDir, 'keywrap', `prekey-bundle.${peerDeviceId}.bundle.json`);
   let bundle: PrekeyBundle;
   try {
@@ -181,6 +201,7 @@ export function loadPeerBundle(homeDir: string, peerDeviceId: string): PrekeyBun
 
 /** sender-side ledger of prekeys this device has already consumed from a peer's pool */
 function loadUsedByMe(homeDir: string, peerDeviceId: string): Set<string> {
+  if (!isSafeDeviceId(peerDeviceId)) return new Set();
   try {
     return new Set(fs.readFileSync(path.join(usedDir(homeDir), `${peerDeviceId}.jsonl`), 'utf8').split('\n').filter(Boolean));
   } catch {
@@ -189,6 +210,7 @@ function loadUsedByMe(homeDir: string, peerDeviceId: string): Set<string> {
 }
 
 export function markPrekeyUsed(homeDir: string, peerDeviceId: string, prekeyId: string): void {
+  if (!isSafeDeviceId(peerDeviceId)) return;
   ensureDirs(homeDir);
   // birth-cert: replication=never-replicated (device-local sender prekey-selection cache); closure=bounded by peer prekey bundle rotation (receiver consumed-ledger arbitrates collisions); ignition=sender ECIES keywrap (markPrekeyUsed)
   fs.appendFileSync(path.join(usedDir(homeDir), `${peerDeviceId}.jsonl`), prekeyId + '\n', { mode: 0o600 });
@@ -234,6 +256,8 @@ export function selectPrekey(homeDir: string, peerDeviceId: string, senderDevice
  */
 function seenPath(homeDir: string): string { return path.join(storeDir(homeDir), 'bundles-seen.jsonl'); }
 export function markBundleSeen(homeDir: string, peerDeviceId: string): void {
+  if (!isSafeDeviceId(peerDeviceId)) return;
+  if (bundleSeenBefore(homeDir, peerDeviceId)) return;
   ensureDirs(homeDir);
   fs.appendFileSync(seenPath(homeDir), JSON.stringify({ peer: peerDeviceId, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
 }

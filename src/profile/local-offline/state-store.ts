@@ -673,7 +673,7 @@ export class StateStore {
     for (const bucket of groups.values()) {
       const semanticKeys = new Set(
         bucket.map((row) =>
-          canonicalJson([row.certificate_sha256, row.outcome, row.value_canonical_sha256]),
+          canonicalJson([row.resource_id, row.certificate_sha256, row.outcome, row.value_canonical_sha256]),
         ),
       );
       if (semanticKeys.size <= 1) continue;

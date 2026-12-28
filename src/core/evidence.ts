@@ -89,6 +89,10 @@ export function assessRecordEvidence(
   coverage?: BatchCoverage,
 ): EvidenceAssessment {
   const base = assessEvidence(tiers);
+  // xiaoc-r9: never upgrade unevaluable ('unknown') or 'ephemeral' records via batch
+  // coverage — stripping the epoch reason from an 'unknown' base previously fell through
+  // to 'degraded', silently promoting invalid tier declarations above 'unknown'.
+  if (base.grade === 'unknown' || base.grade === 'ephemeral') return base;
   if (!tiers || tiers.attestation !== 'epoch_batch' || !coverage?.covered) return base;
   const epochReason = 'attestation: epoch_batch — intermediate states not yet covered by an epoch certificate are non-final';
   const reasons = base.reasons.filter((r) => r !== epochReason);

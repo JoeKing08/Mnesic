@@ -32,6 +32,7 @@ interface RelocateIntent {
   reason: string;
   phase: 'copying' | 'tombstoning' | 'done';
   revisions_total: number;
+  relocated_up_to_revision?: number;
   origin_trust_tier?: string;
   started_at: string;
   updated_at: string;
@@ -129,6 +130,10 @@ function executeIntent(engine: LocalOfflineEngine, intent: RelocateIntent): Relo
       .filter((e) => e.memory_id === intent.memory_id)
       .sort((a, b) => a.revision - b.revision);
     if (targetEntries.length === 0) {
+      // persist open intent right before the first mutating write so pre-mutation
+      // refusals (same space / absent / source conflict / RELOCATE-CONFLICT) never
+      // leave a permanently-stuck intent in relocate-ledger.jsonl
+      upsert(homeDir, intent);
       // endorsements travel with the chain (delegation verification in target needs them —
       // byte-copy verbatim, same evidence-preservation shape as the chain itself)
       const endors = source.relocationEndorsementsExport(intent.memory_id);
@@ -160,7 +165,8 @@ function executeIntent(engine: LocalOfflineEngine, intent: RelocateIntent): Relo
       if (divergent) {
         throw new Error(`RELOCATE-CONFLICT: target space '${intent.to_space}' already holds ${intent.memory_id} with DIVERGENT content — merging two independently-evolved chains would be historiography, not storage. operator reconciles per-item (memory_resolve_conflict or manual adjudication); this item is skipped, never merged`);
       }
-      // convergent byte-identity: nothing to import — the chain is already there
+      // convergent byte-identity: persist intent before key-copy / tombstoning
+      upsert(homeDir, intent);
     }
     // key mv: copy key bytes to target key tree (source copy shredded at tombstone time)
     source.relocationKeyCopyTo(intent.memory_id, intent.to_space);
@@ -191,6 +197,7 @@ function executeIntent(engine: LocalOfflineEngine, intent: RelocateIntent): Relo
     }
     const upTo = sourceTip.revision;
     const tsRes = source.relocateTombstone(intent.memory_id, upTo, intent.to_space, intent.reason, intent.origin_trust_tier);
+    intent.relocated_up_to_revision = upTo;
     intent.phase = 'evidencing' as never;
     (intent as unknown as Record<string, unknown>).tombstone_txn = tsRes.txn_id;
     upsert(homeDir, intent);
@@ -217,7 +224,7 @@ function executeIntent(engine: LocalOfflineEngine, intent: RelocateIntent): Relo
     tsPayloadObj = {
       type: 'mem:relocate',
       memory_id: intent.memory_id,
-      relocated_up_to_revision: intent.revisions_total,
+      relocated_up_to_revision: intent.relocated_up_to_revision ?? intent.revisions_total,
       target_space: intent.to_space,
       reason: intent.reason,
       key_shredded_in_source: true,
@@ -276,7 +283,7 @@ export function relocateMemory(
   const open = readLedger(homeDir).find((i) => i.memory_id === memoryId && i.phase !== 'done');
   if (open) return executeIntent(engine, open);
   const source = new MemoryBank(engine, { spaceId: fromSpace });
-  const chainLen = source.scan({ include_history: true }).filter((e) => e.memory_id === memoryId).length;
+  const chainLen = source.scan({ include_history: true }).filter((e) => e.memory_id === memoryId && e.kind !== 'projection').length;
   const intent: RelocateIntent = {
     op_id: `rop-${crypto.randomBytes(8).toString('hex')}`,
     memory_id: memoryId,
@@ -288,7 +295,6 @@ export function relocateMemory(
     started_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   };
-  upsert(homeDir, intent);
   return executeIntent(engine, intent);
 }
 

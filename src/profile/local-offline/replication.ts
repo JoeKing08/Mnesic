@@ -381,18 +381,16 @@ export function signAcks<T extends { op: 'REP_ACK' }>(acks: readonly T[], instan
   identity: { instance_id: string };
   cert: unknown;
   sign: (payload: unknown) => string;
-}): Array<T & { instance_cert: unknown; signer_instance_id: string; signature_b64: string }> {
+}): Array<T & { v: 1; instance_cert: unknown; signer_instance_id: string; signature_b64: string }> {
   return acks.map((a) => {
-    const { ...payload } = a as Record<string, unknown>;
-    delete payload.instance_cert;
-    delete payload.signer_instance_id;
-    delete payload.signature_b64;
+    const payload = canonicalizeAckForSigning(a as unknown as RepAck);
     return {
       ...a,
+      v: 1 as const,
       instance_cert: instance.cert,
       signer_instance_id: instance.identity.instance_id,
       signature_b64: instance.sign(payload),
-    } as T & { instance_cert: unknown; signer_instance_id: string; signature_b64: string };
+    } as T & { v: 1; instance_cert: unknown; signer_instance_id: string; signature_b64: string };
   });
 }
 
@@ -433,7 +431,12 @@ export function verifyAckWitness(
   // the pin-registry check is one of the FOUR signed verification conditions — an optional
   // parameter silently skipped it for any caller who forgot. Required now; an empty set
   // means reject-everything, which is the correct fail-closed semantics.
-  opts: { pinnedDeviceIds: ReadonlySet<string> },
+  opts: {
+    pinnedDeviceIds: ReadonlySet<string>;
+    /** When provided, enforces that cert.issuer_public_key_spki_b64 matches a pinned
+     *  public key for ack.receiver_device_id (prevents self-signed spoofing of a pinned id). */
+    pinnedDevicePublicKeys?: ReadonlyMap<string, string | ReadonlySet<string>>;
+  },
 ): AckWitnessVerdict {
   if (!ack.instance_cert || !ack.signature_b64 || !ack.signer_instance_id) {
     return { kind: 'invalid', reason: 'witness fields absent — anonymous witness is not a witness' };
@@ -441,6 +444,9 @@ export function verifyAckWitness(
   const certVerdict = verifyInstanceCert(ack.instance_cert, ack.signer_instance_id);
   if (certVerdict.kind !== 'valid') return { kind: 'invalid', reason: `cert chain: ${certVerdict.reason}` };
   const cert = certVerdict.cert;
+  if (!cert.scope.operation_kinds.includes('replication-witness')) {
+    return { kind: 'invalid', reason: 'cert scope does not authorize replication-witness' };
+  }
   // condition 3 — identity binding: the cert's issuer device must BE the receiver
   // the payload claims witnessed the bytes. Without this, X can legally sign 'Y
   // received it' and a dead peer's waterline inflates under a valid signature
@@ -450,6 +456,15 @@ export function verifyAckWitness(
   // condition 4 — in the book: receiver must be a pinned device
   if (!opts.pinnedDeviceIds.has(ack.receiver_device_id)) {
     return { kind: 'invalid', reason: `receiver ${ack.receiver_device_id} not in pin registry — off-book witness` };
+  }
+  if (opts.pinnedDevicePublicKeys) {
+    const allowed = opts.pinnedDevicePublicKeys.get(ack.receiver_device_id);
+    const keyMatches = typeof allowed === 'string'
+      ? allowed === cert.issuer_public_key_spki_b64
+      : allowed !== undefined && allowed.has(cert.issuer_public_key_spki_b64);
+    if (!keyMatches) {
+      return { kind: 'invalid', reason: `issuer public key not pinned for receiver ${ack.receiver_device_id}` };
+    }
   }
   // condition 2 — payload signature against the cert-bound instance key
   const payload = { ...canonicalizeAckForSigning(ack), signature_b64: ack.signature_b64 };
@@ -1506,6 +1521,15 @@ export class ReplicationReceiver {
           if (this.failClosed) return report;
         }
       } else if (frame.op === 'REP_BYTES') {
+        if (
+          !Number.isSafeInteger(frame.offset) ||
+          frame.offset < 0 ||
+          !Number.isSafeInteger(frame.len) ||
+          frame.len < 0 ||
+          typeof frame.bytes_b64 !== 'string'
+        ) {
+          continue;
+        }
         const st = this.state.get(frame.artifact_path);
         if (!st) {
           // orphan bytes — buffer bounded per-artifact AND globally, flush on announce
@@ -1567,6 +1591,7 @@ export class ReplicationReceiver {
         // same-offset different-content is physically impossible in an honest append-only
         // world: fork/attack/implementation-bug evidence, fail-closed
         const staging = this.stagingPath(frame.artifact_path);
+        let overlapConflict = false;
         for (const held of st.ranges) {
           const os = Math.max(held.start, frame.offset);
           const oe = Math.min(held.end, frameEnd);
@@ -1580,7 +1605,8 @@ export class ReplicationReceiver {
               if (got === overlapLen && !existing.equals(bytes.subarray(os - frame.offset, oe - frame.offset))) {
                 report.conflicts.push({ artifact_path: frame.artifact_path, reason: 'overlap_content_mismatch' });
                 freezeArtifact(frame.artifact_path);
-                continue;
+                overlapConflict = true;
+                break;
               }
             } finally {
               fs.closeSync(fd);
@@ -1589,6 +1615,7 @@ export class ReplicationReceiver {
             // staging missing despite recorded range — treated as lost, rewrite proceeds
           }
         }
+        if (overlapConflict) continue;
 
         // write ONLY the unheld sub-ranges — positional 'r+' writes (never O_APPEND:
         // Linux silently ignores write positions under O_APPEND, xiaoc C2). Out-of-order
@@ -1640,8 +1667,10 @@ export class ReplicationReceiver {
         const st = this.state.get(frame.artifact_path);
         if (!st) {
           const buf = this.orphans.get(frame.artifact_path) ?? [];
-          buf.push(frame);
-          this.orphans.set(frame.artifact_path, buf);
+          if ((this.orphans.has(frame.artifact_path) || this.orphans.size < 1024) && buf.length < 16) {
+            buf.push(frame);
+            this.orphans.set(frame.artifact_path, buf);
+          }
           continue;
         }
         if (st.frozen) continue;
@@ -1708,6 +1737,7 @@ export class ReplicationReceiver {
         if (buf && buf.length >= offset) sha = crypto.createHash('sha256').update(buf.subarray(0, offset)).digest('hex');
       } catch { /* bytes unreadable — offset confirmation still honest without digest */ }
       out.push({
+        v: 1,
         op: 'REP_ACK',
         artifact_path: artifactPath,
         receiver_device_id: this.optsDeviceId(),

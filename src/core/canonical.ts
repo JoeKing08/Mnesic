@@ -11,7 +11,7 @@ export function sortCanonical(value: unknown): unknown {
     return value.map((item) => sortCanonical(item));
   }
   const obj = value as Record<string, unknown>;
-  const sorted: Record<string, unknown> = {};
+  const sorted = Object.create(null) as Record<string, unknown>;
   for (const key of Object.keys(obj).sort()) {
     const v = obj[key];
     if (v !== undefined) {

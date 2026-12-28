@@ -81,6 +81,10 @@ export function mintStreamForgetEvidence(
 /** cryptographic binding verification — integrity validation, never a trust decision. */
 export function verifyStreamForgetEvidence(artifact: StreamForgetArtifact): boolean {
   try {
+    if (!artifact || typeof artifact !== 'object') return false;
+    if (artifact.artifact_type !== 'stream_ttl_expiry_tombstone') return false;
+    if (!Array.isArray(artifact.entries)) return false;
+    if (typeof artifact.signature_b64 !== 'string' || typeof artifact.public_key_spki_b64 !== 'string') return false;
     const { signature_b64, ...unsigned } = artifact;
     const pubKey = createPublicKey({
       key: Buffer.from(artifact.public_key_spki_b64, 'base64'),

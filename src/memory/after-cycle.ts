@@ -1,11 +1,33 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { activationIgnition } from './activation.js';
 import { StreamStore } from './stream-store.js';
 import { scanStreamForgetEvidence, enforceStreamForgetEvidence } from './stream-forget.js';
 import { MemoryBank } from './bank.js';
+import { MEMORY_DEFAULT_SPACE, MEMORY_NAMESPACE } from './schema.js';
 import { keyDistributionCycle } from './rewrap.js';
+import type { WrappedMemoryKey } from './keywrap.js';
+import { loadSpaceLocations } from '../profile/local-offline/space-locations.js';
 import type { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
 
 type OpenBankFn = (homeDir: string) => { engine: LocalOfflineEngine; bank: MemoryBank };
+
+function discoverLocalBankSpaces(homeDir: string): string[] {
+  const spaces = new Set<string>();
+  const spacesDir = path.join(homeDir, 'namespaces', MEMORY_NAMESPACE, 'spaces');
+  if (fs.existsSync(spacesDir)) {
+    try {
+      for (const ent of fs.readdirSync(spacesDir, { withFileTypes: true })) {
+        if (ent.isDirectory()) spaces.add(ent.name);
+      }
+    } catch { /* unreadable spaces dir handled by fallback below */ }
+  }
+  for (const [spaceId, extRoot] of Object.entries(loadSpaceLocations(homeDir))) {
+    if (fs.existsSync(extRoot)) spaces.add(spaceId);
+  }
+  if (spaces.size === 0) spaces.add(MEMORY_DEFAULT_SPACE);
+  return [...spaces].sort();
+}
 
 /**
  * The production afterCycle hook — ONE wiring consumed by the federation verb AND by
@@ -14,21 +36,31 @@ type OpenBankFn = (homeDir: string) => { engine: LocalOfflineEngine; bank: Memor
  * mns sync (`void main()` at import). Duties per cycle, every failure
  * loud-never-fatal:
  *  1. activation ignition (D3 signed v0.2 — pipe hauls bytes, nothing fires without this)
- *  2. EAGER erasure enforcement (wave-8 LOW closure — scan-side invariant-4 is lazy;
- *     a replica that never scans leaves key files as forensic residue)
- *  3. pipe-carried key distribution (wave-8 §3bis — rewrap signal/answer/consume)
+ *  2. EAGER erasure enforcement across ALL local/mounted bank spaces (wave-8 LOW closure —
+ *     scan-side invariant-4 is lazy; a replica that never scans leaves key files as residue)
+ *  3. pipe-carried key distribution routed per bank space (wave-8 §3bis — rewrap signal/answer/consume)
  */
 export function memoryAfterCycleFactory(home: string, openBank: OpenBankFn): () => void {
   let memoEngine: LocalOfflineEngine | null = null;
-  let memoBank: MemoryBank | null = null;
+  const memoBanks = new Map<string, MemoryBank>();
+  const getBank = (spaceId: string): MemoryBank => {
+    let bank = memoBanks.get(spaceId);
+    if (!bank) {
+      bank = new MemoryBank(memoEngine!, { spaceId });
+      memoBanks.set(spaceId, bank);
+    }
+    return bank;
+  };
   return (): void => {
     if (!memoEngine) memoEngine = openBank(home).engine;
     activationIgnition(home, memoEngine)();
-    if (!memoBank) memoBank = new MemoryBank(memoEngine);
-    try {
-      memoBank.enforceForgetErasure();
-    } catch (err) {
-      console.error(`eager forget-erasure incomplete (retry next cycle): ${(err as Error).message}`);
+    const spaces = discoverLocalBankSpaces(home);
+    for (const spaceId of spaces) {
+      try {
+        getBank(spaceId).enforceForgetErasure();
+      } catch (err) {
+        console.error(`eager forget-erasure incomplete for space '${spaceId}' (retry next cycle): ${(err as Error).message}`);
+      }
     }
     // round-5 closure (xiaoc attack accepted): conviction is STATE not EVENT.
     // Every cycle re-folds ALL stream-forget evidence present in this home and
@@ -51,9 +83,51 @@ export function memoryAfterCycleFactory(home: string, openBank: OpenBankFn): () 
       keyDistributionCycle({
         homeDir: home,
         identity,
-        scanUndecryptableCount: () => memoBank!.scan({}).filter((e) => (e as { undecryptable?: boolean }).undecryptable).length,
-        exportWraps: (t, pub) => memoBank!.exportWrappedKeys({ targetDeviceId: t, recipientEncryptionPubB64: pub }),
-        importWraps: (wraps) => memoBank!.importWrappedKeys(wraps as never),
+        scanUndecryptableCount: () => {
+          let total = 0;
+          for (const spaceId of spaces) {
+            try {
+              total += getBank(spaceId).scan({}).filter((e) => (e as { undecryptable?: boolean }).undecryptable).length;
+            } catch (err) {
+              console.error(`undecryptable scan incomplete for space '${spaceId}': ${(err as Error).message}`);
+            }
+          }
+          return total;
+        },
+        exportWraps: (t, pub) => {
+          const all: WrappedMemoryKey[] = [];
+          for (const spaceId of spaces) {
+            try {
+              all.push(...getBank(spaceId).exportWrappedKeys({ targetDeviceId: t, recipientEncryptionPubB64: pub }));
+            } catch (err) {
+              console.error(`exportWrappedKeys incomplete for space '${spaceId}': ${(err as Error).message}`);
+            }
+          }
+          return all;
+        },
+        importWraps: (wraps) => {
+          const imported: string[] = [];
+          const identical: string[] = [];
+          const bySpace = new Map<string, WrappedMemoryKey[]>();
+          for (const raw of wraps) {
+            const w = raw as WrappedMemoryKey;
+            const targetSpace = typeof w?.space_id === 'string' && w.space_id.length > 0 ? w.space_id : MEMORY_DEFAULT_SPACE;
+            const list = bySpace.get(targetSpace) ?? [];
+            list.push(w);
+            bySpace.set(targetSpace, list);
+          }
+          for (const [spaceId, group] of bySpace) {
+            if (!spaces.includes(spaceId)) continue;
+            try {
+              const res = getBank(spaceId).importWrappedKeys(group);
+              imported.push(...res.imported);
+              identical.push(...res.identical);
+            } catch (err) {
+              console.error(`importWrappedKeys incomplete for space '${spaceId}': ${(err as Error).message}`);
+            }
+          }
+          return { imported, identical };
+        },
       });
     } catch (err) {
       console.error(`wave-8 key distribution cycle incomplete (retry next cycle): ${(err as Error).message}`);

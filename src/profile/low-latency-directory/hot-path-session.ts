@@ -23,6 +23,7 @@ export function recoverCommittedCheckpointTick(
   committedRoot: string,
   resourceScope: string,
   trustDomainId: string,
+  scope?: { homeDir: string; namespaceId: string; spaceId: string },
 ): { end_tick: number; certificate_count: number } {
   let endTick = -1;
   let count = 0;
@@ -54,6 +55,10 @@ export function recoverCommittedCheckpointTick(
   // hash-match credit is granted. shard consolidation 2′: range-aware — a certificate
   // line earns waterline credit only when its own byte span lies inside the pinned
   // range of the claiming transaction; orphan/foreign bytes earn nothing.
+  const wlSpaceId = scope?.spaceId ?? path.basename(spaceRootDir);
+  const wlNamespaceId = scope?.namespaceId ?? path.basename(path.dirname(path.dirname(spaceRootDir)));
+  const wlHomeDir = scope?.homeDir ?? path.dirname(path.dirname(path.dirname(path.dirname(spaceRootDir))));
+  const wlTrustedKeys = loadTrustedDeviceKeys(wlHomeDir).keys;
   const shardAuthenticCache = new Map<string, boolean>();
   const shardAuthentic = (
     txnId: string,
@@ -62,7 +67,7 @@ export function recoverCommittedCheckpointTick(
     lineByteStart?: number,
     lineByteEnd?: number,
   ): boolean => {
-    const cacheKey = `${txnId} ${shardRelFromRoot} ${lineByteStart ?? ''} ${lineByteEnd ?? ''}`;
+    const cacheKey = `${txnId}|${shardRelFromRoot}|${lineByteStart ?? ''}|${lineByteEnd ?? ''}`;
     const cached = shardAuthenticCache.get(cacheKey);
     if (cached !== undefined) return cached;
     let ok = false;
@@ -75,17 +80,13 @@ export function recoverCommittedCheckpointTick(
       if (!certBindsManifest(certPayload.cert, manifest as unknown as Record<string, unknown>)) {
         throw new Error('manifest does not bind to the pinning certificate');
       }
-      // xiaoc 10+10 round-1: the waterline is a scan-time trust effect — it decides what a
-      // resumed session treats as committed — so ed25519 proofs must verify against pinned
-      // keys here exactly as in coverage credit. Hash self-consistency without signature is
-      // wholesale-forgeable by a malicious sync source.
+      // xiaoc 10+10 round-1 + xiaoc-r7: the waterline is a scan-time trust effect — it
+      // decides what a resumed session treats as committed — so ed25519 proofs must verify
+      // against pinned keys here (supporting external mounted spaces via optional scope).
       if (certPayload.cert.commit_intent_proof?.mode === 'ed25519_signed') {
-        const wlSpaceId = path.basename(spaceRootDir);
-        const wlNamespaceId = path.basename(path.dirname(path.dirname(spaceRootDir)));
-        const wlHomeDir = path.dirname(path.dirname(path.dirname(path.dirname(spaceRootDir))));
         const sigCheck = verifyCommitIntentProofSignature(
           certPayload.cert.commit_intent_proof,
-          loadTrustedDeviceKeys(wlHomeDir).keys,
+          wlTrustedKeys,
           txnId,
           wlNamespaceId,
           wlSpaceId,
@@ -94,7 +95,11 @@ export function recoverCommittedCheckpointTick(
       }
       const entry = (manifest.shards ?? []).find((sh) => sh.relative_path === shardRelFromRoot);
       if (!entry) throw new Error('no shard entry for this file');
-      if (typeof entry.byte_offset === 'number' && typeof entry.byte_length === 'number' && typeof entry.range_sha256 === 'string') {
+      if (
+        typeof entry.byte_offset === 'number' && Number.isSafeInteger(entry.byte_offset) &&
+        typeof entry.byte_length === 'number' && Number.isSafeInteger(entry.byte_length) &&
+        typeof entry.range_sha256 === 'string'
+      ) {
         if (lineByteStart === undefined || lineByteEnd === undefined) throw new Error('range-pinned entry requires line span');
         if (lineByteStart < entry.byte_offset || lineByteEnd > entry.byte_offset + entry.byte_length) {
           throw new Error('line outside pinned range');
@@ -117,13 +122,21 @@ export function recoverCommittedCheckpointTick(
     } catch { continue; }
     for (const shard of fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
       const shardFilePath = path.join(dir, shard);
+      // xiaoc-r7: scan raw buffer for 0x0a so LF, CRLF, and no-trailing-newline lines
+      // yield exact [start, end) byte spans matching txn-engine.ts.
       const fileBuf = fs.readFileSync(shardFilePath);
-      let scanPos = 0;
       const byteLines: Array<{ line: string; start: number; end: number }> = [];
-      for (const rawLine of fileBuf.toString('utf8').split(/\r?\n/)) {
-        const start = scanPos;
-        scanPos += Buffer.byteLength(rawLine, 'utf8') + 1;
-        byteLines.push({ line: rawLine, start, end: scanPos });
+      let lineStart = 0;
+      while (lineStart < fileBuf.length) {
+        const nlIdx = fileBuf.indexOf(0x0a, lineStart);
+        const lineEnd = nlIdx === -1 ? fileBuf.length : nlIdx + 1;
+        const contentEnd = nlIdx === -1 ? fileBuf.length : (nlIdx > lineStart && fileBuf[nlIdx - 1] === 0x0d ? nlIdx - 1 : nlIdx);
+        byteLines.push({
+          line: fileBuf.subarray(lineStart, contentEnd).toString('utf8'),
+          start: lineStart,
+          end: lineEnd,
+        });
+        lineStart = lineEnd;
       }
       for (const { line, start: lineByteStart, end: lineByteEnd } of byteLines) {
         if (!line.trim() || !line.includes('core:epoch_batch_certificate')) continue;
@@ -186,8 +199,9 @@ export function openResumedSequencer(params: {
   committedRoot: string;
   trustDomainId: string;
   resourceScope: string;
+  scope?: { homeDir: string; namespaceId: string; spaceId: string };
 }): { sequencer: HotPathSequencer; resumed_from_tick: number; certificate_count: number } {
-  const recovered = recoverCommittedCheckpointTick(params.committedRoot, params.resourceScope, params.trustDomainId);
+  const recovered = recoverCommittedCheckpointTick(params.committedRoot, params.resourceScope, params.trustDomainId, params.scope);
   const sequencer = new HotPathSequencer(params.trustDomainId, params.resourceScope);
   if (recovered.end_tick >= 0) {
     sequencer.resumeFromCommittedCheckpoint(recovered.end_tick);

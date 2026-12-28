@@ -60,6 +60,8 @@ export interface StagedIngestChunk {
   source: string;
   session_ts?: string;
   completeness: CanonicalEventStream['completeness'];
+  /** Global turn_seq offset within this stream's archive beacon so multi-chunk commits never collide. */
+  turn_seq_offset?: number;
   /** Read-only tail events from the immediately preceding chunk of the same stream
    *  for cross-chunk proposal+ratification evidence anchoring (never re-extracted). */
   prior_context_events?: CanonicalEvent[];
@@ -381,6 +383,25 @@ function isDistillerVisibleEvent(ev: CanonicalEvent): boolean {
   return true;
 }
 
+function buildArchiveTurns(events: readonly CanonicalEvent[]): Array<{ user_msg: string; ai_reply?: string }> {
+  const turns: Array<{ user_msg: string; ai_reply?: string }> = [];
+  for (const ev of events) {
+    if (!isDistillerVisibleEvent(ev)) continue;
+    const txt = ev.text.trim();
+    if (ev.actor.kind === 'human' || ev.actor.kind === 'unknown') {
+      turns.push({ user_msg: txt.slice(0, 16000) });
+    } else if (ev.actor.kind === 'assistant') {
+      if (turns.length === 0) {
+        turns.push({ user_msg: '[opening assistant turn]', ai_reply: txt.slice(0, 16000) });
+      } else {
+        const last = turns[turns.length - 1];
+        last.ai_reply = last.ai_reply ? `${last.ai_reply}\n${txt}`.slice(0, 16000) : txt.slice(0, 16000);
+      }
+    }
+  }
+  return turns;
+}
+
 /**
  * Pure mechanical encrypted archival: persists cleaned conversation turns from
  * CanonicalEventStreams directly into StreamStore (per-entry AES-GCM keys,
@@ -390,10 +411,10 @@ function isDistillerVisibleEvent(ev: CanonicalEvent): boolean {
  */
 export function archiveStreamsToStore(
   homeDir: string,
-  streams: readonly CanonicalEventStream[],
+  streams: readonly (CanonicalEventStream & { readonly turn_seq_offset?: number })[],
 ): ArchiveStreamsResult {
   const store = new StreamStore(homeDir);
-  const ordered = sortStreamsChronologically(streams);
+  const ordered = sortStreamsChronologically(streams) as Array<CanonicalEventStream & { readonly turn_seq_offset?: number }>;
   let archivedStreams = 0;
   let archivedTurns = 0;
   let skippedReplays = 0;
@@ -403,22 +424,10 @@ export function archiveStreamsToStore(
     const safeSource = (stream.source || 'import').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'import';
     const beacon = `ingest-${safeSource}-${sha256Hex(`${stream.source}:${stream.session_id}`).slice(0, 12)}`;
     const verbatim = stream.source !== 'plain-text' && stream.completeness !== 'incomplete';
-
-    const turns: Array<{ user_msg: string; ai_reply?: string }> = [];
-    for (const ev of stream.events) {
-      if (!isDistillerVisibleEvent(ev)) continue;
-      const txt = ev.text.trim();
-      if (ev.actor.kind === 'human' || ev.actor.kind === 'unknown') {
-        turns.push({ user_msg: txt.slice(0, 16000) });
-      } else if (ev.actor.kind === 'assistant') {
-        if (turns.length === 0) {
-          turns.push({ user_msg: '[opening assistant turn]', ai_reply: txt.slice(0, 16000) });
-        } else {
-          const last = turns[turns.length - 1];
-          last.ai_reply = last.ai_reply ? `${last.ai_reply}\n${txt}`.slice(0, 16000) : txt.slice(0, 16000);
-        }
-      }
-    }
+    const turns = buildArchiveTurns(stream.events);
+    const seqOffset = typeof stream.turn_seq_offset === 'number' && Number.isInteger(stream.turn_seq_offset) && stream.turn_seq_offset >= 0
+      ? stream.turn_seq_offset
+      : 0;
 
     if (turns.length === 0) continue;
     archivedStreams += 1;
@@ -426,7 +435,7 @@ export function archiveStreamsToStore(
     for (let i = 0; i < turns.length; i++) {
       const verdict = store.appendWithVerdict({
         beacon,
-        turn_seq: i + 1,
+        turn_seq: seqOffset + i + 1,
         user_msg: turns[i].user_msg,
         ...(turns[i].ai_reply !== undefined ? { ai_reply: turns[i].ai_reply } : {}),
         verbatim,
@@ -463,18 +472,22 @@ export function chunkEventStreams(
     let bucket: CanonicalEvent[] = [];
     let bucketChars = 0;
     let prevChunkTail: CanonicalEvent[] = [];
+    let streamTurnOffset = 0;
     const flush = () => {
       if (bucket.length === 0) return;
+      const chunkTurnCount = buildArchiveTurns(bucket).length;
       chunks.push({
         chunk_index: chunks.length,
         session_id: stream.session_id,
         source: stream.source,
         session_ts: stream.session_ts,
         completeness: stream.completeness,
+        turn_seq_offset: streamTurnOffset,
         ...(prevChunkTail.length > 0 ? { prior_context_events: prevChunkTail } : {}),
         events: bucket,
         char_count: bucketChars,
       });
+      streamTurnOffset += chunkTurnCount;
       prevChunkTail = bucket.slice(-2);
       bucket = [];
       bucketChars = 0;

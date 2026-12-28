@@ -400,3 +400,41 @@ test('certificate-required artifacts never activate before quorum-certified publ
     assert.equal(profile.isActivated(txnId), false);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test('xiaoc-r8-OC1: reconfiguration majority-vote prevents stale-member rollback + putIfAbsent repairs lagging members', () => {
+  const backend = MemoryQuorumBackend.create(3);
+  const [m0, m1, m2] = backend.memberIds();
+  const enc = (s: string) => new TextEncoder().encode(s);
+  const dec = (b: Uint8Array | null) => (b ? new TextDecoder().decode(b) : null);
+
+  // 1) All 3 members receive v1 (m0 is first in backend.objects map)
+  const cert1 = backend.requestCertificate({ kind: 'v1' });
+  backend.casObject('heads/lin_1', null, enc('v1'), cert1);
+
+  // 2) Partition {m1, m2} advances head to v2; m0 stays stale on v1
+  backend.setReachableMembers([m1!, m2!]);
+  const cert2 = backend.requestCertificate({ kind: 'v2' });
+  backend.casObject('heads/lin_1', enc('v1'), enc('v2'), cert2);
+
+  // 3) Reconfigure while m0 still holds v1 — majority {m1, m2} has v2, so new quorum MUST inherit v2 (not m0's v1)
+  const candidate = backend.makeReconfiguration(3);
+  const reconfigCert = backend.requestCertificate(candidate.subject);
+  backend.applyReconfiguration(candidate, reconfigCert);
+  const afterRead = backend.readObject('heads/lin_1');
+  assert.equal(afterRead.authoritative, true);
+  assert.equal(dec(afterRead.value), 'v2', 'reconfiguration state transfer must choose quorum majority v2 over stale member v1');
+
+  // 4) putIfAbsent partition-shift repair: write to {n0, n1}, then shift to {n1, n2} and retry putIfAbsent
+  const [n0, n1, n2] = backend.memberIds();
+  backend.setReachableMembers([n0!, n1!]);
+  const cert3 = backend.requestCertificate({ kind: 'obj_k' });
+  backend.putIfAbsent('objects/k', enc('payload-k'), cert3);
+
+  backend.setReachableMembers([n1!, n2!]);
+  assert.equal(backend.readObject('objects/k').authoritative, false, 'before repair only n1 has objects/k');
+  const cert4 = backend.requestCertificate({ kind: 'obj_k_repair' });
+  backend.putIfAbsent('objects/k', enc('payload-k'), cert4);
+  const repaired = backend.readObject('objects/k');
+  assert.equal(repaired.authoritative, true, 'putIfAbsent must repair missing reachable member n2');
+  assert.equal(dec(repaired.value), 'payload-k');
+});

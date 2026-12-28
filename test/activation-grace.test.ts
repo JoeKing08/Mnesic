@@ -37,3 +37,41 @@ test('WAN-L5: activation grace window — recordInvalid freezes budget in-transi
   // recovery shape: a file that was failing but completed upload stops failing — grace
   // never harmed it (count 0 means no escalation scar even if it was sick for 9 minutes)
 });
+
+test('xiaob-r3-ACT1: runActivationScan rejects traversal shard relative_path loudly without escaping staging', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const crypto = await import('node:crypto');
+  const { runActivationScan, recordGenesisCeremony } = await import('../src/memory/activation.js');
+  const { LocalOfflineEngine } = await import('../src/profile/local-offline/txn-engine.js');
+  const { memoryRegistry } = await import('../src/memory/schema.js');
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-act-trav-'));
+  try {
+    const eng = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
+    const artifactPath = 'transactions/committed/txn-evil.finalized.json';
+    const digest = crypto.createHash('sha256').update(artifactPath).digest('hex').slice(0, 32);
+    const certBytes = Buffer.from(JSON.stringify({
+      txn_id: 'txn-evil',
+      embedded_manifest: {
+        shards: [{ relative_path: '../../../escaped.txt', byte_offset: 0, byte_length: 4, range_sha256: '0'.repeat(64) }],
+      },
+    }));
+    fs.mkdirSync(path.join(home, 'rep-inbox'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'rep-inbox', digest), certBytes);
+    const sha = crypto.createHash('sha256').update(certBytes).digest('hex');
+    const chainHash = crypto.createHash('sha256').update(`${artifactPath}:${certBytes.length}:${sha}:genesis:W`).digest('hex');
+    fs.writeFileSync(
+      path.join(home, 'rep-waterline-ledger.jsonl'),
+      JSON.stringify({ v: 1, artifact_path: artifactPath, offset: certBytes.length, bytes_sha256: sha, prev_hash: 'genesis', chain_hash: chainHash, at: new Date().toISOString() }) + '\n',
+    );
+    recordGenesisCeremony(home, 'consent-only');
+    const report = runActivationScan(home, eng);
+    assert.equal(report.activated.length, 0, 'traversal cert must never activate');
+    assert.ok(report.retryable_errors.some((e) => /traversal|unsafe/i.test(e.error)), 'traversal refused loudly');
+    assert.equal(fs.existsSync(path.join(home, 'escaped.txt')), false, 'no file written outside staging');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

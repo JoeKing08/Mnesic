@@ -203,11 +203,12 @@ export function matchEntities(entry: MemoryEntry, inputLower: string): string[] 
   const hits: string[] = [];
   for (const entity of entities) {
     if (!entity) continue;
-    const hasCjk = /[一-鿿぀-ヿ가-힯]/.test(entity);
+    const entityLower = entity.toLowerCase();
+    const hasCjk = /[一-鿿぀-ヿ가-힯]/.test(entityLower);
     if (hasCjk) {
-      if (inputLower.includes(entity)) hits.push(entity);
+      if (inputLower.includes(entityLower)) hits.push(entity);
     } else {
-      const re = new RegExp(`(^|[^a-z0-9_])${entity.replace(ESCAPE_RE, '\\$&')}([^a-z0-9_]|$)`);
+      const re = new RegExp(`(^|[^a-z0-9_])${entityLower.replace(ESCAPE_RE, '\\$&')}([^a-z0-9_]|$)`);
       if (re.test(inputLower)) hits.push(entity);
     }
   }
@@ -500,8 +501,8 @@ export function entityTrustFactor(entry: MemoryEntry): number {
   const tier = (entry as { trust_tier?: string }).trust_tier;
   // missing tier fails closed to zero — absent evidence is weak evidence, never license
   // (same downward-only doctrine as the importance ceiling)
-  if (!tier) return 0;
-  return TRUST_TIER_ENTITY_FACTOR[tier] ?? 0;
+  if (!tier || !Object.hasOwn(TRUST_TIER_ENTITY_FACTOR, tier)) return 0;
+  return TRUST_TIER_ENTITY_FACTOR[tier];
 }
 
 export function applyTrustCeiling(entries: readonly MemoryEntry[]): MemoryEntry[] {
@@ -520,7 +521,9 @@ export function applyTrustCeiling(entries: readonly MemoryEntry[]): MemoryEntry[
       }
       continue;
     }
-    const ceiling = TRUST_TIER_IMPORTANCE_CEILING[tier] ?? 0;
+    const ceiling = Object.hasOwn(TRUST_TIER_IMPORTANCE_CEILING, tier)
+      ? TRUST_TIER_IMPORTANCE_CEILING[tier]
+      : 0;
     if (ceiling <= 0) continue; // revoked / unknown-tier — excluded, not silently neutered
     if (entry.importance > ceiling) {
       out.push({ ...entry, importance: ceiling } as MemoryEntry);

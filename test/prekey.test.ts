@@ -13,6 +13,9 @@ import path from 'node:path';
 import { mintPrekeys, publishBundle, loadPeerBundle, selectPrekey, markPrekeyUsed, arbitrateConsumption, loadPrekeyPrivate, erasePrekey, prekeyPoolSize, bundleSeenBefore, PREKEY_POOL_TARGET } from '../src/memory/prekey-store.js';
 import { wrapMemoryKey, unwrapMemoryKey } from '../src/memory/keywrap.js';
 import { loadOrCreateDeviceIdentity } from '../src/profile/local-offline/crypto-keys.js';
+import { LocalOfflineEngine } from '../src/profile/local-offline/txn-engine.js';
+import { MemoryBank } from '../src/memory/bank.js';
+import { memoryRegistry } from '../src/memory/schema.js';
 
 function mkHome(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -215,4 +218,76 @@ test('absence-after-seen is a loud stall, never migration-priced static wrapping
   fs.unlinkSync(path.join(home, 'keywrap', path.basename(srcBundle)));
   assert.equal(loadPeerBundle(home, idR2.device_id), null, 'absent bundle loads nothing');
   assert.equal(bundleSeenBefore(home, idR2.device_id), true, 'SEEN-LEDGER LOCK: absence-after-seen is remembered — the downgrade surface stays visible');
+});
+
+test('xiaoc-r3: torn trailing line in consumed.jsonl never wipes prior arbitration records & markBundleSeen deduplicates', () => {
+  const home = mkHome('mns-pk-r3-');
+  const minted = mintPrekeys(home, 2);
+  erasePrekey(home, minted[0].id, 'mem-alpha');
+  // simulate crash-torn trailing line in consumed.jsonl
+  fs.appendFileSync(path.join(home, 'prekey-store', 'consumed.jsonl'), '{"prekey_id":"truncated');
+  assert.equal(arbitrateConsumption(home, minted[0].id, 'mem-alpha'), 'duplicate', 'intact record survives torn trailing line');
+  assert.equal(arbitrateConsumption(home, minted[0].id, 'mem-evil'), 'snatched', 'snatch detection still fires after torn trailing line');
+
+  // markBundleSeen must be idempotent (no unbounded duplicate lines)
+  const idR = loadOrCreateDeviceIdentity(mkHome('mns-pk-r3-peer-'));
+  const recvHome = mkHome('mns-pk-r3-recv-');
+  const idRecv = loadOrCreateDeviceIdentity(recvHome);
+  mintPrekeys(recvHome, 2);
+  publishBundle(recvHome, idRecv);
+  const srcBundle = path.join(recvHome, 'keywrap', `prekey-bundle.${idRecv.device_id}.bundle.json`);
+  fs.mkdirSync(path.join(home, 'keywrap'), { recursive: true });
+  fs.copyFileSync(srcBundle, path.join(home, 'keywrap', path.basename(srcBundle)));
+  pinTrust(home, idRecv.device_id, idRecv.public_key_spki_b64);
+  for (let i = 0; i < 5; i++) assert.ok(loadPeerBundle(home, idRecv.device_id));
+  const seenLines = fs.readFileSync(path.join(home, 'prekey-store', 'bundles-seen.jsonl'), 'utf8').split('\n').filter(Boolean);
+  assert.equal(seenLines.length, 1, 'bundles-seen.jsonl must deduplicate repeated loads for the same peer');
+  // path traversal peerDeviceId refused cleanly
+  assert.equal(loadPeerBundle(home, '../evil'), null, 'traversal peerDeviceId rejected');
+  void idR;
+});
+
+test('xiaob-r6: importWrappedKeys erases consumed one-time prekey when refusing a stale wrap for a forgotten memory', () => {
+  const sendHome = mkHome('mns-pk-r6s-');
+  const recvHome = mkHome('mns-pk-r6r-');
+  try {
+    const engineS = new LocalOfflineEngine({ homeDir: sendHome, registry: memoryRegistry() });
+    const engineR = new LocalOfflineEngine({ homeDir: recvHome, registry: memoryRegistry() });
+    const bankS = new MemoryBank(engineS);
+    const bankR = new MemoryBank(engineR);
+
+    // Receiver mints & publishes prekeys; sender loads receiver's bundle
+    mintPrekeys(recvHome, 2);
+    const bundle = publishBundle(recvHome, engineR.identity)!;
+    const prekey = bundle.prekeys[0];
+    pinTrust(recvHome, engineS.identity.device_id, engineS.identity.public_key_spki_b64);
+
+    // Write & immediately forget a memory on receiver so receiver has a forgotten tombstone
+    const w = bankR.write({ content: 'ephemeral secret to forget', category: 'task-state', importance: 300 });
+    bankR.forget(w.memory_id, 'owner-forget');
+
+    // Sender creates a stale wrap for that forgotten memory using receiver's one-time prekey
+    const wrap = wrapMemoryKey({
+      memoryId: w.memory_id,
+      spaceId: 'bank',
+      targetDeviceId: engineR.identity.device_id,
+      recipientEncryptionPubB64: engineR.identity.encryption_public_key_spki_b64!,
+      rawKey: crypto.randomBytes(32),
+      senderIdentity: engineS.identity,
+      createdAt: new Date().toISOString(),
+      keyRevision: 1,
+      recipientPrekey: { id: prekey.id, pub_b64: prekey.pub_b64 },
+    });
+
+    const res = bankR.importWrappedKeys([wrap]);
+    assert.equal(res.refused_forgotten.length, 1, 'stale wrap for forgotten memory must be refused');
+    assert.equal(
+      loadPrekeyPrivate(recvHome, prekey.id),
+      null,
+      'consumed one-time prekey must be erased on forgotten-refusal path for forward secrecy',
+    );
+  } finally {
+    fs.rmSync(sendHome, { recursive: true, force: true });
+    fs.rmSync(recvHome, { recursive: true, force: true });
+  }
 });

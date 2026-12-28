@@ -32,6 +32,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { canonicalJson } from '../core/canonical.js';
 import type { LocalDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
+import { loadClusterPeers } from './cluster.js';
 
 export interface RewrapRequest {
   readonly type: 'rewrap-needed';
@@ -142,7 +143,27 @@ function rewrapArtifactSources(homeDir: string): string[] {
  * MAY be satisfied-or-dead — the responder acts on presence, and the cost of a
  * superfluous rewrap is a useless-to-everyone-else ciphertext artifact.
  */
+function verifyRewrapRequest(req: RewrapRequest): boolean {
+  if (typeof req.requester_device_id !== 'string' || typeof req.signer_device_id !== 'string') return false;
+  if (req.signer_device_id !== req.requester_device_id) return false;
+  if (typeof req.public_key_spki_b64 !== 'string' || typeof req.signature_b64 !== 'string') return false;
+  if (!Number.isFinite(req.seq) || req.seq < 1) return false;
+  const { signature_b64, ...unsigned } = req;
+  try {
+    const pubKey = crypto.createPublicKey({ key: Buffer.from(req.public_key_spki_b64, 'base64'), format: 'der', type: 'spki' });
+    return crypto.verify(null, Buffer.from(canonicalJson(unsigned), 'utf8'), pubKey, Buffer.from(signature_b64, 'base64'));
+  } catch {
+    return false;
+  }
+}
+
 export function activeRewrapRequests(homeDir: string, ownDeviceId: string): RewrapRequest[] {
+  const pinnedPubByPeer = new Map<string, string>();
+  for (const peer of loadClusterPeers(homeDir).peers) {
+    if (peer.peer_device_id && peer.public_key_spki_b64) {
+      pinnedPubByPeer.set(peer.peer_device_id, peer.public_key_spki_b64);
+    }
+  }
   const latestByRequester = new Map<string, RewrapRequest>();
   for (const src of rewrapArtifactSources(homeDir)) {
     try {
@@ -150,6 +171,9 @@ export function activeRewrapRequests(homeDir: string, ownDeviceId: string): Rewr
       if (req.type !== 'rewrap-needed') continue;
       if (req.requester_device_id === ownDeviceId) continue; // never answer yourself
       if (req.undecryptable_count <= 0) continue;
+      if (!verifyRewrapRequest(req)) continue; // forged/unsigned/signer-mismatch refused
+      const pinned = pinnedPubByPeer.get(req.requester_device_id);
+      if (pinned && pinned !== req.public_key_spki_b64) continue; // pinned peer key mismatch refused
       const cur = latestByRequester.get(req.requester_device_id);
       if (!cur || req.seq > cur.seq) latestByRequester.set(req.requester_device_id, req);
     } catch { /* unreadable/malformed — skipped, never fatal */ }
@@ -200,16 +224,16 @@ export function keyDistributionCycle(params: {
   // arrivals (the actual pipe delivery path — ledger artifact_path -> digest file).
   type WrapSource = { memoryId: string; filePath: string };
   const sources: WrapSource[] = [];
+  const ownSuffix = `.${identity.device_id}.wrap.json`;
   if (fs.existsSync(wrapDir)) {
-    for (const f of fs.readdirSync(wrapDir).filter((x) => x.endsWith(`.${identity.device_id}.wrap.json`))) {
-      sources.push({ memoryId: f.split('.')[0]!, filePath: path.join(wrapDir, f) });
+    for (const f of fs.readdirSync(wrapDir).filter((x) => x.endsWith(ownSuffix))) {
+      sources.push({ memoryId: f.slice(0, -ownSuffix.length), filePath: path.join(wrapDir, f) });
     }
   }
-  const ownSuffix = `.${identity.device_id}.wrap.json`;
   for (const ap of ledgerArtifactPaths(homeDir, 'keywrap/')) {
     if (!ap.endsWith(ownSuffix)) continue;
     const base = ap.slice('keywrap/'.length);
-    sources.push({ memoryId: base.split('.')[0]!, filePath: inboxDigestPath(homeDir, ap) });
+    sources.push({ memoryId: base.slice(0, -ownSuffix.length), filePath: inboxDigestPath(homeDir, ap) });
   }
   if (sources.length > 0) {
     const mine: unknown[] = [];

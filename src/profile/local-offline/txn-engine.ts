@@ -191,7 +191,10 @@ function filterCreditableCoverageIds(
 // exported for the scan-binding adversarial probe (degradation-tiers.test) — the scan is
 // the trust-issuing surface xiaoc's shard3 review found unguarded, and locking it requires
 // direct observation rather than inference through downstream consumers
-export function collectEpochBatchCoverage(committedRoot: string): { coveredIds: Set<string>; certificateCount: number } {
+export function collectEpochBatchCoverage(
+  committedRoot: string,
+  scope?: { homeDir: string; namespaceId: string; spaceId: string },
+): { coveredIds: Set<string>; certificateCount: number } {
   const coveredIds = new Set<string>();
   let certificateCount = 0;
   if (!fs.existsSync(committedRoot)) return { coveredIds, certificateCount };
@@ -225,9 +228,9 @@ export function collectEpochBatchCoverage(committedRoot: string): { coveredIds: 
   // the whole-file semantics and pass no span.
   // scope derivation for scan-time signature verification (xiaoc 10+10 round-1): committedRoot
   // is <home>/namespaces/<ns>/spaces/<space>/history/committed — keys live at home level.
-  const scanSpaceId = path.basename(spaceRootDir);
-  const scanNamespaceId = path.basename(path.dirname(path.dirname(spaceRootDir)));
-  const scanHomeDir = path.dirname(path.dirname(path.dirname(path.dirname(spaceRootDir))));
+  const scanSpaceId = scope?.spaceId ?? path.basename(spaceRootDir);
+  const scanNamespaceId = scope?.namespaceId ?? path.basename(path.dirname(path.dirname(spaceRootDir)));
+  const scanHomeDir = scope?.homeDir ?? path.dirname(path.dirname(path.dirname(path.dirname(spaceRootDir))));
   const scanTrustedKeys = loadTrustedDeviceKeys(scanHomeDir).keys;
   const shardAuthenticCache = new Map<string, boolean>();
   const shardAuthentic = (
@@ -237,7 +240,7 @@ export function collectEpochBatchCoverage(committedRoot: string): { coveredIds: 
     lineByteStart?: number,
     lineByteEnd?: number,
   ): boolean => {
-    const cacheKey = `${txnId}${shardRelFromRoot}${lineByteStart ?? ''}${lineByteEnd ?? ''}`;
+    const cacheKey = `${txnId}|${shardRelFromRoot}|${lineByteStart ?? ''}|${lineByteEnd ?? ''}`;
     const cached = shardAuthenticCache.get(cacheKey);
     if (cached !== undefined) return cached;
     let ok = false;
@@ -301,15 +304,21 @@ export function collectEpochBatchCoverage(committedRoot: string): { coveredIds: 
       if (!fs.statSync(dir).isDirectory()) continue;
     } catch { continue; }
     for (const shard of fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
-      // byte-accurate line iteration: each line's byte span must be known so range-pinned
-      // authenticity can check containment (lines outside the pinned range earn no credit).
+      // byte-accurate line iteration: scan raw buffer for 0x0a so LF, CRLF, and
+      // no-trailing-newline lines produce exact [start, end) byte spans.
       const fileBuf = fs.readFileSync(path.join(dir, shard));
-      let scanPos = 0;
       const byteLines: Array<{ line: string; start: number; end: number }> = [];
-      for (const rawLine of fileBuf.toString('utf8').split(/\r?\n/)) {
-        const start = scanPos;
-        scanPos += Buffer.byteLength(rawLine, 'utf8') + 1;
-        byteLines.push({ line: rawLine, start, end: scanPos });
+      let lineStart = 0;
+      while (lineStart < fileBuf.length) {
+        const nlIdx = fileBuf.indexOf(0x0a, lineStart);
+        const lineEnd = nlIdx === -1 ? fileBuf.length : nlIdx + 1;
+        const contentEnd = nlIdx === -1 ? fileBuf.length : (nlIdx > lineStart && fileBuf[nlIdx - 1] === 0x0d ? nlIdx - 1 : nlIdx);
+        byteLines.push({
+          line: fileBuf.subarray(lineStart, contentEnd).toString('utf8'),
+          start: lineStart,
+          end: lineEnd,
+        });
+        lineStart = lineEnd;
       }
       for (const { line, start: lineByteStart, end: lineByteEnd } of byteLines) {
         if (!line.trim() || !line.includes('core:epoch_batch_certificate')) continue;
@@ -3209,6 +3218,7 @@ export class LocalOfflineEngine {
           if (!epochCoverage) {
             epochCoverage = collectEpochBatchCoverage(
               path.join(this.getLayout(namespaceId, spec.space_id).rootDir, 'history', 'committed'),
+              { homeDir: this.homeDir, namespaceId, spaceId: spec.space_id },
             ).coveredIds;
           }
           return assessRecordEvidence(def.tiers, { covered: epochCoverage.has(targetId) }).grade;
@@ -3227,7 +3237,13 @@ export class LocalOfflineEngine {
           const anchorGrades = new Map<string, string>();
           const messageGrades = new Map<string, string>();
           // coverage first: certificates may be committed after the records they cover
-          if (!epochCoverage) epochCoverage = collectEpochBatchCoverage(committedRoot).coveredIds;
+          if (!epochCoverage) {
+            epochCoverage = collectEpochBatchCoverage(committedRoot, {
+              homeDir: this.homeDir,
+              namespaceId,
+              spaceId: spec.space_id,
+            }).coveredIds;
+          }
           if (!unattestedPins) unattestedPins = readUnattestedPins(this.getLayout(namespaceId, spec.space_id).rootDir);
           if (fs.existsSync(committedRoot)) {
             for (const lineageDir of fs.readdirSync(committedRoot)) {

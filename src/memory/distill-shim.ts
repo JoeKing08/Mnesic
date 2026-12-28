@@ -42,7 +42,8 @@ export async function runDistillHook(homeDir: string, rawStdin: string): Promise
 const invokedDirectly = process.argv[1]?.replace(/\\/g, '/').includes('memory/distill-shim');
 if (invokedDirectly) {
   const homeIdx = process.argv.indexOf('--home');
-  const home = homeIdx >= 0 ? process.argv[homeIdx + 1] : path.join(os.homedir(), '.mns');
+  const homeArg = homeIdx >= 0 ? process.argv[homeIdx + 1] : undefined;
+  const home = homeArg && !homeArg.startsWith('--') ? homeArg : path.join(os.homedir(), '.mns');
   let input = '';
   process.stdin.on('data', (c) => { input += c; });
   process.stdin.on('end', () => {

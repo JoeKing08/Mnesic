@@ -45,3 +45,32 @@ test('BC1+BC2: KB-scale passes, 5MB rejected with honest 413', async () => {
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('xiaob-r3-HTTP1: non-object JSON-RPC payloads return 400 (-32600) instead of 500', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-http-r3-'));
+  try {
+    fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }), { mode: 0o600 });
+    initRemoteChannel(home, 'bcch', { egress: 'standard' });
+    const tokenFile = path.join(home, 'tokens.json');
+    fs.writeFileSync(tokenFile, JSON.stringify({ bcch: 'tok-bc' }), { mode: 0o600 });
+    const srv = serveMemoryMcpHttp({ home, port: 0, host: '127.0.0.1', tokenFile, plaintextAck: true });
+    await new Promise((r) => setTimeout(r, 300));
+    const port = (srv.address() as { port: number }).port;
+    try {
+      for (const body of ['null', '42', '[]']) {
+        const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: 'Bearer tok-bc' },
+          body,
+        });
+        assert.equal(res.status, 400, `body=${body} should return 400`);
+        const json = await res.json() as { error?: { code?: number } };
+        assert.equal(json.error?.code, -32600, `body=${body} should return JSON-RPC -32600`);
+      }
+    } finally {
+      srv.close();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

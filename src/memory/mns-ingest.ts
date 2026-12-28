@@ -57,8 +57,14 @@ function loadDistillConfig(homeDir: string): DistillConfig | null {
 function saveDistillConfig(homeDir: string, cfg: DistillConfig): void {
   fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   const p = path.join(homeDir, DISTILL_CONFIG_FILE);
+  const tmp = `${p}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   // birth-cert: replication=local-volatile-config; closure=single-file-per-home; ignition=operator-distiller-config
-  fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, p);
+  } finally {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
+  }
 }
 
 function loadCursor(homeDir: string): Record<string, string> {
@@ -74,8 +80,14 @@ function loadCursor(homeDir: string): Record<string, string> {
 function saveCursor(homeDir: string, cursor: Record<string, string>): void {
   fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   const p = path.join(homeDir, INGEST_CURSOR_FILE);
+  const tmp = `${p}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   // birth-cert: replication=local-volatile-cache; closure=bounded-by-ingested-file-paths; ignition=operator-ingest-cursor
-  fs.writeFileSync(p, JSON.stringify(cursor, null, 2) + '\n', { mode: 0o600 });
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(cursor, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, p);
+  } finally {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
+  }
 }
 
 function applyDistillConfigToEnv(homeDir: string): boolean {
@@ -147,7 +159,8 @@ function loadCommittedBeacons(homeDir: string): Map<string, CommittedBeaconRecor
 
 function parseFlag(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
-  return idx !== -1 && args[idx + 1] ? args[idx + 1] : undefined;
+  const next = idx !== -1 ? args[idx + 1] : undefined;
+  return next !== undefined && !next.startsWith('--') ? next : undefined;
 }
 
 async function handleConfig(args: string[], homeDir: string): Promise<void> {
@@ -389,6 +402,11 @@ async function main(): Promise<void> {
     console.log(`[OK] ${item.label} -> ${res.streams.length} stream(s), ${res.streams.reduce((n, s) => n + s.events.length, 0)} event(s)`);
   }
 
+  if (doDistill && verifiedStreams.length > 0 && !applyDistillConfigToEnv(homeDir)) {
+    console.error('mns ingest: distiller endpoint not configured. Run `mns ingest config --url <endpoint> --model <model> --key <key>` or set MNS_MEMORY_DISTILL_URL.');
+    process.exit(1);
+  }
+
   let archivedBeacons: string[] = [];
   if (doArchiveStream && verifiedStreams.length > 0) {
     const arch = archiveStreamsToStore(homeDir, verifiedStreams);
@@ -413,11 +431,6 @@ async function main(): Promise<void> {
   }
 
   if (doDistill && verifiedStreams.length > 0) {
-    const hasEndpoint = applyDistillConfigToEnv(homeDir);
-    if (!hasEndpoint) {
-      console.error('mns ingest: distiller endpoint not configured. Run `mns ingest config --url <endpoint> --model <model> --key <key>` or set MNS_MEMORY_DISTILL_URL.');
-      process.exit(1);
-    }
     const batchId = `ing_${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}_${crypto.randomBytes(2).toString('hex')}`;
     const engine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
     const bank = new MemoryBank(engine);

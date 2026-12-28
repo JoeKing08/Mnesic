@@ -18,7 +18,41 @@ export interface ProfileMigrationReport {
 }
 
 function readJson<T>(file: string): T { return JSON.parse(fs.readFileSync(file, 'utf8')) as T; }
-function packagePath(packageDir: string, rel: string): string { return path.join(packageDir, ...rel.split('/')); }
+
+/**
+ * xiaoc-r8: strict relative-path containment guard for both sync-package reads and
+ * cloud/shared-log exports (blocks `..`, `.`, backslashes, drive letters, NUL bytes,
+ * and any resolved escape outside `baseDir`).
+ */
+function resolveSafeRelativePath(baseDir: string, rel: string, context: string): string {
+  if (
+    typeof rel !== 'string' ||
+    !rel ||
+    rel.includes('\0') ||
+    rel.includes('\\') ||
+    rel.includes(':') ||
+    rel.startsWith('/') ||
+    rel.endsWith('/')
+  ) {
+    throw new Error(`unsafe ${context} path ${JSON.stringify(rel)}`);
+  }
+  const segments = rel.split('/');
+  if (segments.some((s) => !s || s === '.' || s === '..')) {
+    throw new Error(`unsafe ${context} path ${JSON.stringify(rel)}`);
+  }
+  const baseResolved = path.resolve(baseDir);
+  const targetResolved = path.resolve(baseResolved, ...segments);
+  const normCmp = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const relative = path.relative(normCmp(baseResolved), normCmp(targetResolved));
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new Error(`unsafe ${context} path ${JSON.stringify(rel)} escapes ${baseDir}`);
+  }
+  return targetResolved;
+}
+
+function packagePath(packageDir: string, rel: string): string {
+  return resolveSafeRelativePath(packageDir, rel, 'migration package');
+}
 
 function countWireRecords(packageDir: string, manifest: SyncPackageManifest, knownTypePrefixes: readonly string[] = ['core:']): { total: number; unknown: number } {
   let total = 0;
@@ -100,8 +134,11 @@ function causalOrder(bundles: ConsensusTransactionBundle[]): ConsensusTransactio
       if (!parentsOk) continue;
       const expectedJournal = bundle.manifest.expected_journal_head ?? null;
       if (expectedJournal !== null && journalProducer.has(expectedJournal) && !producedJournal.has(expectedJournal)) continue;
-      const epoch = Number(bundle.certificate.commit_intent_proof.fencing_epoch ?? Infinity);
-      if (epoch < bestEpoch) { bestEpoch = epoch; index = i; }
+      // xiaoc-r8: Infinity < Infinity is false, so bundles lacking fencing_epoch (or
+      // carrying non-finite values) previously left index=-1 and threw a false cycle error.
+      const rawEpoch = bundle.certificate.commit_intent_proof.fencing_epoch;
+      const epoch = typeof rawEpoch === 'number' && Number.isFinite(rawEpoch) ? rawEpoch : Infinity;
+      if (index < 0 || epoch < bestEpoch) { bestEpoch = epoch; index = i; }
     }
     if (index < 0) throw new Error('migration artifact causal closure is cyclic or incomplete');
     const [next] = remaining.splice(index, 1);
@@ -120,11 +157,18 @@ function loadMigrationPackage(
 ): { manifest: SyncPackageManifest; bundles: CloudTransactionBundle[]; wire: { total: number; unknown: number } } {
   const manifest = readJson<SyncPackageManifest>(path.join(packageDir, 'sync-package.manifest.json'));
   if (manifest.schema_version !== 'mnesic.syncpkg.1') throw new Error('unsupported sync package schema');
+  if (!Array.isArray(manifest.artifact_entries) || manifest.closure_sha256 !== entryClosure(manifest.artifact_entries)) {
+    throw new Error('migration package closure_sha256 mismatch — refusing tampered or corrupted package');
+  }
   const wire = countWireRecords(packageDir, manifest, knownTypePrefixes);
   const artifacts: Record<string, Uint8Array> = {};
   for (const entry of manifest.artifact_entries) {
     if (entry.kind === 'trust_evidence') continue;
-    artifacts[entry.path] = fs.readFileSync(packagePath(packageDir, entry.path));
+    const bytes = fs.readFileSync(packagePath(packageDir, entry.path));
+    if (typeof entry.sha256 !== 'string' || sha256Hex(bytes) !== entry.sha256) {
+      throw new Error(`migration package artifact sha256 mismatch for ${entry.path}`);
+    }
+    artifacts[entry.path] = bytes;
   }
   const bundles: CloudTransactionBundle[] = manifest.included_txn_ids.map((txnId) => {
     const manifestRel = `transactions/committed/${txnId}.manifest.json`;
@@ -192,13 +236,21 @@ export function exportSharedLogArtifacts(profile: SharedLogCloudObjectProfile, n
   const prefix = `spaces/${namespaceId}/${spaceId}/objects/`;
   const rows = profile.backend.list(prefix);
   fs.rmSync(outDir, { recursive: true, force: true });
-  const files: string[] = [];
+  // xiaoc-r8: mirror exportConsensusArtifacts — reassemble range-pinned segment extents
+  // back into whole segment files so shared-log round-trips preserve source layout
+  // byte-for-byte, and enforce strict relative-path containment.
+  const objectsMap: Record<string, Uint8Array> = {};
   for (const row of rows) {
     const rel = row.key.slice(prefix.length);
-    if (!rel || rel.includes('..') || rel.startsWith('/')) throw new Error(`unsafe shared-log export path ${rel}`);
-    const target = path.join(outDir, ...rel.split('/'));
+    resolveSafeRelativePath(outDir, rel, 'shared-log export');
+    objectsMap[rel] = row.bytes;
+  }
+  materializeSegmentObjects(objectsMap);
+  const files: string[] = [];
+  for (const [rel, bytes] of Object.entries(objectsMap)) {
+    const target = resolveSafeRelativePath(outDir, rel, 'shared-log export');
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, row.bytes);
+    fs.writeFileSync(target, bytes);
     files.push(rel);
   }
   return files.sort();
@@ -245,13 +297,13 @@ export function exportConsensusArtifacts(profile: OnlineConsensusProfile, namesp
   const objectsMap: Record<string, Uint8Array> = {};
   for (const row of rows) {
     const rel = row.key.slice(prefix.length);
-    if (!rel || rel.includes('..') || rel.startsWith('/')) throw new Error(`unsafe consensus export path ${rel}`);
+    resolveSafeRelativePath(outDir, rel, 'consensus export');
     objectsMap[rel] = row.bytes;
   }
   materializeSegmentObjects(objectsMap);
   const files: string[] = [];
   for (const [rel, bytes] of Object.entries(objectsMap)) {
-    const target = path.join(outDir, ...rel.split('/'));
+    const target = resolveSafeRelativePath(outDir, rel, 'consensus export');
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, bytes);
     files.push(rel);

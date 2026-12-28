@@ -48,22 +48,14 @@ function ledgerPath(homeDir: string): string {
   return path.join(homeDir, LEDGER);
 }
 
-function readLedger(homeDir: string): BeaconRecord[] {
-  const p = ledgerPath(homeDir);
-  if (!fs.existsSync(p)) return [];
-  return fs.readFileSync(p, 'utf8')
-    .split('\n')
-    .filter((l) => l.trim().length > 0)
-    .map((l) => JSON.parse(l) as BeaconRecord);
-}
-
 // round-2 self-attack repair: the naive shape re-read+re-parsed the WHOLE ledger
 // on every interlock check — cost per write grows with library age (the eternal-
 // growth family in the CPU dimension, same genus as scanAll). The ledger is
-// append-only; cache with mtime invalidation — one stat per access, full parse
-// only when the file actually changed.
+// append-only; cache with (mtimeMs, size) invalidation — one stat per access,
+// full parse only when the file actually changed.
 interface LedgerCache {
   mtimeMs: number;
+  size: number;
   exists: boolean;
   records: BeaconRecord[];
   byBeacon: Map<string, BeaconRecord>;
@@ -75,23 +67,26 @@ const ledgerCaches = new Map<string, LedgerCache>();
 function ledgerCache(homeDir: string): LedgerCache {
   const p = ledgerPath(homeDir);
   let mtimeMs = 0;
+  let size = 0;
   let exists = true;
   try {
-    mtimeMs = fs.statSync(p).mtimeMs;
+    const st = fs.statSync(p);
+    mtimeMs = st.mtimeMs;
+    size = st.size;
   } catch {
     exists = false;
   }
   const hit = ledgerCaches.get(homeDir);
-  if (hit && hit.mtimeMs === mtimeMs && hit.exists === exists) return hit;
+  if (hit && hit.mtimeMs === mtimeMs && hit.size === size && hit.exists === exists) return hit;
   const cache: LedgerCache = {
     mtimeMs,
+    size,
     exists,
     records: readLedgerUncached(homeDir),
     byBeacon: new Map(),
     bySessionGen: new Map(),
     settled: new Map(),
   };
-  cache.settled = new Map();
   for (const r of cache.records) {
     const asSettlement = r as unknown as SettlementRecord;
     if (asSettlement.kind === 'settlement') {
@@ -99,7 +94,7 @@ function ledgerCache(homeDir: string): LedgerCache {
       continue;
     }
     cache.byBeacon.set(r.beacon, r);
-    cache.bySessionGen.set(`${r.session_base}#${r.generation}`, r);
+    cache.bySessionGen.set(`${r.session_base}\0${r.generation}`, r);
   }
   ledgerCaches.set(homeDir, cache);
   return cache;
@@ -121,7 +116,7 @@ export function invalidateBeaconCache(homeDir: string): void {
 
 /** mint or return the existing beacon for one session generation. Idempotent. */
 export function beaconForSession(homeDir: string, sessionBase: string, generation: number): BeaconRecord {
-  const existing = readLedger(homeDir).find((r) => r.session_base === sessionBase && r.generation === generation);
+  const existing = ledgerCache(homeDir).bySessionGen.get(`${sessionBase}\0${generation}`);
   if (existing) return existing;
   const rec: BeaconRecord = {
     beacon: `mns-sid-${crypto.randomBytes(16).toString('hex')}`,
@@ -144,12 +139,12 @@ export function beaconForSession(homeDir: string, sessionBase: string, generatio
 /** validation for the write interlock: the beacon must be one this server issued. */
 export function isLegalBeacon(homeDir: string, beacon: string): boolean {
   if (!/^mns-sid-[0-9a-f]{32}$/.test(beacon)) return false;
-  return readLedger(homeDir).some((r) => r.beacon === beacon);
+  return ledgerCache(homeDir).byBeacon.has(beacon);
 }
 
 /** lookup for projection: which session generation a beacon belongs to. */
 export function beaconLookup(homeDir: string, beacon: string): BeaconRecord | null {
-  return readLedger(homeDir).find((r) => r.beacon === beacon) ?? null;
+  return ledgerCache(homeDir).byBeacon.get(beacon) ?? null;
 }
 
 /** record terminal settlement for a beacon — after this, writes are refused. */
@@ -157,6 +152,7 @@ export function settleBeacon(homeDir: string, beacon: string, reason: Settlement
   const cache = ledgerCache(homeDir);
   if (cache.settled.has(beacon)) return; // idempotent — settlement is state, not event
   const rec: SettlementRecord = { kind: 'settlement', beacon, settled_at: new Date().toISOString(), reason };
+  fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   // birth certificate — same ledger artifact as issuance (cert there); the delta:
   // 封口语义 settlement lines share the session-count bound; 点火源 written at
   // stream-close/volatile-settlement events; 复制分类 identical to issuance.

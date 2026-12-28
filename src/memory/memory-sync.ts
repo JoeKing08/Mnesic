@@ -213,11 +213,23 @@ async function main(): Promise<void> {
     const space = arg(args, 'space');
     const to = arg(args, 'to');
     if (!space) fail('rehome requires --space <spaceId>');
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(space) || space === '.' || space === '..') {
+      fail(`invalid --space '${space}' — must be a safe single-segment identifier`);
+    }
     if (!to || !path.isAbsolute(to)) fail('rehome requires --to <absolute path> — silent placement is silent loss');
     const locations = loadSpaceLocations(home);
-    const currentRoot = locations[space] ?? path.join(home, 'namespaces', 'memory', 'spaces', space);
+    const currentRoot = path.resolve(locations[space] ?? path.join(home, 'namespaces', 'memory', 'spaces', space));
+    const resolvedTo = path.resolve(to);
+    const normCmp = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+    const isSameOrInside = (child: string, parent: string): boolean => {
+      const rel = path.relative(normCmp(parent), normCmp(child));
+      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    };
+    if (isSameOrInside(resolvedTo, currentRoot) || isSameOrInside(currentRoot, resolvedTo)) {
+      fail(`refused — target ${resolvedTo} overlaps source ${currentRoot} (same path or nested directory would corrupt the bank during copy)`);
+    }
     if (!fs.existsSync(currentRoot)) fail(`space '${space}' not found at ${currentRoot} — nothing to move`);
-    if (fs.existsSync(to) && fs.readdirSync(to).length > 0) fail(`target ${to} exists and is non-empty — refusing to merge into unknown content`);
+    if (fs.existsSync(resolvedTo) && fs.readdirSync(resolvedTo).length > 0) fail(`target ${resolvedTo} exists and is non-empty — refusing to merge into unknown content`);
     // xiaoc hunt-s2 round-8: rehome of a LIVE bank is a torn-copy machine — sqlite WAL
     // files and jsonl segments copy at different instants mid-write, file+byte counts
     // pass regardless, and the registry then points production at the torn copy while
@@ -297,16 +309,25 @@ async function main(): Promise<void> {
         fail(`copy content verification FAILED — cannot open sqlite copy ${dbPath}: ${(err as Error).message}. The copy is suspect; registry untouched`);
       }
     }
-    locations[space] = to;
+    locations[space] = resolvedTo;
     saveSpaceLocations(home, locations);
     // retire source by rename — never delete operator data mechanically
     const retired = `${currentRoot}.retired-${Date.now()}`;
-    // only rename when the source is inside home (external sources are the operator's own filesystem business)
-    if (!loadSpaceLocations(home)[space] || currentRoot.startsWith(path.join(home, 'namespaces'))) {
-      try { fs.renameSync(currentRoot, retired); } catch { /* rename failure is cosmetic — registry already points at the copy */ }
+    // only rename when the source is inside home/namespaces (external sources are the operator's own filesystem business)
+    const homeNamespacesRoot = path.resolve(home, 'namespaces');
+    let sourceRetired = false;
+    if (isSameOrInside(currentRoot, homeNamespacesRoot)) {
+      try {
+        fs.renameSync(currentRoot, retired);
+        sourceRetired = true;
+      } catch { /* rename failure is cosmetic — registry already points at the copy */ }
     }
-    console.log(`rehomed '${space}': ${before.files} files/${before.bytes}B copied to ${to} — ${sqliteVerified ? 'content-verified (byte counts + sqlite integrity_check)' : 'byte counts matched; no sqlite present, so no content-level check applied — run fsck-style inspection before trusting if the daemon was mid-write'}`);
-    console.log(`registry updated — daemon reads the bank there from now on. source retired at ${retired} (inspect, then delete by hand when confident)`);
+    console.log(`rehomed '${space}': ${before.files} files/${before.bytes}B copied to ${resolvedTo} — ${sqliteVerified ? 'content-verified (byte counts + sqlite integrity_check)' : 'byte counts matched; no sqlite present, so no content-level check applied — run fsck-style inspection before trusting if the daemon was mid-write'}`);
+    if (sourceRetired) {
+      console.log(`registry updated — daemon reads the bank there from now on. source retired at ${retired} (inspect, then delete by hand when confident)`);
+    } else {
+      console.log(`registry updated — daemon reads the bank there from now on. previous external source left untouched at ${currentRoot} (inspect, then remove by hand when confident)`);
+    }
     console.log(`note: memory KEYS stay in home (memory-keys/${space}/) — the external volume carries data, not keys; the volume alone is encrypted dead weight, honestly by design (v1)`);
     return;
   }
@@ -595,8 +616,10 @@ async function main(): Promise<void> {
       const store = new StreamStore(home);
       let collCount = 0;
       const collAlertIdx: number[] = [];
+      const seenCollBeacons = new Set<string>();
       for (const meta of store.scanMetadata()) {
-        if (!meta.beacon.endsWith('--collision')) continue;
+        if (!meta.beacon.endsWith('--collision') || seenCollBeacons.has(meta.beacon)) continue;
+        seenCollBeacons.add(meta.beacon);
         for (const entry of store.entriesOf(meta.beacon)) {
           collCount++;
           const at = entry.received_at ?? '';
@@ -664,8 +687,10 @@ async function main(): Promise<void> {
       const visBeacons = new Set(listBeacons(home).filter((b) => b.session_base.startsWith('operator-visibility-audit')).map((b) => b.beacon));
       const store = new StreamStore(home);
       let visCount = 0;
+      const seenVisBeacons = new Set<string>();
       for (const meta of store.scanMetadata()) {
-        if (!visBeacons.has(meta.beacon)) continue;
+        if (!visBeacons.has(meta.beacon) || seenVisBeacons.has(meta.beacon)) continue;
+        seenVisBeacons.add(meta.beacon);
         for (const entry of store.entriesOf(meta.beacon)) {
           visCount++;
           const at = entry.received_at ?? '';
@@ -685,8 +710,10 @@ async function main(): Promise<void> {
       const frBeacons = new Set(listBeacons(home).filter((b) => b.session_base.startsWith('session-fracture-audit')).map((b) => b.beacon));
       const store = new StreamStore(home);
       let frCount = 0;
+      const seenFrBeacons = new Set<string>();
       for (const meta of store.scanMetadata()) {
-        if (!frBeacons.has(meta.beacon)) continue;
+        if (!frBeacons.has(meta.beacon) || seenFrBeacons.has(meta.beacon)) continue;
+        seenFrBeacons.add(meta.beacon);
         for (const entry of store.entriesOf(meta.beacon)) {
           frCount++;
           const at = entry.received_at ?? '';
@@ -706,8 +733,10 @@ async function main(): Promise<void> {
       const zBeacons = new Set(listBeacons(home).filter((b) => b.session_base.endsWith('-zombie')).map((b) => b.beacon));
       const store = new StreamStore(home);
       let zCount = 0;
+      const seenZBeacons = new Set<string>();
       for (const meta of store.scanMetadata()) {
-        if (!zBeacons.has(meta.beacon)) continue;
+        if (!zBeacons.has(meta.beacon) || seenZBeacons.has(meta.beacon)) continue;
+        seenZBeacons.add(meta.beacon);
         for (const entry of store.entriesOf(meta.beacon)) {
           zCount++;
           const at = entry.received_at ?? '';
@@ -854,9 +883,10 @@ async function main(): Promise<void> {
       const store = new StreamStore(home);
       const { beaconForSession } = await import('./beacons.js');
       const rec = beaconForSession(home, 'operator-visibility-audit', 1);
+      const seq = store.entriesOf(rec.beacon).length + 1;
       store.append({
         beacon: rec.beacon,
-        turn_seq: 0,
+        turn_seq: seq,
         user_msg: `bank-visibility flip: space='${space}' ${prior} -> ${to} reason='${reason}' at=${new Date().toISOString()} — dangerous-goods clearance of the online-query surface`,
         verbatim: true,
       });
@@ -892,6 +922,7 @@ async function main(): Promise<void> {
     const reason = arg(args, 'reason') ?? 'operator relocation';
     if (!id) fail('relocate requires --id <memory_id>');
     if (!to) fail('relocate requires --to <space> — silent placement is silent loss');
+    classificationGate(home, from, to, args);
     const { engine } = openBank(home);
     try {
       const res = relocateMemory(engine, id, from, to, reason);
@@ -925,8 +956,12 @@ async function main(): Promise<void> {
     const DECLARATION = 'THIS FILE IS A POINT-IN-TIME PLAINTEXT-GRADE COPY OF THE MEMORY BANK. forget/delete operations DO NOT PROPAGATE INTO THIS FILE. If encrypted (default): destroying the sibling .key file crypto-shreds this export — forgetting jurisdiction is preserved. If plaintext: its destruction is your physical responsibility.';
     interface DumpLine { kind: string; [k: string]: unknown }
     const lines: DumpLine[] = [];
-    lines.push({ kind: 'dump_header', schema: 'mns-memory-dump/v1', exported_at: new Date().toISOString(), encrypted: !plaintext, declaration: DECLARATION });
-    const { bank: dumpBank } = openBank(home);
+    const dumpSpace = arg(args, 'space');
+    if (dumpSpace !== undefined && (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(dumpSpace) || dumpSpace === '.' || dumpSpace === '..')) {
+      fail(`invalid --space '${dumpSpace}' — must be a safe single-segment identifier`);
+    }
+    lines.push({ kind: 'dump_header', schema: 'mns-memory-dump/v1', space_id: dumpSpace ?? 'bank', exported_at: new Date().toISOString(), encrypted: !plaintext, declaration: DECLARATION });
+    const { bank: dumpBank } = openBank(home, dumpSpace);
     const entries = dumpBank.scan({}).sort((a, b) => a.memory_id.localeCompare(b.memory_id));
     for (const e of entries) {
       lines.push({
@@ -937,14 +972,15 @@ async function main(): Promise<void> {
         importance: e.importance,
         trust_tier: (e as { trust_tier?: string }).trust_tier ?? null,
         tags: e.tags ?? [],
-        valid_from: (e as { valid_from?: string | null }).valid_from ?? null,
-        valid_until: (e as { valid_until?: string | null }).valid_until ?? null,
+        valid_from: e.valid_from ?? null,
+        valid_to: e.valid_to ?? null,
+        valid_until: e.valid_to ?? null,
       });
     }
     // forgotten tombstones: existence facts only — audit completeness without content
     try {
       const forgetful = dumpBank.scan({ include_forgotten_metadata: true } as never) as unknown as Array<{ memory_id: string; forgotten?: boolean; trust_tier?: string }>;
-      for (const f of forgetful.filter((x) => x.forgotten)) {
+      for (const f of forgetful.filter((x) => x.forgotten).sort((a, b) => a.memory_id.localeCompare(b.memory_id))) {
         lines.push({ kind: 'forgotten_tombstone', memory_id: f.memory_id, trust_tier: f.trust_tier ?? null, note: 'existed and was forgotten — content destroyed, existence attested for audit completeness' });
       }
     } catch { /* tombstone metadata is best-effort — absence honest, never fatal */ }

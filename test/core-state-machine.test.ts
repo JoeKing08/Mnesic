@@ -7,6 +7,7 @@ import {
   projectMailboxState,
   verifyMailboxReceiptAck,
 } from '../src/core/state-machine.js';
+import { HybridLogicalClock } from '../src/core/hlc.js';
 import {
   SCHEMA_VERSION,
   type JournalEventRecord,
@@ -768,4 +769,59 @@ test('projection must be order-invariant: child-before-parent array order must n
   assert.equal(projReversed.conflicts.length, 0, `reversed order must be equally conflict-free — order-invariance regression lock`);
   assert.equal(projReversed.grants.has('grant_child'), true);
   assert.equal(projOrdered.grants.has('grant_child'), true);
+});
+
+test('xiaob-r7: colliding grant_issued events converge order-independently and consumer_event_ids are sorted', () => {
+  const gA = makeJournalEvent({
+    journal_event_id: 'je_g_a',
+    event_type: 'core:grant_issued',
+    data: {
+      grant_id: 'grt_col',
+      issuer_lineage_id: 'strm_main',
+      grantee_lineage_id: 'strm_a',
+      allowed_actions: ['fork'],
+      workspace_scope: ['*'],
+      max_total_spawns: 1,
+      max_depth: 1,
+      can_redelegate: false,
+    },
+  });
+  const gB = makeJournalEvent({
+    journal_event_id: 'je_g_b',
+    event_type: 'core:grant_issued',
+    data: {
+      grant_id: 'grt_col',
+      issuer_lineage_id: 'strm_main',
+      grantee_lineage_id: 'strm_b',
+      allowed_actions: ['fork'],
+      workspace_scope: ['*'],
+      max_total_spawns: 5,
+      max_depth: 1,
+      can_redelegate: true,
+    },
+  });
+  const d1 = makeJournalEvent({
+    journal_event_id: 'je_d1',
+    event_type: 'core:dispatch_committed',
+    data: { dispatch_id: 'd1', grant_id: 'grt_col' },
+  });
+  const d2 = makeJournalEvent({
+    journal_event_id: 'je_d2',
+    event_type: 'core:dispatch_committed',
+    data: { dispatch_id: 'd2', grant_id: 'grt_col' },
+  });
+
+  const p1 = projectJournalState('thr_1', [gA, gB, d1, d2]);
+  const p2 = projectJournalState('thr_1', [gB, gA, d2, d1]);
+  assert.deepEqual(p1.conflicts, p2.conflicts, 'colliding grant_issued conflicts must be identical regardless of input order');
+  assert.deepEqual(p1.grants.get('grt_col'), p2.grants.get('grt_col'), 'projected grant state (including consumer_event_ids) must be merge-order invariant');
+  assert.deepEqual(p1.grants.get('grt_col')?.consumer_event_ids, ['je_d1', 'je_d2']);
+});
+
+test('xiaob-r7: HybridLogicalClock.merge rejects negative and fractional remote counters', () => {
+  const hlc = new HybridLogicalClock('node_a', () => 1000);
+  assert.throws(() => hlc.merge({ wall_ms: 1000, counter: -1, node_id: 'node_b' }), /malformed/);
+  assert.throws(() => hlc.merge({ wall_ms: 1000, counter: 1.5, node_id: 'node_b' }), /malformed/);
+  const ok = hlc.merge({ wall_ms: 1000, counter: 2, node_id: 'node_b' });
+  assert.equal(ok.counter, 3);
 });
