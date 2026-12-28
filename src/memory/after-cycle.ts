@@ -22,8 +22,12 @@ function discoverLocalBankSpaces(homeDir: string): string[] {
       }
     } catch { /* unreadable spaces dir handled by fallback below */ }
   }
-  for (const [spaceId, extRoot] of Object.entries(loadSpaceLocations(homeDir))) {
-    if (fs.existsSync(extRoot)) spaces.add(spaceId);
+  try {
+    for (const [spaceId, extRoot] of Object.entries(loadSpaceLocations(homeDir))) {
+      if (fs.existsSync(extRoot)) spaces.add(spaceId);
+    }
+  } catch (err) {
+    console.error(`space-locations.json unreadable in after-cycle (continuing with in-home spaces): ${(err as Error).message}`);
   }
   if (spaces.size === 0) spaces.add(MEMORY_DEFAULT_SPACE);
   return [...spaces].sort();
@@ -110,8 +114,9 @@ export function memoryAfterCycleFactory(home: string, openBank: OpenBankFn): () 
           const identical: string[] = [];
           const bySpace = new Map<string, WrappedMemoryKey[]>();
           for (const raw of wraps) {
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
             const w = raw as WrappedMemoryKey;
-            const targetSpace = typeof w?.space_id === 'string' && w.space_id.length > 0 ? w.space_id : MEMORY_DEFAULT_SPACE;
+            const targetSpace = typeof w.space_id === 'string' && w.space_id.length > 0 ? w.space_id : MEMORY_DEFAULT_SPACE;
             const list = bySpace.get(targetSpace) ?? [];
             list.push(w);
             bySpace.set(targetSpace, list);

@@ -42,7 +42,7 @@ function assertSafeKeyComponent(value: string, field: string): void {
  * tmp+rename within the same directory; caller-side existsSync/EEXIST handling preserved.
  */
 function atomicWriteKeyFile(p: string, key: Buffer): void {
-  const tmp = `${p}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
+  const tmp = `${p}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   fs.writeFileSync(tmp, key, { mode: 0o600, flag: 'wx' });
   try {
     // link(2) is the atomic no-clobber publish: it fails EEXIST if the target appeared
@@ -183,7 +183,13 @@ export class MemoryKeyStore {
         if (len > 0) {
           const fd = fs.openSync(target, 'r+');
           try {
-            fs.writeSync(fd, crypto.randomBytes(len), 0);
+            const noise = crypto.randomBytes(len);
+            let written = 0;
+            while (written < noise.length) {
+              const n = fs.writeSync(fd, noise, written, noise.length - written, written);
+              if (n <= 0) throw new Error(`short overwrite during key shred (${written}/${noise.length} bytes)`);
+              written += n;
+            }
             fs.fsyncSync(fd);
           } finally {
             fs.closeSync(fd);

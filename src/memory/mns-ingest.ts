@@ -48,7 +48,16 @@ function loadDistillConfig(homeDir: string): DistillConfig | null {
   const p = path.join(homeDir, DISTILL_CONFIG_FILE);
   if (!fs.existsSync(p)) return null;
   try {
-    return JSON.parse(fs.readFileSync(p, 'utf8')) as DistillConfig;
+    const parsed: unknown = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const cfg = parsed as Record<string, unknown>;
+    if (typeof cfg.url !== 'string' || typeof cfg.model !== 'string') return null;
+    return {
+      url: cfg.url,
+      model: cfg.model,
+      ...(typeof cfg.key === 'string' && cfg.key.length > 0 ? { key: cfg.key } : {}),
+      updated_at: typeof cfg.updated_at === 'string' ? cfg.updated_at : '',
+    };
   } catch {
     return null;
   }
@@ -69,11 +78,18 @@ function saveDistillConfig(homeDir: string, cfg: DistillConfig): void {
 
 function loadCursor(homeDir: string): Record<string, string> {
   const p = path.join(homeDir, INGEST_CURSOR_FILE);
-  if (!fs.existsSync(p)) return {};
+  const out = Object.create(null) as Record<string, string>;
+  if (!fs.existsSync(p)) return out;
   try {
-    return JSON.parse(fs.readFileSync(p, 'utf8')) as Record<string, string>;
+    const parsed: unknown = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (typeof v === 'string') out[k] = v;
+    }
+    return out;
   } catch {
-    return {};
+    return out;
   }
 }
 
@@ -351,7 +367,7 @@ async function main(): Promise<void> {
     let acquired: { contentHash: string; res: Awaited<ReturnType<typeof ingestLocalFile>> };
     if (!isUrl) {
       const preHash = crypto.createHash('sha256').update(fs.readFileSync(item.key)).digest('hex');
-      if (!force && cursor[item.key] === preHash) {
+      if (!force && Object.hasOwn(cursor, item.key) && cursor[item.key] === preHash) {
         skippedUnchanged += 1;
         console.log(`[SKIP unchanged] ${item.label}`);
         continue;
@@ -359,7 +375,7 @@ async function main(): Promise<void> {
     }
     acquired = await item.acquire();
     const { contentHash, res } = acquired;
-    if (isUrl && !force && cursor[item.key] === contentHash) {
+    if (isUrl && !force && Object.hasOwn(cursor, item.key) && cursor[item.key] === contentHash) {
       skippedUnchanged += 1;
       console.log(`[SKIP unchanged] ${item.label}`);
       continue;
@@ -376,7 +392,7 @@ async function main(): Promise<void> {
       continue;
     }
 
-    const cached = cache[res.fingerprint];
+    const cached = Object.hasOwn(cache, res.fingerprint) ? cache[res.fingerprint] : undefined;
     if (!cached && !confirm) {
       unconfirmed += 1;
       console.log(`[NEW FINGERPRINT ${res.fingerprint}] Operator preview required (re-run with --confirm):`);

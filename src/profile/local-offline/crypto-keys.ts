@@ -140,6 +140,19 @@ export interface TrustedKeysRegistry {
   keys: TrustedDeviceKey[];
 }
 
+function writeAtomicExclusive(filePath: string, data: string): void {
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
+  try {
+    fs.writeFileSync(tmpPath, data, 'utf8');
+    ensureExclusiveAcl(tmpPath, 'file');
+    fs.renameSync(tmpPath, filePath);
+    ensureExclusiveAcl(filePath, 'file');
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore cleanup errors */ }
+    throw err;
+  }
+}
+
 export function loadOrCreateDeviceIdentity(
   homeDir: string,
 ): LocalDeviceIdentity {
@@ -157,8 +170,7 @@ export function loadOrCreateDeviceIdentity(
       loaded.encryption_private_key_pkcs8_b64 = Buffer.from(
         enc.privateKey.export({ type: 'pkcs8', format: 'der' }),
       ).toString('base64');
-      fs.writeFileSync(idFile, JSON.stringify(loaded, null, 2), 'utf8');
-      ensureExclusiveAcl(idFile, 'file');
+      writeAtomicExclusive(idFile, JSON.stringify(loaded, null, 2));
     }
     return loaded;
   }
@@ -178,8 +190,7 @@ export function loadOrCreateDeviceIdentity(
     ).toString('base64'),
     created_at: new Date().toISOString(),
   };
-  fs.writeFileSync(idFile, JSON.stringify(identity, null, 2), 'utf8');
-  ensureExclusiveAcl(idFile, 'file');
+  writeAtomicExclusive(idFile, JSON.stringify(identity, null, 2));
   return identity;
 }
 
@@ -324,18 +335,23 @@ export function verifyCommitIntentProofSignature(
     };
   }
 
-  const keyEntry = trustedKeys.find(
+  const spacePins = trustedKeys.filter(
     (k) => k.device_id === proof.signer_device_id && k.namespace_id === namespaceId && k.space_id === spaceId,
-  ) ?? trustedKeys.find(
+  );
+  const globalPins = trustedKeys.filter(
     (k) => k.device_id === proof.signer_device_id && k.namespace_id === namespaceId && k.space_id === undefined,
   );
-  if (!keyEntry) {
+  const candidatePins = spacePins.length > 0 ? spacePins : globalPins;
+  if (candidatePins.length === 0) {
     return {
       valid: false,
       reason: `Device ${proof.signer_device_id} is not out-of-band pinned in trusted_device_keys for namespace ${namespaceId}`,
     };
   }
-  if (keyEntry.public_key_spki_b64 !== proof.public_key_spki_b64) {
+  const keyEntry =
+    spacePins.find((k) => k.public_key_spki_b64 === proof.public_key_spki_b64) ??
+    globalPins.find((k) => k.public_key_spki_b64 === proof.public_key_spki_b64);
+  if (!keyEntry) {
     return {
       valid: false,
       reason: `Public key mismatch for device ${proof.signer_device_id}`,
@@ -397,11 +413,7 @@ export function saveTrustedDeviceKeys(
 ): void {
   ensureExclusiveAcl(homeDir, 'dir');
   const filePath = path.join(homeDir, 'trusted-device-keys.json');
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
-  fs.writeFileSync(tmpPath, JSON.stringify(registry, null, 2), 'utf8');
-  ensureExclusiveAcl(tmpPath, 'file');
-  fs.renameSync(tmpPath, filePath);
-  ensureExclusiveAcl(filePath, 'file');
+  writeAtomicExclusive(filePath, JSON.stringify(registry, null, 2));
 }
 
 export function pinTrustedDeviceKey(

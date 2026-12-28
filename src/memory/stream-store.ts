@@ -84,6 +84,18 @@ function atomicAppendLine(file: string, line: string): void {
   fs.appendFileSync(file, line + '\n', { mode: 0o600 });
 }
 
+function writeFileAtomic(file: string, data: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore cleanup failure */ }
+    throw err;
+  }
+}
+
 export class StreamKeyMissingError extends Error {
   constructor(entryId: string) {
     super(`stream key for ${entryId} is missing — entry is shredded (TTL expired) or the key tree is damaged`);
@@ -234,7 +246,15 @@ export class StreamStore {
       const segFile = this.segmentPath(beacon);
       const raw = fs.readFileSync(segFile, 'utf8');
       const segBytes = Buffer.byteLength(raw, 'utf8');
-      const all = raw.split('\n').filter((l) => l.trim().length > 0).map((l) => JSON.parse(l) as StreamEntry);
+      const all: StreamEntry[] = [];
+      for (const l of raw.split('\n')) {
+        if (!l.trim()) continue;
+        try {
+          all.push(JSON.parse(l) as StreamEntry);
+        } catch {
+          console.error(`stream-store: skipped malformed JSON line in segment '${beacon}' during rebuildIndex`);
+        }
+      }
       const entries = all.filter((e) => this.hasKey(e.entry_id));
       entries.forEach((e, i) => {
         out.push(JSON.stringify({
@@ -260,10 +280,7 @@ export class StreamStore {
       // null again). The tail is the tombstone set xiaoc's prescription required.
       out.push(JSON.stringify({ kind: 'tail', beacon, seg_bytes: segBytes }));
     }
-    fs.mkdirSync(path.dirname(this.indexPath()), { recursive: true, mode: 0o700 });
-    const tmp = `${this.indexPath()}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, out.join('\n') + (out.length > 0 ? '\n' : ''), { mode: 0o600 });
-    fs.renameSync(tmp, this.indexPath());
+    writeFileAtomic(this.indexPath(), out.join('\n') + (out.length > 0 ? '\n' : ''));
     scanIndexParseCache.delete(this.indexPath());
   }
 
@@ -485,10 +502,16 @@ export class StreamStore {
   entriesOf(beacon: string): StreamEntry[] {
     const file = this.segmentPath(beacon);
     if (!fs.existsSync(file)) return [];
-    return fs.readFileSync(file, 'utf8')
-      .split('\n')
-      .filter((l) => l.trim().length > 0)
-      .map((l) => JSON.parse(l) as StreamEntry);
+    const out: StreamEntry[] = [];
+    for (const l of fs.readFileSync(file, 'utf8').split('\n')) {
+      if (!l.trim()) continue;
+      try {
+        out.push(JSON.parse(l) as StreamEntry);
+      } catch {
+        console.error(`stream-store: skipped malformed JSON line in segment '${beacon}' during entriesOf`);
+      }
+    }
+    return out;
   }
 
   /** all entries across beacons — scan projection, unordered across segments. */
@@ -527,18 +550,20 @@ export class StreamStore {
     const now = new Date().toISOString();
     const rewritten = lines.map((l) => {
       if (!l.trim()) return l;
-      const e = JSON.parse(l) as StreamEntry;
-      if (e.entry_id === entryId && e.consumed_at === null) {
-        hit = true;
-        return JSON.stringify({ ...e, consumed_at: now });
+      try {
+        const e = JSON.parse(l) as StreamEntry;
+        if (e.entry_id === entryId && e.consumed_at === null) {
+          hit = true;
+          return JSON.stringify({ ...e, consumed_at: now });
+        }
+      } catch {
+        console.error(`stream-store: preserved malformed JSON line in segment '${beacon}' during markConsumed`);
       }
       return l;
     });
     if (hit) {
       // rewrite-in-place: segment files are small by rotation discipline; atomicity via tmp+rename
-      const tmp = `${file}.tmp-${process.pid}`;
-      fs.writeFileSync(tmp, rewritten.join('\n'), { mode: 0o600 });
-      fs.renameSync(tmp, file);
+      writeFileAtomic(file, rewritten.join('\n'));
       try {
         this.appendIndexLine({ kind: 'consumed', entry_id: entryId, beacon, consumed_at: now, seg_bytes: fs.statSync(file).size });
       } catch { /* projection failure — cold rebuild covers it */ }
@@ -563,17 +588,19 @@ export class StreamStore {
     const markedIds: string[] = [];
     const rewritten = lines.map((l) => {
       if (!l.trim()) return l;
-      const e = JSON.parse(l) as StreamEntry;
-      if (wanted.has(e.entry_id) && e.consumed_at === null) {
-        markedIds.push(e.entry_id);
-        return JSON.stringify({ ...e, consumed_at: now });
+      try {
+        const e = JSON.parse(l) as StreamEntry;
+        if (wanted.has(e.entry_id) && e.consumed_at === null) {
+          markedIds.push(e.entry_id);
+          return JSON.stringify({ ...e, consumed_at: now });
+        }
+      } catch {
+        console.error(`stream-store: preserved malformed JSON line in segment '${beacon}' during markConsumedMany`);
       }
       return l;
     });
     if (markedIds.length === 0) return 0;
-    const tmp = `${file}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, rewritten.join('\n'), { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    writeFileAtomic(file, rewritten.join('\n'));
     const segBytes = fs.statSync(file).size;
     for (const id of markedIds) {
       try {

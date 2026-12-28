@@ -439,3 +439,96 @@ test('xiaoc-r5-A1: memoryAfterCycleFactory routes multi-space wraps without cros
     fs.rmSync(hB, { recursive: true, force: true });
   }
 });
+
+test('xiaob-r5-audit: activeRewrapRequests rejects path-traversal requester_device_id and Duty-3 destroys wraps by parsed memory_id', async () => {
+  const nodeCrypto = await import('node:crypto');
+  const { canonicalJson } = await import('../src/core/canonical.js');
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-r5-rewrap-'));
+  try {
+    const eng = new LocalOfflineEngine({ homeDir: h, registry: memoryRegistry() });
+    const evilKp = nodeCrypto.generateKeyPairSync('ed25519');
+    const evilPub = Buffer.from(evilKp.publicKey.export({ type: 'spki', format: 'der' })).toString('base64');
+    const unsigned = {
+      type: 'rewrap-needed' as const,
+      requester_device_id: '../../escaped-target',
+      seq: 1,
+      wall_iso: new Date().toISOString(),
+      undecryptable_count: 3,
+      encryption_public_key_spki_b64: eng.identity.encryption_public_key_spki_b64 ?? '',
+      signer_device_id: '../../escaped-target',
+      public_key_spki_b64: evilPub,
+    };
+    const sig = nodeCrypto.sign(null, Buffer.from(canonicalJson(unsigned), 'utf8'), evilKp.privateKey).toString('base64');
+    const rdir = path.join(h, 'rewrap');
+    fs.mkdirSync(rdir, { recursive: true });
+    fs.writeFileSync(path.join(rdir, 'evil.seq000001.json'), JSON.stringify({ ...unsigned, signature_b64: sig }));
+
+    const reqs = activeRewrapRequests(h, eng.identity.device_id);
+    assert.equal(reqs.length, 0, 'path-traversal requester_device_id must be rejected');
+
+    // Duty-3: filename prefix differs from parsed memory_id — must still destroy by parsed memory_id
+    const wdir = path.join(h, 'keywrap');
+    fs.mkdirSync(wdir, { recursive: true });
+    const weirdWrapPath = path.join(wdir, `alias-name.${eng.identity.device_id}.wrap.json`);
+    fs.writeFileSync(weirdWrapPath, JSON.stringify({ memory_id: 'mem_real_123', target_device_id: eng.identity.device_id }));
+    const res = keyDistributionCycle({
+      homeDir: h,
+      identity: eng.identity,
+      scanUndecryptableCount: () => 0,
+      exportWraps: () => [],
+      importWraps: () => ({ imported: ['mem_real_123'], identical: [] }),
+    });
+    assert.equal(res.consumed, 1);
+    assert.equal(fs.existsSync(weirdWrapPath), false, 'consumed wrap must be destroyed using parsed memory_id');
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});
+
+test('xiaob-r7-audit: unwrapMemoryKey rejects null/array wraps, empty prekey_id, and oversized wrapped_b64 with KeyWrapError', async () => {
+  const nodeCrypto = await import('node:crypto');
+  const { unwrapMemoryKey, wrapMemoryKey, KeyWrapError } = await import('../src/memory/keywrap.js');
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-r7-keywrap-'));
+  try {
+    const eng = new LocalOfflineEngine({ homeDir: h, registry: memoryRegistry() });
+    const kp = nodeCrypto.generateKeyPairSync('x25519');
+    const pub = Buffer.from(kp.publicKey.export({ type: 'spki', format: 'der' })).toString('base64');
+    const priv = Buffer.from(kp.privateKey.export({ type: 'pkcs8', format: 'der' })).toString('base64');
+    const rawKey = nodeCrypto.randomBytes(32);
+
+    assert.throws(
+      () => unwrapMemoryKey({ wrap: null as never, recipientDeviceId: 'dev-b', recipientEncryptionPrivB64: priv, recipientEncryptionPubB64: pub }),
+      KeyWrapError,
+    );
+    assert.throws(
+      () => unwrapMemoryKey({ wrap: [] as never, recipientDeviceId: 'dev-b', recipientEncryptionPrivB64: priv, recipientEncryptionPubB64: pub }),
+      KeyWrapError,
+    );
+
+    const valid = wrapMemoryKey({
+      memoryId: 'mem_r7',
+      spaceId: 'bank',
+      targetDeviceId: 'dev-b',
+      recipientEncryptionPubB64: pub,
+      rawKey,
+      senderIdentity: eng.identity,
+    });
+    // Empty prekey_id must never silently fall back to static key
+    assert.throws(
+      () => unwrapMemoryKey({ wrap: { ...valid, prekey_id: '' }, recipientDeviceId: 'dev-b', recipientEncryptionPrivB64: priv, recipientEncryptionPubB64: pub }),
+      KeyWrapError,
+    );
+    // Oversized wrapped_b64 (extra bytes beyond 32+16) must be rejected before decryption
+    assert.throws(
+      () => unwrapMemoryKey({
+        wrap: { ...valid, wrapped_b64: Buffer.alloc(128, 1).toString('base64') },
+        recipientDeviceId: 'dev-b',
+        recipientEncryptionPrivB64: priv,
+        recipientEncryptionPubB64: pub,
+      }),
+      KeyWrapError,
+    );
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});

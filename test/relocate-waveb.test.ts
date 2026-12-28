@@ -212,3 +212,25 @@ test('WB-L5 (misattribution): a LEGITIMATE evidence bundle for memory-X attached
   // meanwhile X's honest evidence still works — the lock bites attackers, not operators
   assert.equal(vault.read(wx.memory_id)!.trust_tier, 'owner_delegated');
 });
+
+test('xiaob-r7-audit: relocationKeyCopyTo blocks targetSpaceId path traversal and fails closed on conflicting target key', () => {
+  const home = mkHome('r7-keycopy');
+  try {
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() } as never);
+    const bank = new MemoryBank(engine, { spaceId: 'bank' });
+    const w = bank.write({ content: 'secret move', importance: 300, category: 'project' });
+
+    // Path traversal targetSpaceId must be rejected by MemoryKeyStore safe component guard
+    assert.throws(() => bank.relocationKeyCopyTo(w.memory_id, '../escaped'), /not a safe key-tree path component/);
+
+    // Differing key already present in target space must throw conflict instead of silently overwriting
+    const targetDir = path.join(home, 'memory-keys', 'vault');
+    fs.mkdirSync(targetDir, { recursive: true });
+    const diffKey = Buffer.alloc(32, 0xaa);
+    fs.writeFileSync(path.join(targetDir, `${w.memory_id}.key`), diffKey);
+    assert.throws(() => bank.relocationKeyCopyTo(w.memory_id, 'vault'), /relocation key conflict/);
+    assert.ok(fs.readFileSync(path.join(targetDir, `${w.memory_id}.key`)).equals(diffKey), 'existing conflicting key preserved');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

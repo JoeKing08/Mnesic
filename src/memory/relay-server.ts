@@ -35,6 +35,7 @@ import tls from 'node:tls';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { startRelayTunnelServer, type TunnelServerHandle } from './relay-tunnel.js';
 
 export interface RelayConfig {
   port: number;
@@ -42,6 +43,16 @@ export interface RelayConfig {
   tls_cert?: string;
   allow_insecure_plaintext?: boolean;
   devices: Record<string, string>;
+  /** Optional Ed25519 SPKI base64 public keys per device_id for reverse MCP tunnel handshake */
+  device_pubkeys?: Record<string, string>;
+  /** Optional HTTPS reverse MCP tunnel port */
+  mcp_tunnel_port?: number;
+  /** Optional high-entropy 128-bit+ tunnel_route_id -> device_id map */
+  tunnel_routes?: Record<string, string>;
+  tunnel_max_inflight?: number;
+  tunnel_request_timeout_ms?: number;
+  tunnel_max_frame_bytes?: number;
+  tunnel_ip_rate_limit_per_min?: number;
   quota_mb?: number;
   ack_cap_mb?: number;
   ttl_days?: number;
@@ -86,7 +97,9 @@ export function startRelayServer(
   const ackCapBytes = (config.ack_cap_mb ?? 1) * 1024 * 1024;
   const ttlMs = (config.ttl_days ?? 7) * 24 * 3600 * 1000;
   const tokenToDevice = new Map<string, string>();
-  for (const [dev, tok] of Object.entries(config.devices ?? {})) tokenToDevice.set(tok, dev);
+  for (const [dev, tok] of Object.entries(config.devices ?? {})) {
+    if (typeof tok === 'string' && tok.length > 0) tokenToDevice.set(tok, dev);
+  }
 
   // xiaoc implementation-round wound① fix: exact in-memory byte accounting — the relay
   // is the ONLY writer, so every delta is known exactly (put +n, ack -n, sweep -n);
@@ -196,12 +209,21 @@ export function startRelayServer(
       return;
     }
     activeConnections += 1;
-    sock.on('close', () => { activeConnections -= 1; });
+    let connClosed = false;
+    sock.on('close', () => {
+      if (connClosed) return;
+      connClosed = true;
+      activeConnections -= 1;
+    });
     sock.setTimeout(SOCKET_TIMEOUT_MS);
-    let buf = Buffer.alloc(0);
-    let preAuthBytes = 0;
-    let state: { header: Record<string, unknown>; headerLen: number } | null = null;
+    let headerBuf = Buffer.alloc(0);
+    let payloadChunks: Buffer[] = [];
+    let payloadLen = 0;
+    let failed = false;
+    let state: { header: Record<string, unknown>; asDevice: string; need: number } | null = null;
     const fail = (msg: string): void => {
+      if (failed) return;
+      failed = true;
       // flush-then-FIN, never write+destroy: an immediate destroy() can discard the
       // refusal frame and leave the peer hanging without even a close event (observed
       // on Windows — the honest failure must REACH the caller, not just happen locally)
@@ -213,43 +235,13 @@ export function startRelayServer(
       } catch { /* dying anyway */ }
       log(`mns-relay: connection refused/destroyed — ${msg}`);
     };
-    sock.on('data', (chunk) => {
-      const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (!state || !state.header._authed) {
-        preAuthBytes += piece.length;
-        if (preAuthBytes > PREAUTH_BUDGET) return fail('pre-auth byte budget exceeded — unauthenticated connections do not get megabytes of buffering');
-      }
-      buf = Buffer.concat([buf, piece]);
-      if (!state) {
-        if (buf.length < 4) return;
-        const hlen = buf.readUInt32LE(0);
-        if (hlen > HEADER_CAP) return fail(`header overshoot ${hlen}>${HEADER_CAP} — pre-auth budgets are doctrine`);
-        if (buf.length < 4 + hlen) return;
-        try {
-          state = { header: JSON.parse(buf.subarray(4, 4 + hlen).toString('utf8')), headerLen: 4 + hlen };
-        } catch { return fail('malformed header json'); }
-        // (1) token verification AT HEADER ARRIVAL — before one payload byte is buffered
-        const asDevice = tokenToDevice.get(String(state.header.token ?? ''));
-        if (!asDevice) return fail('unknown token — destroyed at header arrival, never after payload buffering');
-        state.header._authed = asDevice;
-        const need = state.header.op === 'put' ? Number(state.header.size ?? -1) : 0;
-        if (state.header.op === 'put' && (!Number.isFinite(need) || need < 0 || need > PAYLOAD_CAP)) return fail(`payload size invalid/capped ${need}`);
-        state.header._need = need;
-      }
-      const need = Number(state.header._need ?? 0);
-      if (buf.length < state.headerLen + need) return;
-      const payload = Buffer.from(buf.subarray(state.headerLen, state.headerLen + need));
-      buf = buf.subarray(state.headerLen + need);
-      const h = state.header;
-      state = null;
-
+    const processFrame = (h: Record<string, unknown>, asDevice: string, payload: Buffer): void => {
       const op = String(h.op ?? '');
-      const asDevice = String(h._authed);
 
       if (op === 'put') {
         const target = String(h.target_device ?? '');
         const filename = String(h.filename ?? '');
-        if (!target || !config.devices[target]) return fail('unknown target device');
+        if (!target || !Object.hasOwn(config.devices ?? {}, target)) return fail('unknown target device');
         if (!safeName(filename)) return fail('filename refuses traversal shapes — loudly');
         // xiaoc implementation-round kill(3) fix: sender-prefix enforcement — the tmp+rename
         // replacement semantics otherwise let a vandal overwrite ANOTHER sender's in-flight
@@ -279,9 +271,9 @@ export function startRelayServer(
           log(`mns-relay: ACK-channel PUT refused for ${target} — ack cap full; vandalism-grade not loss-grade (sender retention stands)`);
           return;
         }
+        const tmp = dest + '.tmp-' + crypto.randomBytes(4).toString('hex');
         try {
           fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-          const tmp = dest + '.tmp-' + crypto.randomBytes(4).toString('hex');
           fs.writeFileSync(tmp, payload, { mode: 0o600 });
           fs.renameSync(tmp, dest); // atomic publication — listers never see half a write
           if (prior > 0) l[priorCh] = Math.max(0, l[priorCh] - prior);
@@ -290,6 +282,7 @@ export function startRelayServer(
           respond(sock, { ok: true });
           log(`mns-relay: put ${asDevice} -> ${target}/${filename} (${payload.length}B, channel=${channel})`);
         } catch (e) {
+          try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
           respond(sock, { ok: false, error: `relay-write-failed: ${(e as Error).message}` });
         }
         return;
@@ -349,6 +342,78 @@ export function startRelayServer(
         return;
       }
       return fail(`unknown op '${op}'`);
+    };
+
+    sock.on('data', (chunk) => {
+      if (failed) return;
+      let piece: Buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      while (!failed && piece.length > 0) {
+        if (!state) {
+          // Only buffer up to 4 + HEADER_CAP while parsing the header, never copying a large
+          // authenticated payload bundled in the same TCP segment into headerBuf.
+          if (headerBuf.length < 4) {
+            const take = Math.min(4 - headerBuf.length, piece.length);
+            headerBuf = Buffer.concat([headerBuf, piece.subarray(0, take)]);
+            piece = piece.subarray(take);
+            if (headerBuf.length < 4) return;
+          }
+          const hlen = headerBuf.readUInt32LE(0);
+          if (hlen > HEADER_CAP || 4 + hlen > PREAUTH_BUDGET) {
+            return fail(`header overshoot ${hlen}>${HEADER_CAP} — pre-auth budgets are doctrine`);
+          }
+          const needHdr = 4 + hlen - headerBuf.length;
+          if (needHdr > 0) {
+            const take = Math.min(needHdr, piece.length);
+            headerBuf = Buffer.concat([headerBuf, piece.subarray(0, take)]);
+            piece = piece.subarray(take);
+            if (headerBuf.length < 4 + hlen) return;
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(headerBuf.subarray(4, 4 + hlen).toString('utf8'));
+          } catch {
+            return fail('malformed header json');
+          }
+          headerBuf = Buffer.alloc(0);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return fail('malformed header json');
+          }
+          const hdr = parsed as Record<string, unknown>;
+          // (1) token verification AT HEADER ARRIVAL — before one payload byte is buffered
+          const tok = typeof hdr.token === 'string' ? hdr.token : '';
+          const asDevice = tok ? tokenToDevice.get(tok) : undefined;
+          if (!asDevice) return fail('unknown token — destroyed at header arrival, never after payload buffering');
+          const need = hdr.op === 'put' ? Number(hdr.size ?? -1) : 0;
+          if (hdr.op === 'put' && (!Number.isSafeInteger(need) || need < 0 || need > PAYLOAD_CAP)) {
+            return fail(`payload size invalid/capped ${need}`);
+          }
+          state = { header: hdr, asDevice, need };
+          payloadChunks = [];
+          payloadLen = 0;
+          if (need === 0) {
+            const s = state;
+            state = null;
+            processFrame(s.header, s.asDevice, Buffer.alloc(0));
+          }
+          continue;
+        }
+        const rem = state.need - payloadLen;
+        if (piece.length >= rem) {
+          payloadChunks.push(piece.subarray(0, rem));
+          payloadLen += rem;
+          piece = piece.subarray(rem);
+          const payload = payloadChunks.length === 1 ? Buffer.from(payloadChunks[0]!) : Buffer.concat(payloadChunks, state.need);
+          const s = state;
+          state = null;
+          payloadChunks = [];
+          payloadLen = 0;
+          processFrame(s.header, s.asDevice, payload);
+        } else {
+          payloadChunks.push(piece);
+          payloadLen += piece.length;
+          piece = Buffer.alloc(0);
+        }
+      }
     });
     sock.on('error', () => { /* destroyed */ });
     sock.on('timeout', () => sock.destroy());
@@ -367,7 +432,43 @@ export function startRelayServer(
   } else {
     throw new Error('mns-relay refuses to start: TLS required (hygiene so the anti-abuse token survives the wire); pass tls_key/tls_cert or the loud dev flag');
   }
+  server.on('close', () => {
+    clearInterval(sweepTimer);
+  });
   server.listen(config.port);
+  let tunnelHandle: TunnelServerHandle | null = null;
+  if (config.mcp_tunnel_port !== undefined) {
+    if (!Number.isInteger(config.mcp_tunnel_port) || config.mcp_tunnel_port < 0 || config.mcp_tunnel_port > 65535) {
+      server.close();
+      throw new Error(`mns-relay invalid mcp_tunnel_port: ${String(config.mcp_tunnel_port)}`);
+    }
+    if (config.mcp_tunnel_port > 0) {
+      try {
+        tunnelHandle = startRelayTunnelServer(
+          {
+            port: config.mcp_tunnel_port,
+            tls_key: config.tls_key,
+            tls_cert: config.tls_cert,
+            allow_insecure_plaintext: config.allow_insecure_plaintext,
+            devices: config.devices,
+            device_pubkeys: config.device_pubkeys,
+            tunnel_routes: config.tunnel_routes ?? {},
+            max_inflight: config.tunnel_max_inflight,
+            request_timeout_ms: config.tunnel_request_timeout_ms,
+            max_frame_bytes: config.tunnel_max_frame_bytes,
+            ip_rate_limit_per_min: config.tunnel_ip_rate_limit_per_min,
+          },
+          { log },
+        );
+      } catch (err) {
+        server.close();
+        throw err;
+      }
+      server.on('close', () => {
+        void tunnelHandle?.close();
+      });
+    }
+  }
   return server;
 }
 

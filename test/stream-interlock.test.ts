@@ -1807,3 +1807,17 @@ test('MB-L3 (distill propagation green): session-target banks each hold the same
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('xiaob-r6-audit: beacon ledger tolerates a truncated tail JSONL line without wedging isLegalBeacon', async () => {
+  const { beaconForSession, isLegalBeacon, invalidateBeaconCache } = await import('../src/memory/beacons.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-beacon-r6-'));
+  try {
+    const b = beaconForSession(home, 'sess-r6', 1);
+    assert.equal(isLegalBeacon(home, b.beacon), true);
+    fs.appendFileSync(path.join(home, 'stream-beacons.jsonl'), '{"beacon":"mns-sid-truncated', 'utf8');
+    invalidateBeaconCache(home);
+    assert.equal(isLegalBeacon(home, b.beacon), true, 'valid earlier beacon remains legal despite torn tail');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

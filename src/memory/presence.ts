@@ -18,7 +18,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { signCanonicalObject, verifyCanonicalObjectSignature, type LocalDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
+import {
+  loadTrustedDeviceKeys,
+  signCanonicalObject,
+  verifyCanonicalObjectSignature,
+  type LocalDeviceIdentity,
+} from '../profile/local-offline/crypto-keys.js';
 import { MEM_PRESENCE, memoryRegistry } from './schema.js';
 import { signAsInstance, verifyInstanceCert, type BootstrappedInstance } from './instance-cert.js';
 
@@ -182,6 +187,33 @@ function isNewerBeat(candidate: PresenceBeat, current: PresenceBeat | null): boo
 export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<string>, nowMs = Date.now(), freshWindowMs = 30 * 60 * 1000): InstanceLiveness[] {
   const out: InstanceLiveness[] = [];
   const issuerOfInstance = new Map<string, string | null>();
+  // Build pinned/local device public key table so self-signed certs or forged legacy
+  // beats cannot impersonate a known/pinned device ID with an attacker-generated key.
+  const pinnedActivePubByDevice = new Map<string, Set<string>>();
+  const revokedOrRetiredDevices = new Set<string>();
+  try {
+    const idFile = path.join(homeDir, 'device-identity', 'device-key.json');
+    if (fs.existsSync(idFile)) {
+      const local = JSON.parse(fs.readFileSync(idFile, 'utf8')) as { device_id?: unknown; public_key_spki_b64?: unknown };
+      if (typeof local.device_id === 'string' && typeof local.public_key_spki_b64 === 'string') {
+        const s = pinnedActivePubByDevice.get(local.device_id) ?? new Set<string>();
+        s.add(local.public_key_spki_b64);
+        pinnedActivePubByDevice.set(local.device_id, s);
+      }
+    }
+  } catch { /* no local identity file — foreign-only or unit fixture */ }
+  try {
+    const reg = loadTrustedDeviceKeys(homeDir);
+    for (const k of reg.keys) {
+      if (k.status === 'active') {
+        const s = pinnedActivePubByDevice.get(k.device_id) ?? new Set<string>();
+        s.add(k.public_key_spki_b64);
+        pinnedActivePubByDevice.set(k.device_id, s);
+      } else {
+        revokedOrRetiredDevices.add(k.device_id);
+      }
+    }
+  } catch { /* absent or unreadable trust registry */ }
   let files: string[] = [];
   try {
     files = fs.readdirSync(presenceDir(homeDir)).filter((f) => f.endsWith('.jsonl'));
@@ -270,6 +302,10 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
           if (typeof rec.instance_id === 'string') forgerySeen = true;
           continue;
         }
+        if (rec.instance_id !== instanceId) {
+          forgerySeen = true;
+          continue;
+        }
         if (!verifyCanonicalObjectSignature(rec as never, rec.public_key_spki_b64)) {
           forgerySeen = true;
           continue;
@@ -279,12 +315,34 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
         // this key (verifyInstanceCert enforces both). A beat whose cert fails is not a
         // heartbeat — it is forgery evidence in the stream, same surface as any other
         // signature failure (MEDIUM-3 consumer closure: presence path enforced HERE).
+        let authoritativeDeviceId = rec.signer_device_id;
+        let presentedDevicePub = rec.public_key_spki_b64;
         if (rec.instance_cert !== undefined) {
-          const certVerdict = verifyInstanceCert(rec.instance_cert, rec.instance_id);
+          const certVerdict = verifyInstanceCert(rec.instance_cert, rec.instance_id, rec.public_key_spki_b64);
           if (certVerdict.kind !== 'valid') {
             forgerySeen = true;
             continue;
           }
+          if (!certVerdict.cert.scope.operation_kinds.includes('presence')) {
+            forgerySeen = true;
+            continue;
+          }
+          if (certVerdict.cert.issuer_device_id !== rec.signer_device_id) {
+            forgerySeen = true;
+            continue;
+          }
+          authoritativeDeviceId = certVerdict.cert.issuer_device_id;
+          presentedDevicePub = certVerdict.cert.issuer_public_key_spki_b64;
+        }
+        const pinnedPubs = pinnedActivePubByDevice.get(authoritativeDeviceId);
+        if (pinnedPubs) {
+          if (!pinnedPubs.has(presentedDevicePub)) {
+            forgerySeen = true;
+            continue;
+          }
+        } else if (revokedOrRetiredDevices.has(authoritativeDeviceId)) {
+          forgerySeen = true;
+          continue;
         }
         // C-2 seq consumption (round-1 ruling): seq was write-only decoration — the
         // replay/fork detection layer existed in spec but was never born in code.

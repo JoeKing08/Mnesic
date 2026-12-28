@@ -13,8 +13,10 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = fs.readFileSync(path.join(here, '..', 'src', 'memory', 'mcp-server.ts'), 'utf8');
 
-const toolNames = [...src.matchAll(/name:\s*['"](memory_[a-z_]+)['"]/g)].map((m) => m[1]);
-const forbidden = toolNames.filter((n) => /relocat|move_memory|migrate/.test(n));
+const toolsBlockMatch = src.match(/const TOOLS\s*=\s*\[([\s\S]*?)\n\];/);
+const scanTarget = toolsBlockMatch ? toolsBlockMatch[1] : src;
+const toolNames = [...scanTarget.matchAll(/name:\s*['"]([a-z][a-z0-9_]+)['"]/g)].map((m) => m[1]);
+const forbidden = toolNames.filter((n) => /relocat|move_memory|move_playbook|migrate/.test(n));
 if (forbidden.length > 0) {
   console.error(`relocate-tool-surface-lint FAIL: forbidden identity-continuity verbs in MCP surface: ${forbidden.join(', ')}`);
   console.error('memory identity continuity is operator sovereignty — AI copies content, only the operator moves identity (bank-sovereignty v1 §2)');

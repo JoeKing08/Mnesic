@@ -94,8 +94,13 @@ export function txnForPath(rel: string): string | undefined {
 function copyFileAtomicBytes(src: string, dst: string): void {
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   const tmp = `${dst}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
-  fs.copyFileSync(src, tmp);
-  fs.renameSync(tmp, dst);
+  try {
+    fs.copyFileSync(src, tmp);
+    fs.renameSync(tmp, dst);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
+    throw err;
+  }
 }
 
 export function entryClosure(entries: SyncPackageManifest['artifact_entries']): string {
@@ -445,6 +450,10 @@ function scanUnknownRecordTypes(engine: LocalOfflineEngine, root: string): numbe
 }
 
 function copyPackageIntoIsolatedStaging(sourceDir: string, stagingDir: string): void {
+  const rootStat = fs.lstatSync(sourceDir);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error(`sync package root must be a real directory (not symlink/special file): ${sourceDir}`);
+  }
   fs.mkdirSync(stagingDir, { recursive: true });
   const walk = (src: string, dst: string) => {
     for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
@@ -456,6 +465,8 @@ function copyPackageIntoIsolatedStaging(sourceDir: string, stagingDir: string): 
         walk(sp, dp);
       } else if (ent.isFile()) {
         fs.copyFileSync(sp, dp);
+      } else {
+        throw new Error(`sync package contains unsupported special file ${ent.name}`);
       }
     }
   };
@@ -619,13 +630,20 @@ function importSyncPackageInner(
   // would then seal tampered content. Fail closed on any hash mismatch.
   const annotationRefs = manifest.unattested_observation_records ?? [];
   if (annotationRefs.length > 0) {
-    const wireHashes = new Map<string, string>();
+    const wireHashes = new Map<string, Set<string>>();
     scanPackageRecordLines(packageDir, (line, _rec, _domain, _type, recordId) => {
-      if (recordId) wireHashes.set(recordId, sha256Hex(Buffer.from(`${line}\n`, 'utf8')));
+      if (!recordId) return;
+      const h = sha256Hex(Buffer.from(`${line}\n`, 'utf8'));
+      let set = wireHashes.get(recordId);
+      if (!set) {
+        set = new Set<string>();
+        wireHashes.set(recordId, set);
+      }
+      set.add(h);
     });
     for (const ref of annotationRefs) {
-      const actual = wireHashes.get(ref.record_id);
-      if (actual !== undefined && actual !== ref.content_sha256) {
+      const actualSet = wireHashes.get(ref.record_id);
+      if (actualSet && ([...actualSet].some((h) => h !== ref.content_sha256))) {
         errors.push(
           `unattested observation annotation content hash mismatch for record '${ref.record_id}': ` +
           'the wire bytes were altered in transit — the annotation binds exact bytes and cannot cover modified content',
@@ -676,7 +694,9 @@ function importSyncPackageInner(
           existingLines.push(line);
           try {
             const parsed = JSON.parse(line) as { record_id?: string; content_sha256?: string };
-            existing.set(parsed.record_id ?? '', parsed.content_sha256 ?? '');
+            if (typeof parsed.record_id === 'string' && parsed.record_id) {
+              existing.set(parsed.record_id, parsed.content_sha256 ?? '');
+            }
           } catch { /* ignore malformed ledger lines */ }
         }
       }
@@ -722,14 +742,19 @@ function importSyncPackageInner(
       if (additions.length > 0) {
         const content = [...existingLines, ...additions.map((r) => JSON.stringify(r))].join('\n') + '\n';
         const tmpPath = path.join(metaDir, `.pin-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`);
-        const fd = fs.openSync(tmpPath, 'wx', 0o600);
         try {
-          fs.writeSync(fd, content);
-          fs.fsyncSync(fd);
-        } finally {
-          fs.closeSync(fd);
+          const fd = fs.openSync(tmpPath, 'wx', 0o600);
+          try {
+            fs.writeSync(fd, content);
+            fs.fsyncSync(fd);
+          } finally {
+            fs.closeSync(fd);
+          }
+          fs.renameSync(tmpPath, ledgerPath);
+        } catch (err) {
+          try { fs.rmSync(tmpPath, { force: true }); } catch { /* best-effort cleanup */ }
+          throw err;
         }
-        fs.renameSync(tmpPath, ledgerPath);
         // xiaob 10r-r2: the directory fence must go through the L5 shim — a bare open+fsync
         // on a directory EPERM-throws on Windows, and swallowing that in a catch made the
         // fence deterministically never fire there (fail-open, silently).
@@ -782,15 +807,21 @@ function importSyncPackageInner(
           } catch { /* unreadable local certs are fsck's domain */ }
         }
       } catch { /* no local committed transactions yet */ }
+      const pkgArtifactPaths = new Set(manifest.artifact_entries.map((e) => e.path));
+      const pkgManifestByTxn = new Map<string, string>();
+      for (const e of manifest.artifact_entries) {
+        if (e.kind === 'transaction_manifest' && e.txn_id) pkgManifestByTxn.set(e.txn_id, e.path);
+      }
+      const segBytesCache = new Map<string, Buffer>();
       for (const certRaw of certRaws) {
         try {
           const payload = parseCertFilePayload(certRaw);
           const txnId = (payload.cert as { txn_id?: string }).txn_id ?? '';
-          if (!txnId) continue;
+          if (!txnId || !/^[\w.-]+$/.test(txnId) || txnId.includes('..')) continue;
           let man: Record<string, unknown> | null = payload.embeddedManifest as unknown as Record<string, unknown> | null;
           if (!man) {
-            const manEntry = manifest.artifact_entries.find((e) => e.kind === 'transaction_manifest' && e.txn_id === txnId);
-            if (manEntry) man = JSON.parse(fs.readFileSync(path.join(packageDir, ...manEntry.path.split('/')), 'utf8')) as Record<string, unknown>;
+            const manPath = pkgManifestByTxn.get(txnId);
+            if (manPath) man = JSON.parse(fs.readFileSync(path.join(packageDir, ...manPath.split('/')), 'utf8')) as Record<string, unknown>;
           }
           // dual-shape fallback for the union-verification (xiaoc round-2): legacy bare-cert
           // transactions carry the manifest in a separate file — which is itself delta-skippable,
@@ -816,13 +847,23 @@ function importSyncPackageInner(
             ...((man.journal_shard as { relative_path?: string; byte_offset?: number; byte_length?: number; range_sha256?: string } | undefined) ? [man.journal_shard as { relative_path?: string; byte_offset?: number; byte_length?: number; range_sha256?: string }] : []),
           ];
           for (const shard of shardList) {
-            if (!shard?.relative_path) continue;
+            if (!shard?.relative_path || !safeRelPath(shard.relative_path)) continue;
             const fileName = shard.relative_path.split('/').pop() ?? '';
             if (!SEGMENT_FILE_RE.test(fileName)) continue;
-            if (typeof shard.byte_offset !== 'number' || !Number.isSafeInteger(shard.byte_offset) || typeof shard.byte_length !== 'number' || !Number.isSafeInteger(shard.byte_length) || typeof shard.range_sha256 !== 'string') continue;
-            const segPkgEntry = manifest.artifact_entries.find((e) => e.path === shard.relative_path);
-            if (!segPkgEntry) continue;
-            const segBytes = fs.readFileSync(path.join(packageDir, ...shard.relative_path.split('/')));
+            if (
+              typeof shard.byte_offset !== 'number' ||
+              !Number.isSafeInteger(shard.byte_offset) ||
+              typeof shard.byte_length !== 'number' ||
+              !Number.isSafeInteger(shard.byte_length) ||
+              !Number.isSafeInteger(shard.byte_offset + shard.byte_length) ||
+              typeof shard.range_sha256 !== 'string'
+            ) continue;
+            if (!pkgArtifactPaths.has(shard.relative_path)) continue;
+            let segBytes = segBytesCache.get(shard.relative_path);
+            if (!segBytes) {
+              segBytes = fs.readFileSync(path.join(packageDir, ...shard.relative_path.split('/')));
+              segBytesCache.set(shard.relative_path, segBytes);
+            }
             if (shard.byte_offset < 0 || shard.byte_length <= 0 || shard.byte_offset + shard.byte_length > segBytes.length) continue;
             const rangeBytes = segBytes.subarray(shard.byte_offset, shard.byte_offset + shard.byte_length);
             if (createHash('sha256').update(rangeBytes).digest('hex') !== shard.range_sha256) continue;

@@ -172,8 +172,13 @@ function isSafeRelativeArtifactPath(rel: string): boolean {
 
 export function saveActivationState(homeDir: string, state: ActivationState): void {
   const tmp = path.join(homeDir, `${ACTIVATION_STATE_FILE}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
-  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, path.join(homeDir, ACTIVATION_STATE_FILE));
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, path.join(homeDir, ACTIVATION_STATE_FILE));
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
 }
 
 /** read + chain-verify the waterline ledger. Corruption-anywhere invalidates everything —
@@ -183,8 +188,11 @@ function readLedger(homeDir: string): { entries: WaterlineEntry[]; chainOk: bool
   let raw: string;
   try {
     raw = fs.readFileSync(ledgerPath, 'utf8');
-  } catch {
-    return { entries: [], chainOk: true };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { entries: [], chainOk: true };
+    }
+    return { entries: [], chainOk: false };
   }
   const entries: WaterlineEntry[] = [];
   let expectPrev = 'genesis';
@@ -337,6 +345,7 @@ export function runActivationScan(
   }
   const pending = inboxFiles.filter((digest) => !state.activated[digest]);
   if (pending.length === 0) return report;
+  const pendingSet = new Set(pending);
 
   // genesis gate (B-5b): first-ever activation with a non-empty inbox requires the
   // operator ceremony. "Do nothing and auto-trust" is explicitly forbidden; unattended
@@ -370,7 +379,7 @@ export function runActivationScan(
     // change). Only require it when the artifact actually exists in the transport stream.
     const manifestPath = `transactions/committed/${txnId}.manifest.json`;
     const manifestDigest = inboxDigestOf(manifestPath);
-    if (pending.includes(manifestDigest)) {
+    if (pendingSet.has(manifestDigest)) {
       members.push({ digest: manifestDigest, artifact_path: manifestPath });
     } else if (!state.activated[manifestDigest] && !fs.existsSync(path.join(activatedDir, manifestDigest)) && liveArtifacts.has(manifestPath)) {
       complete = false; // manifest exists in the stream but has not arrived — in transit
@@ -386,13 +395,13 @@ export function runActivationScan(
       };
       const refs = new Set<string>();
       for (const sh of cert.embedded_manifest?.shards ?? []) {
-        if (sh.relative_path && typeof sh.byte_offset === 'number' && typeof sh.byte_length === 'number' && typeof sh.range_sha256 === 'string') {
+        if (typeof sh.relative_path === 'string' && typeof sh.byte_offset === 'number' && typeof sh.byte_length === 'number' && typeof sh.range_sha256 === 'string') {
           refs.add(sh.relative_path);
           shardPins.push({ relative_path: sh.relative_path, byte_offset: sh.byte_offset, byte_length: sh.byte_length, range_sha256: sh.range_sha256 });
         }
       }
       const js = cert.embedded_manifest?.journal_shard;
-      if (js?.relative_path && typeof js.byte_offset === 'number' && typeof js.byte_length === 'number' && typeof js.range_sha256 === 'string') {
+      if (js && typeof js.relative_path === 'string' && typeof js.byte_offset === 'number' && typeof js.byte_length === 'number' && typeof js.range_sha256 === 'string') {
         refs.add(js.relative_path);
         shardPins.push({ relative_path: js.relative_path, byte_offset: js.byte_offset, byte_length: js.byte_length, range_sha256: js.range_sha256 });
       }
@@ -472,9 +481,26 @@ export function runActivationScan(
       }
       const water = waterlines.get(rel) ?? 0;
       const staging = stagingPathOf(rel);
-      if (!fs.existsSync(staging)) { shardFailure = 'dependency-wait'; break; }
       let maxEnd = 0;
-      for (const pin of pins) maxEnd = Math.max(maxEnd, pin.byte_offset + pin.byte_length);
+      for (const pin of pins) {
+        if (
+          !Number.isSafeInteger(pin.byte_offset) ||
+          pin.byte_offset < 0 ||
+          !Number.isSafeInteger(pin.byte_length) ||
+          pin.byte_length < 0 ||
+          !Number.isSafeInteger(pin.byte_offset + pin.byte_length)
+        ) {
+          for (const m of unit.members) {
+            const { rec } = recordInvalid(state, m.digest, `unsafe shard pin range on '${rel}' @${pin.byte_offset}+${pin.byte_length}`);
+            if (rec.permanent) report.permanent_failures.push(m.artifact_path);
+          }
+          shardFailure = 'corrupt';
+          break;
+        }
+        maxEnd = Math.max(maxEnd, pin.byte_offset + pin.byte_length);
+      }
+      if (shardFailure) break;
+      if (!fs.existsSync(staging)) { shardFailure = 'dependency-wait'; break; }
       if (water < maxEnd) { shardFailure = 'dependency-wait'; break; }
       const fd = fs.openSync(staging, 'r');
       const buf = Buffer.alloc(maxEnd);

@@ -43,6 +43,8 @@ function isPrivateIpv4(ip: string): boolean {
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a === 198 && (b === 18 || b === 19)) return true; // RFC 2544 benchmarking
+  if (a >= 224) return true; // multicast (224.0.0.0/4), reserved (240.0.0.0/4), broadcast (255.255.255.255)
   return false;
 }
 
@@ -1149,13 +1151,20 @@ export function loadRecipeCache(homeDir: string): Record<string, CachedRecipeEnt
 export function saveRecipeCache(homeDir: string, cache: Record<string, CachedRecipeEntry>): void {
   fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   const p = path.join(homeDir, RECIPE_CACHE_FILE);
+  const tmp = `${p}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
   // birth-cert: replication=local-volatile-cache; closure=bounded-by-distinct-format-fingerprints; ignition=operator-confirmed-ingest-recipe
-  fs.writeFileSync(p, JSON.stringify(cache, null, 2) + '\n', { mode: 0o600 });
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(cache, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, p);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
+    throw err;
+  }
 }
 
 export function invalidateRecipe(homeDir: string, fingerprint: string): boolean {
   const cache = loadRecipeCache(homeDir);
-  if (!(fingerprint in cache)) return false;
+  if (!Object.hasOwn(cache, fingerprint)) return false;
   delete cache[fingerprint];
   saveRecipeCache(homeDir, cache);
   return true;
@@ -1434,6 +1443,7 @@ export async function ingestPublicUrl(
     });
     if (resp.status >= 300 && resp.status < 400) {
       const loc = resp.headers.get('location');
+      await resp.body?.cancel().catch(() => {});
       if (!loc) throw new Error(`HTTP ${resp.status} redirect without Location header`);
       currentUrl = new URL(loc, validated.href).href;
       if (hop === 3) throw new Error('Too many HTTP redirects (> 3)');

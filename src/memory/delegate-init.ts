@@ -22,6 +22,18 @@ import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
 import { MemoryBank } from './bank.js';
 import { memoryRegistry } from './schema.js';
 
+function writeFileAtomic(filePath: string, data: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore cleanup failure */ }
+    throw err;
+  }
+}
+
 export interface DelegateInitResult {
   delegate_device_id: string;
   cert_id: string;
@@ -111,8 +123,8 @@ export function initDelegate(homeDir: string, options: {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const identityPath = path.join(dir, 'delegate-identity.json');
   const certPath = path.join(dir, 'delegate-cert.json');
-  fs.writeFileSync(identityPath, JSON.stringify(delegateIdentity, null, 2), { mode: 0o600 });
-  fs.writeFileSync(certPath, JSON.stringify(cert, null, 2), { mode: 0o600 });
+  writeFileAtomic(identityPath, JSON.stringify(delegateIdentity, null, 2));
+  writeFileAtomic(certPath, JSON.stringify(cert, null, 2));
 
   // r4 endorsement ruling: commit the owner-signed mem:endorse record as part of the
   // ceremony itself — scan accepts the cert only when this endorsement exists in history.
@@ -237,8 +249,8 @@ export function initRemoteChannel(homeDir: string, label: string, options: {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const identityPath = path.join(dir, `remote-mcp-${label}-identity.json`);
   const certPath = path.join(dir, `remote-mcp-${label}-cert.json`);
-  fs.writeFileSync(identityPath, JSON.stringify(delegateIdentity, null, 2), { mode: 0o600 });
-  fs.writeFileSync(certPath, JSON.stringify(cert, null, 2), { mode: 0o600 });
+  writeFileAtomic(identityPath, JSON.stringify(delegateIdentity, null, 2));
+  writeFileAtomic(certPath, JSON.stringify(cert, null, 2));
 
   const engine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
   const bank = new MemoryBank(engine);
@@ -297,7 +309,12 @@ export function loadRemoteChannel(homeDir: string, label: string): {
     );
   }
   const scope = cert.scope as { channel_class?: string; channel_label?: string } | undefined;
-  if (cert.delegate_device_id !== identity.device_id || scope?.channel_class !== 'remote-mcp' || scope?.channel_label !== label) {
+  if (
+    cert.delegate_device_id !== identity.device_id ||
+    cert.delegate_public_key_spki_b64 !== identity.public_key_spki_b64 ||
+    scope?.channel_class !== 'remote-mcp' ||
+    scope?.channel_label !== label
+  ) {
     throw new Error(
       `remote channel '${label}' cert identity/scope binding mismatch — refusing tampered or swapped channel files.`,
     );
@@ -333,28 +350,78 @@ export function loadDelegation(homeDir: string): {
   const certPath = path.join(homeDir, 'delegate', 'delegate-cert.json');
   if (!fs.existsSync(identityPath) || !fs.existsSync(certPath)) return null;
   try {
+    const identity = JSON.parse(fs.readFileSync(identityPath, 'utf8')) as {
+      device_id?: unknown;
+      public_key_spki_b64?: unknown;
+      private_key_pkcs8_b64?: unknown;
+      created_at?: unknown;
+    };
+    const cert = JSON.parse(fs.readFileSync(certPath, 'utf8')) as DelegationCertificate;
+    if (
+      !identity ||
+      typeof identity !== 'object' ||
+      typeof identity.device_id !== 'string' ||
+      typeof identity.public_key_spki_b64 !== 'string' ||
+      typeof identity.private_key_pkcs8_b64 !== 'string' ||
+      !cert ||
+      typeof cert !== 'object' ||
+      typeof cert.signature_b64 !== 'string'
+    ) {
+      return null;
+    }
+    const owner = loadOrCreateDeviceIdentity(homeDir);
+    if (
+      cert.owner_device_id !== owner.device_id ||
+      cert.owner_public_key_spki_b64 !== owner.public_key_spki_b64 ||
+      cert.delegate_device_id !== identity.device_id ||
+      cert.delegate_public_key_spki_b64 !== identity.public_key_spki_b64
+    ) {
+      console.error('delegate-init: refusing delegate cert with owner/delegate identity or key mismatch');
+      return null;
+    }
+    const { signature_b64, ...unsigned } = cert;
+    const ownerPub = crypto.createPublicKey({
+      key: Buffer.from(owner.public_key_spki_b64, 'base64'),
+      format: 'der',
+      type: 'spki',
+    });
+    const ok = crypto.verify(
+      null,
+      Buffer.from(canonicalJson(unsigned), 'utf8'),
+      ownerPub,
+      Buffer.from(signature_b64, 'base64'),
+    );
+    if (!ok) {
+      console.error('delegate-init: refusing delegate cert with invalid owner signature');
+      return null;
+    }
     return {
-      identity: JSON.parse(fs.readFileSync(identityPath, 'utf8')),
-      cert: JSON.parse(fs.readFileSync(certPath, 'utf8')),
+      identity: identity as { device_id: string; public_key_spki_b64: string; private_key_pkcs8_b64: string; created_at: string },
+      cert,
     };
   } catch {
     return null;
   }
 }
 
+function cliFlagValue(argv: string[], flag: string): string | undefined {
+  const idx = argv.indexOf(flag);
+  if (idx < 0 || idx + 1 >= argv.length) return undefined;
+  const val = argv[idx + 1];
+  return val.startsWith('--') ? undefined : val;
+}
+
 const invokedDirectly = process.argv[1]?.replace(/\\/g, '/').includes('memory/delegate-init');
 if (invokedDirectly) {
-  const homeIdx = process.argv.indexOf('--home');
-  const home = homeIdx >= 0 ? process.argv[homeIdx + 1] : path.join(process.env.HOME ?? process.env.USERPROFILE ?? '.', '.mns');
-  const daysIdx = process.argv.indexOf('--days');
+  const home = cliFlagValue(process.argv, '--home') ?? path.join(process.env.HOME ?? process.env.USERPROFILE ?? '.', '.mns');
+  const daysRaw = cliFlagValue(process.argv, '--days');
   const neverExpires = process.argv.includes('--never-expires');
-  const days = daysIdx >= 0 ? Number(process.argv[daysIdx + 1]) : 90;
+  const days = daysRaw !== undefined ? Number(daysRaw) : 90;
   if (!neverExpires && (!Number.isFinite(days) || days <= 0)) {
     process.stderr.write('delegate-init failed: --days must be a positive number (or pass --never-expires)\n');
     process.exit(1);
   }
-  const ceilIdx = process.argv.indexOf('--ceiling');
-  const ceiling = ceilIdx >= 0 ? process.argv[ceilIdx + 1] as MemoryTrustTier : undefined;
+  const ceiling = cliFlagValue(process.argv, '--ceiling') as MemoryTrustTier | undefined;
   try {
     const r = initDelegate(home, { days: neverExpires ? 0 : days, ...(ceiling ? { ceiling } : {}) });
     process.stdout.write(`delegate ${r.delegate_device_id} initialized, cert ${r.cert_id}, expires ${r.expires_at ?? 'never'}\n`);

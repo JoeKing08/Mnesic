@@ -126,9 +126,12 @@ function resolveDeterministicHead(
   const wellFormedHlc = (h: LineageAnchor['hlc']): h is NonNullable<LineageAnchor['hlc']> =>
     !!h &&
     Number.isFinite(h.wall_ms) &&
-    Number.isFinite(h.counter) &&
+    Number.isSafeInteger(h.counter) &&
+    h.counter >= 0 &&
     typeof h.node_id === 'string' && h.node_id.length > 0;
-  const canonicalLeaves = [...leafAnchors].sort((x, y) => x.anchor_id.localeCompare(y.anchor_id));
+  const canonicalLeaves = [...leafAnchors].sort((x, y) =>
+    x.anchor_id < y.anchor_id ? -1 : x.anchor_id > y.anchor_id ? 1 : 0,
+  );
   let winner: LineageAnchor | undefined;
   for (const a of canonicalLeaves) {
     if (!wellFormedHlc(a.hlc)) return null;
@@ -268,9 +271,16 @@ export function collectEpochBatchCoverage(
       // locked). ed25519 proofs must verify against pinned keys at scan time (genesis self-pinning
       // covers the honest single-device path); local_hash_integrity asserts nothing cryptographic
       // by construction and keeps its single-device-TCB meaning — a signature has nothing to add.
-      if (certPayload.cert.commit_intent_proof?.mode === 'ed25519_signed') {
+      const proof = certPayload.cert.commit_intent_proof;
+      if (!proof || (proof.mode !== 'ed25519_signed' && proof.mode !== 'local_hash_integrity')) {
+        throw new Error('missing or unsupported commit_intent_proof mode at scan time');
+      }
+      if (proof.manifest_hash !== certPayload.cert.manifest_hash) {
+        throw new Error('commit_intent_proof manifest_hash does not bind to certificate at scan time');
+      }
+      if (proof.mode === 'ed25519_signed') {
         const sigCheck = verifyCommitIntentProofSignature(
-          certPayload.cert.commit_intent_proof,
+          proof,
           scanTrustedKeys,
           txnId,
           scanNamespaceId,
@@ -3284,11 +3294,15 @@ export class LocalOfflineEngine {
                       } | null;
                       if (!certPayload || !man) continue;
                       if (!certBindsManifest(certPayload.cert, man as unknown as Record<string, unknown>)) continue;
-                      // xiaoc 10+10 round-1: same scan-time signature bar as coverage credit —
-                      // the evidence index is a trust-grading input, not a byte oracle.
-                      if (certPayload.cert.commit_intent_proof?.mode === 'ed25519_signed') {
+                      // xiaoc 10+10 round-1 + xiaob-r8: same scan-time signature & manifest-hash
+                      // binding bar as coverage credit — the evidence index is a trust-grading
+                      // input, not a byte oracle.
+                      const proof = certPayload.cert.commit_intent_proof;
+                      if (!proof || (proof.mode !== 'ed25519_signed' && proof.mode !== 'local_hash_integrity')) continue;
+                      if (proof.manifest_hash !== certPayload.cert.manifest_hash) continue;
+                      if (proof.mode === 'ed25519_signed') {
                         const sig = verifyCommitIntentProofSignature(
-                          certPayload.cert.commit_intent_proof,
+                          proof,
                           loadTrustedDeviceKeys(this.homeDir).keys,
                           txnId,
                           namespaceId,
@@ -3296,9 +3310,12 @@ export class LocalOfflineEngine {
                         );
                         if (!sig.valid) continue;
                       }
+                      const spaceRootAbs = path.resolve(this.getLayout(namespaceId, spec.space_id).rootDir);
                       for (const entry of man.shards ?? []) {
-                        if (!entry.relative_path) continue;
-                        const filePath = path.join(this.getLayout(namespaceId, spec.space_id).rootDir, ...entry.relative_path.split('/'));
+                        if (!entry.relative_path || typeof entry.relative_path !== 'string') continue;
+                        const filePath = path.resolve(spaceRootAbs, ...entry.relative_path.split('/'));
+                        const relFromRoot = path.relative(spaceRootAbs, filePath);
+                        if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) continue;
                         if (typeof entry.byte_offset === 'number' && typeof entry.byte_length === 'number' && typeof entry.range_sha256 === 'string') {
                           const range = readSegmentRange(filePath, entry.byte_offset, entry.byte_length);
                           if (!range || createHash('sha256').update(range).digest('hex') !== entry.range_sha256) continue;
@@ -3323,12 +3340,18 @@ export class LocalOfflineEngine {
                 const shardRel = `history/committed/${lineageDir}/${shard}`;
                 const verified = verifiedRangesByRel.get(shardRel);
                 const fileBuf = fs.readFileSync(path.join(dir, shard));
-                let scanPos = 0;
                 const spanLines: Array<{ line: string; start: number; end: number }> = [];
-                for (const rawLine of fileBuf.toString('utf8').split(/\r?\n/)) {
-                  const start = scanPos;
-                  scanPos += Buffer.byteLength(rawLine, 'utf8') + 1;
-                  spanLines.push({ line: rawLine, start, end: scanPos });
+                let lineStart = 0;
+                while (lineStart < fileBuf.length) {
+                  const nlIdx = fileBuf.indexOf(0x0a, lineStart);
+                  const lineEnd = nlIdx === -1 ? fileBuf.length : nlIdx + 1;
+                  const contentEnd = nlIdx === -1 ? fileBuf.length : (nlIdx > lineStart && fileBuf[nlIdx - 1] === 0x0d ? nlIdx - 1 : nlIdx);
+                  spanLines.push({
+                    line: fileBuf.subarray(lineStart, contentEnd).toString('utf8'),
+                    start: lineStart,
+                    end: lineEnd,
+                  });
+                  lineStart = lineEnd;
                 }
                 for (const { line, start: lStart, end: lEnd } of spanLines) {
                   if (!line.trim()) continue;

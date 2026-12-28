@@ -1,5 +1,5 @@
 import os from 'node:os';
-import { DatabaseSync } from 'node:sqlite';
+import { openSqliteDatabase, type SqliteDatabaseLike } from './sqlite-adapter.js';
 import { canonicalJson, canonicalSha256, sha256Hex } from '../../core/canonical.js';
 import type {
   CertifiedProjectionWriteMeta,
@@ -266,10 +266,10 @@ export class StorageFormatMismatchError extends Error {
 }
 
 export class StateStore {
-  public readonly db: DatabaseSync;
+  public readonly db: SqliteDatabaseLike;
 
   constructor(public readonly dbPath: string, private readonly expectedFormatFingerprint = STATE_FORMAT_FINGERPRINT) {
-    this.db = new DatabaseSync(dbPath);
+    this.db = openSqliteDatabase(dbPath);
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = FULL;');
     this.db.exec('PRAGMA busy_timeout = 5000;');
@@ -802,10 +802,10 @@ export class StateStore {
  * strict single-use ConfirmationProof consumption across ALL namespaces, spaces, and concurrent processes.
  */
 export class GlobalConfirmationNonceStore {
-  public readonly db: DatabaseSync;
+  public readonly db: SqliteDatabaseLike;
 
   constructor(dbPath: string) {
-    this.db = new DatabaseSync(dbPath);
+    this.db = openSqliteDatabase(dbPath);
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = FULL;');
     this.db.exec('PRAGMA busy_timeout = 5000;');

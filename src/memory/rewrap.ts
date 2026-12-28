@@ -49,6 +49,19 @@ export interface RewrapRequest {
   readonly signature_b64: string;
 }
 
+const SAFE_REWRAP_ID_RE = /^[A-Za-z0-9_-]+$/;
+
+function writeFileAtomic(filePath: string, data: string): void {
+  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore cleanup failure */ }
+    throw err;
+  }
+}
+
 export function rewrapDir(homeDir: string): string {
   return path.join(homeDir, 'rewrap');
 }
@@ -116,7 +129,7 @@ export function rebroadcastRewrapNeed(
     public_key_spki_b64: identity.public_key_spki_b64,
   };
   const req: RewrapRequest = { ...unsigned, signature_b64: signPayload(identity, unsigned) };
-  fs.writeFileSync(path.join(dir, `${ownPrefix}${String(seq).padStart(6, '0')}.json`), JSON.stringify(req, null, 2), { mode: 0o600 });
+  writeFileAtomic(path.join(dir, `${ownPrefix}${String(seq).padStart(6, '0')}.json`), JSON.stringify(req, null, 2));
   return req;
 }
 
@@ -145,6 +158,7 @@ function rewrapArtifactSources(homeDir: string): string[] {
  */
 function verifyRewrapRequest(req: RewrapRequest): boolean {
   if (typeof req.requester_device_id !== 'string' || typeof req.signer_device_id !== 'string') return false;
+  if (!SAFE_REWRAP_ID_RE.test(req.requester_device_id)) return false;
   if (req.signer_device_id !== req.requester_device_id) return false;
   if (typeof req.public_key_spki_b64 !== 'string' || typeof req.signature_b64 !== 'string') return false;
   if (!Number.isFinite(req.seq) || req.seq < 1) return false;
@@ -211,13 +225,14 @@ export function keyDistributionCycle(params: {
     const wraps = params.exportWraps(req.requester_device_id, req.encryption_public_key_spki_b64) as Array<{ memory_id: string }>;
     if (wraps.length > 0) fs.mkdirSync(wrapDir, { recursive: true, mode: 0o700 });
     for (const w of wraps) {
+      if (typeof w.memory_id !== 'string' || !/^[A-Za-z0-9._-]+$/.test(w.memory_id) || w.memory_id.includes('..')) continue;
       const fp = path.join(wrapDir, `${w.memory_id}.${req.requester_device_id}.wrap.json`);
       const bytes = JSON.stringify(w, null, 2);
       out.answered++;
       try {
         if (fs.existsSync(fp) && fs.readFileSync(fp, 'utf8') === bytes) continue;
       } catch { /* rewrite */ }
-      fs.writeFileSync(fp, bytes, { mode: 0o600 });
+      writeFileAtomic(fp, bytes);
     }
   }
   // duty 3 — sources: home-level keywrap/ (locally-emitted residue) AND rep-inbox
@@ -240,10 +255,13 @@ export function keyDistributionCycle(params: {
     const byMemory = new Map<string, WrapSource[]>();
     for (const src of sources) {
       try {
-        mine.push(JSON.parse(fs.readFileSync(src.filePath, 'utf8')));
-        const arr = byMemory.get(src.memoryId) ?? [];
+        const parsed = JSON.parse(fs.readFileSync(src.filePath, 'utf8')) as { memory_id?: unknown };
+        if (!parsed || typeof parsed !== 'object') continue;
+        mine.push(parsed);
+        const keyMemId = typeof parsed.memory_id === 'string' && parsed.memory_id ? parsed.memory_id : src.memoryId;
+        const arr = byMemory.get(keyMemId) ?? [];
         arr.push(src);
-        byMemory.set(src.memoryId, arr);
+        byMemory.set(keyMemId, arr);
       } catch { /* unreadable/malformed — skip, evidence survives */ }
     }
     if (mine.length > 0) {

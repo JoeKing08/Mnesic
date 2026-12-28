@@ -1,0 +1,24 @@
+name: MnesicMobile
+options:
+  bundleIdPrefix: dev.mnesic
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  MnesicMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: MnesicMobile
+        excludes:
+          - nodejs-project
+      - path: MnesicMobile/nodejs-project
+        type: folder
+    settings:
+      base:
+        INFOPLIST_FILE: MnesicMobile/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mnesic.mobile
+        SWIFT_VERSION: "5.9"
+    dependencies:
+      - sdk: libsqlite3.tbd
+      - framework: Frameworks/NodeMobile.xcframework
+        embed: true

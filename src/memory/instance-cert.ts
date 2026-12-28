@@ -118,10 +118,17 @@ export type InstanceCertVerdict =
  * function verifies structure and cryptography only, because tier-at-committed-time
  * is meaningless without the record's own committed timestamp as input.
  */
-export function verifyInstanceCert(cert: unknown, expectedInstanceId?: string): InstanceCertVerdict {
+export function verifyInstanceCert(
+  cert: unknown,
+  expectedInstanceId?: string,
+  expectedInstancePubB64?: string,
+): InstanceCertVerdict {
   if (!validInstanceCertShape(cert)) return { kind: 'invalid', reason: 'malformed instance cert shape' };
   if (expectedInstanceId && cert.instance_id !== expectedInstanceId) {
     return { kind: 'invalid', reason: 'cert instance mismatch — a cert authorizes exactly its own instance, never another' };
+  }
+  if (expectedInstancePubB64 !== undefined && cert.instance_public_key_spki_b64 !== expectedInstancePubB64) {
+    return { kind: 'invalid', reason: 'cert instance public key mismatch — cert does not bind this signing key' };
   }
   const issuedMs = Date.parse(cert.issued_at);
   if (Number.isNaN(issuedMs)) {

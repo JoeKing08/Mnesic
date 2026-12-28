@@ -63,7 +63,7 @@ const PREAUTH_BUDGET = 64 * 1024;
 const PAYLOAD_CAP = 64 * 1024 * 1024;
 const SOCKET_TIMEOUT_MS = 30_000;
 const MAX_CONNECTIONS = 32;
-let activeConnections = 0;
+const MAX_SEEN_PROOFS = 4096;
 
 /** per-peer e2e ratchet (signed v0.6): once a peer's first SEALED batch arrives, plaintext
  *  batches from that peer are loud downgrade rejects. pairing bootstrap is naturally
@@ -75,21 +75,21 @@ let activeConnections = 0;
  *  rep-ack-ledger torn-tail pattern): corrosion localizes to the torn tail line, every
  *  intact line still bites. */
 function ratchetPath(homeDir: string): string { return path.join(homeDir, 'cluster-e2e-ratchet.jsonl'); }
-function loadRatchet(homeDir: string): Record<string, true> {
-  const out: Record<string, true> = {};
+function loadRatchet(homeDir: string): Set<string> {
+  const out = new Set<string>();
   try {
     for (const line of fs.readFileSync(ratchetPath(homeDir), 'utf8').split('\n')) {
       if (!line) continue;
       try {
         const rec = JSON.parse(line) as { peer?: string };
-        if (typeof rec.peer === 'string') out[rec.peer] = true;
+        if (typeof rec.peer === 'string') out.add(rec.peer);
       } catch { /* torn tail line — corrosion localized, intact lines still bite */ }
     }
   } catch { /* no ratchet file yet = bootstrap state */ }
   return out;
 }
 function setRatchet(homeDir: string, peerId: string): void {
-  if (loadRatchet(homeDir)[peerId]) return;
+  if (loadRatchet(homeDir).has(peerId)) return;
   fs.appendFileSync(ratchetPath(homeDir), JSON.stringify({ peer: peerId, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
 }
 
@@ -122,7 +122,7 @@ function processInboundPayload(homeDir: string, senderClaim: string, payload: Bu
       return null;
     }
   }
-  if (loadRatchet(homeDir)[senderClaim]) {
+  if (loadRatchet(homeDir).has(senderClaim)) {
     console.error(`cluster-net: REJECTED plaintext batch from '${senderClaim}' via ${transportTag} — this peer's ratchet has bitten (sealed batches accepted before); plaintext-after-sealed is a downgrade attempt, never silent`);
     return null;
   }
@@ -159,6 +159,7 @@ export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): ne
     sweepOrphansIn(path.join(homeDir, 'cluster-inbox'), (n) => n.startsWith('.landing-'));
     if (swept > 0) console.error('cluster-net: swept ' + swept + ' orphaned .landing-*/.tmp fragment(s) at startup — corpse cleanup is loud');
   } catch { /* sweep failure never blocks the server */ }
+  let activeConnections = 0;
   const server = net.createServer((sock) => {
     if (activeConnections >= MAX_CONNECTIONS) {
       console.error('cluster-net: REJECTED connection — concurrent connection cap reached (flood insurance)');
@@ -172,7 +173,10 @@ export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): ne
       console.error('cluster-net: connection destroyed — 30s without completion (slow-drip insurance, never silent)');
       sock.destroy();
     });
-    let buf = Buffer.alloc(0);
+    let preBuf = Buffer.alloc(0);
+    let preAuthBytes = 0;
+    const payloadChunks: Buffer[] = [];
+    let payloadBytes = 0;
     let authed: { header: WireHeader } | null = null;
     let rejected = false;
     const fail = (why: string): void => {
@@ -181,43 +185,72 @@ export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): ne
       console.error(`cluster-net: REJECTED — ${why}; never silent`);
       sock.destroy();
     };
+    const pushPayload = (chunk: Buffer): void => {
+      if (chunk.length === 0 || !authed) return;
+      if (payloadBytes + chunk.length > authed.header.size) {
+        fail(`payload overshoot: more bytes arrived than the declared ${authed.header.size}`);
+        return;
+      }
+      payloadChunks.push(chunk);
+      payloadBytes += chunk.length;
+    };
     sock.on('data', (c: Buffer) => {
       if (rejected) return;
-      buf = Buffer.concat([buf, c]);
       if (!authed) {
-        if (buf.length > PREAUTH_BUDGET) { fail(`pre-auth byte budget ${PREAUTH_BUDGET} exceeded — no verified header inside the allowance`); return; }
-        if (buf.length < 4) return;
-        const hlen = buf.readUInt32LE(0);
-        if (hlen > HEADER_CAP) { fail(`header length ${hlen} exceeds cap ${HEADER_CAP} — malformed or hostile framing`); return; }
-        if (buf.length < 4 + hlen) return;
+        let remainder = c;
+        if (preBuf.length < 4) {
+          const take = Math.min(remainder.length, 4 - preBuf.length);
+          preBuf = Buffer.concat([preBuf, remainder.subarray(0, take)]);
+          preAuthBytes += take;
+          remainder = remainder.subarray(take);
+          if (preBuf.length < 4) return;
+        }
+        const hlen = preBuf.readUInt32LE(0);
+        if (hlen === 0 || hlen > HEADER_CAP) {
+          fail(`header length ${hlen} exceeds cap ${HEADER_CAP} — malformed or hostile framing`);
+          return;
+        }
+        const headerTotal = 4 + hlen;
+        if (preBuf.length < headerTotal) {
+          const need = headerTotal - preBuf.length;
+          const take = Math.min(remainder.length, need);
+          if (preAuthBytes + take > PREAUTH_BUDGET) {
+            fail(`pre-auth byte budget ${PREAUTH_BUDGET} exceeded — no verified header inside the allowance`);
+            return;
+          }
+          preBuf = Buffer.concat([preBuf, remainder.subarray(0, take)]);
+          preAuthBytes += take;
+          remainder = remainder.subarray(take);
+          if (preBuf.length < headerTotal) return;
+        }
         try {
-          const header = JSON.parse(buf.subarray(4, 4 + hlen).toString('utf8')) as WireHeader;
+          const header = JSON.parse(preBuf.subarray(4, headerTotal).toString('utf8')) as WireHeader;
           const registry = loadClusterPeers(homeDir);
           const peer = registry.peers.find((p) => p.peer_device_id === header.device_id);
           if (!peer) { fail(`batch from unpaired device '${header.device_id}' — pairing is the admission ceremony, not network reachability`); return; }
           if (!verifyHandshake(peer.pairing_secret_b64, header.device_id, header.ts, header.proof)) { fail(`HMAC handshake failed from '${header.device_id}' (wrong secret or stale timestamp)`); return; }
-          if (typeof header.size !== 'number' || header.size < 0 || header.size > PAYLOAD_CAP) { fail(`declared payload size ${header.size} outside cap ${PAYLOAD_CAP}`); return; }
+          if (typeof header.size !== 'number' || !Number.isInteger(header.size) || header.size < 0 || header.size > PAYLOAD_CAP) { fail(`declared payload size ${header.size} outside cap ${PAYLOAD_CAP}`); return; }
           if (!/^[\w\.-]+$/.test(header.filename) || header.filename.includes('..')) { fail(`hostile filename from '${header.device_id}'`); return; }
           authed = { header };
-          buf = buf.subarray(4 + hlen);
+          preBuf = Buffer.alloc(0);
         } catch (err) {
           fail(`header parse error: ${(err as Error).message}`);
           return;
         }
+        pushPayload(remainder);
+        return;
       }
-      if (authed && buf.length > authed.header.size) {
-        fail(`payload overshoot: more bytes arrived than the declared ${authed.header.size}`);
-      }
+      pushPayload(c);
     });
     sock.on('end', () => {
       if (rejected || !authed) return;
       try {
         const { header } = authed;
-        const payload = buf;
-        if (payload.length !== header.size) {
-          console.error(`cluster-net: REJECTED truncated batch from '${header.device_id}' (${payload.length}/${header.size} bytes)`);
+        if (payloadBytes !== header.size) {
+          console.error(`cluster-net: REJECTED truncated batch from '${header.device_id}' (${payloadBytes}/${header.size} bytes)`);
           return;
         }
+        const payload = payloadChunks.length === 1 ? payloadChunks[0] : Buffer.concat(payloadChunks, payloadBytes);
         // B14 e2e (signed v0.6): every inbound batch passes the shared envelope pipe —
         // direct and relay transports run ONE implementation (never two copies that drift)
         const landed = processInboundPayload(homeDir, header.device_id, payload, 'direct');
@@ -228,9 +261,14 @@ export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): ne
         // never the umask default. The egress side got the same treatment in orchestration.ts.
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         // atomic land: tmp+rename — the orchestrator must never read a half-written batch
-        const tmp = path.join(dir, `.landing-${process.pid}-${Date.now()}`);
-        fs.writeFileSync(tmp, landed, { mode: 0o600 });
-        fs.renameSync(tmp, path.join(dir, header.filename));
+        const tmp = path.join(dir, `.landing-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`);
+        try {
+          fs.writeFileSync(tmp, landed, { mode: 0o600 });
+          fs.renameSync(tmp, path.join(dir, header.filename));
+        } catch (writeErr) {
+          try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
+          throw writeErr;
+        }
       } catch (err) {
         console.error(`cluster-net: batch handling error: ${(err as Error).message}`);
       }
@@ -400,6 +438,10 @@ export function startClusterBridge(
       if (Math.abs(Date.now() - ann.ts) > 120_000) return; // stale — replay window guard
       sweepProofs();
       if (seenProofs.has(ann.proof)) return; // replayed verbatim — zero new information, zero effect
+      if (seenProofs.size >= MAX_SEEN_PROOFS) {
+        const oldest = seenProofs.keys().next().value;
+        if (oldest !== undefined) seenProofs.delete(oldest);
+      }
       seenProofs.set(ann.proof, Date.now());
       const prior = peer.endpoint;
       updatePeerEndpoint(homeDir, ann.device_id, rinfo.address, ann.tcp_port as number);
@@ -498,10 +540,15 @@ export function startClusterBridge(
               }
               const destDir = path.join(homeDir, 'federation-ingress', sender);
               fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
-              const tmp = path.join(destDir, base + '.tmp');
+              const tmp = path.join(destDir, `${base}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
               const fin = path.join(destDir, base);
-              fs.writeFileSync(tmp, processed, { mode: 0o600 });
-              fs.renameSync(tmp, fin);
+              try {
+                fs.writeFileSync(tmp, processed, { mode: 0o600 });
+                fs.renameSync(tmp, fin);
+              } catch (writeErr) {
+                try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
+                throw writeErr;
+              }
               await relayAck(relay, relay.token, deviceId, m.filename);
               log(`cluster-net: relay mail landed ${m.filename} -> federation-ingress (${processed.length}B) — bytes durable, ack-delete consumed the mail`);
             } catch (err) {
@@ -517,7 +564,7 @@ export function startClusterBridge(
         const dir = outboxDir(homeDir, peer.peer_device_id);
         let files: string[] = [];
         try {
-          files = fs.readdirSync(dir).filter((f) => !f.startsWith('.') && !f.endsWith('.relay-pending'));
+          files = fs.readdirSync(dir).filter((f) => !f.startsWith('.') && !f.endsWith('.relay-pending') && !f.endsWith('.tmp'));
         } catch { continue; }
         // B16 multi-candidate failover ordering: preferred endpoint first, then every
         // other known candidate (dedup). first success at a NON-preferred candidate
@@ -532,7 +579,12 @@ export function startClusterBridge(
         }
         for (const f of files) {
           const fp = path.join(dir, f);
-          let payload: Buffer = fs.readFileSync(fp);
+          let payload: Buffer;
+          try {
+            payload = fs.readFileSync(fp);
+          } catch {
+            continue; // file vanished between readdir and read
+          }
           // B14 e2e (signed v0.6): seal at egress — direct and relay transports carry the
           // SAME ciphertext (single-shape audit surface; the relay then physically cannot
           // see manifests/filenames/structure, shrinking its metadata residual to the

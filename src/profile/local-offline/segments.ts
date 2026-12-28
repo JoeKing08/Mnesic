@@ -27,7 +27,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { sha256Hex } from '../../core/canonical.js';
-import { writeAllToFd } from './acl-and-fs.js';
+import { syncParentDirIfSupported, writeAllToFd } from './acl-and-fs.js';
+
+function readExactFromFd(fd: number, length: number, offset: number): Buffer | null {
+  const buf = Buffer.alloc(length);
+  let total = 0;
+  while (total < length) {
+    const n = fs.readSync(fd, buf, total, length - total, offset + total);
+    if (n <= 0) return null;
+    total += n;
+  }
+  return buf;
+}
 
 export const SEGMENT_FILE_RE = /^seg_([A-Za-z0-9._-]+)_(\d{6})\.jsonl$/;
 export const SEGMENT_SIZE_LIMIT = 1024 * 1024; // 1 MiB rotation threshold
@@ -111,9 +122,8 @@ export function appendToSegment(
     if (stat.size >= offset + byteLength) {
       const fd0 = fs.openSync(filePath, 'r');
       try {
-        const buf = Buffer.alloc(byteLength);
-        fs.readSync(fd0, buf, 0, byteLength, offset);
-        if (buf.equals(Buffer.from(bytes))) {
+        const buf = readExactFromFd(fd0, byteLength, offset);
+        if (buf && buf.equals(Buffer.from(bytes))) {
           return { status: 'idempotent_hit', offset, byteLength, rangeSha256: rangeSha };
         }
       } finally {
@@ -136,8 +146,10 @@ export function appendToSegment(
       const stat2 = fs.statSync(filePath);
       const overlap = Math.min(Math.max(stat2.size - offset, 0), byteLength);
       if (overlap > 0) {
-        const existing = Buffer.alloc(overlap);
-        fs.readSync(fd, existing, 0, overlap, offset);
+        const existing = readExactFromFd(fd, overlap, offset);
+        if (!existing) {
+          throw new Error(`short read while verifying overlap [${offset}, ${offset + overlap}) of ${filePath}`);
+        }
         for (let i = 0; i < overlap; i++) {
           if (existing[i] !== bytes[i]) {
             throw new Error(
@@ -153,6 +165,9 @@ export function appendToSegment(
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
+  }
+  if (!existed) {
+    syncParentDirIfSupported(filePath);
   }
   return { status: 'appended', offset, byteLength, rangeSha256: rangeSha };
 }
@@ -170,9 +185,7 @@ export function readSegmentRange(filePath: string, offset: number, byteLength: n
   if (stat.size < offset + byteLength) return null;
   const fd = fs.openSync(filePath, 'r');
   try {
-    const buf = Buffer.alloc(byteLength);
-    fs.readSync(fd, buf, 0, byteLength, offset);
-    return buf;
+    return readExactFromFd(fd, byteLength, offset);
   } finally {
     fs.closeSync(fd);
   }
@@ -190,12 +203,17 @@ export function orphanBytesReport(
 ): { orphanBytes: number; orphanRegions: Array<{ offset: number; length: number }> } {
   if (!fs.existsSync(filePath)) return { orphanBytes: 0, orphanRegions: [] };
   const size = fs.statSync(filePath).size;
-  const sorted = [...pinnedRanges].sort((a, b) => a.byte_offset - b.byte_offset);
+  const valid = pinnedRanges.filter(
+    (r) => Number.isSafeInteger(r.byte_offset) && Number.isSafeInteger(r.byte_length) && r.byte_offset >= 0 && r.byte_length > 0,
+  );
+  const sorted = [...valid].sort((a, b) => a.byte_offset - b.byte_offset);
   const regions: Array<{ offset: number; length: number }> = [];
   let cursor = 0;
   for (const r of sorted) {
-    if (r.byte_offset > cursor) regions.push({ offset: cursor, length: r.byte_offset - cursor });
-    cursor = Math.max(cursor, r.byte_offset + r.byte_length);
+    const start = Math.min(r.byte_offset, size);
+    const end = Math.min(r.byte_offset + r.byte_length, size);
+    if (start > cursor) regions.push({ offset: cursor, length: start - cursor });
+    cursor = Math.max(cursor, end);
   }
   if (size > cursor) regions.push({ offset: cursor, length: size - cursor });
   return { orphanBytes: regions.reduce((n, r) => n + r.length, 0), orphanRegions: regions };
@@ -371,7 +389,7 @@ export function materializeSegmentObjects(objects: Record<string, Uint8Array>): 
       }
     }
     for (const key of keys) delete objects[key];
-    if (ok && merged.length > 0) {
+    if (ok && merged.length > 0 && segPath !== '__proto__' && segPath !== 'constructor' && segPath !== 'prototype') {
       objects[segPath] = merged;
     }
   }

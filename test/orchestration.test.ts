@@ -190,3 +190,53 @@ test('xiaob-r4: externally-placed bank in space-locations.json replicates via Or
     fs.rmSync(extRoot, { recursive: true, force: true });
   }
 });
+
+test('xiaob-r3-audit: loadAckLedger & loadPeerWaterlines fail closed on malformed JSON and tampered chain', async () => {
+  const { loadAckLedger } = await import('../src/profile/local-offline/replication.js');
+  const crypto = await import('node:crypto');
+  const h = home('ack-failclosed');
+  try {
+    const ledgerPath = path.join(h, 'rep-ack-ledger.jsonl');
+    // Build a valid genesis entry
+    const entry1 = {
+      v: 1,
+      receiver_device_id: 'devB',
+      artifact_path: 'history/committed/mem_main/shard1.jsonl',
+      confirmed_offset: 128,
+      bytes_sha256: 'abc',
+      at: new Date().toISOString(),
+      prev_hash: 'genesis',
+      chain_hash: '',
+    };
+    entry1.chain_hash = crypto.createHash('sha256')
+      .update(`devB|${entry1.artifact_path}:${entry1.confirmed_offset}:${entry1.bytes_sha256}:genesis`)
+      .digest('hex');
+
+    // 1) Valid ledger works
+    fs.writeFileSync(ledgerPath, JSON.stringify(entry1) + '\n');
+    const ok = loadAckLedger(h);
+    assert.equal(ok.corrupt, false);
+    assert.equal(ok.latest.get(`devB|${entry1.artifact_path}`), 128);
+    const orch = new Orchestrator(h);
+    const wlOk = (orch as never as { loadPeerWaterlines(p: string): Map<string, number> }).loadPeerWaterlines('devB');
+    assert.equal(wlOk.get(entry1.artifact_path), 128);
+
+    // 2) Torn/malformed JSON tail MUST mark corrupt=true and fail closed
+    fs.writeFileSync(ledgerPath, JSON.stringify(entry1) + '\n{"receiver_device_id":"devB",TRUNCATED\n');
+    const torn = loadAckLedger(h);
+    assert.equal(torn.corrupt, true, 'malformed JSON tail must fail closed with corrupt=true');
+    assert.equal(torn.latest.size, 0, 'corrupt ledger must return empty latest map');
+    const wlTorn = (orch as never as { loadPeerWaterlines(p: string): Map<string, number> }).loadPeerWaterlines('devB');
+    assert.equal(wlTorn.size, 0, 'loadPeerWaterlines must fail closed on torn ack ledger');
+
+    // 3) Tampered chain_hash MUST NOT be trusted by loadPeerWaterlines
+    const tampered = { ...entry1, confirmed_offset: 999999 };
+    fs.writeFileSync(ledgerPath, JSON.stringify(tampered) + '\n');
+    const bad = loadAckLedger(h);
+    assert.equal(bad.corrupt, true, 'tampered offset with invalid chain_hash must fail closed');
+    const wlTampered = (orch as never as { loadPeerWaterlines(p: string): Map<string, number> }).loadPeerWaterlines('devB');
+    assert.equal(wlTampered.size, 0, 'loadPeerWaterlines must refuse tampered ack offsets');
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});

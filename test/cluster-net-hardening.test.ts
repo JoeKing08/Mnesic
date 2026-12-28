@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { startClusterServer } from '../src/memory/cluster-net.js';
+import { startClusterServer, startClusterBridge } from '../src/memory/cluster-net.js';
 import { handshakeProof } from '../src/memory/cluster.js';
 
 function pairPeer(home: string, deviceId: string, secret: string): void {
@@ -108,5 +108,85 @@ test('CN-H3: pre-auth byte budget — headerless flood destroyed long before mem
     }
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('CN-H6+H7: honest >64KB coalesced batch lands intact; prototype-key peer id not falsely ratcheted', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-cnh67-'));
+  try {
+    const secret = Buffer.from('test-pairing-secret-32bytes-padded!').toString('base64');
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(path.join(home, 'cluster-peers.json'), JSON.stringify({
+      peers: [
+        { peer_device_id: 'dev-large', pairing_secret_b64: secret, role: 'member' },
+        { peer_device_id: 'toString', pairing_secret_b64: secret, role: 'member' },
+      ],
+    }), { mode: 0o600 });
+    const srv = startClusterServer(home, 0);
+    await new Promise((r) => setTimeout(r, 300));
+    const port = (srv.address() as { port: number }).port;
+    try {
+      // CN-H6: 96KB honest batch sent in one coalesced write must NOT trip PREAUTH_BUDGET (64KB)
+      const largePayload = Buffer.alloc(96 * 1024, 0x5a);
+      const ts1 = Date.now();
+      const hdr1 = { device_id: 'dev-large', ts: ts1, proof: handshakeProof(secret, 'dev-large', ts1), filename: 'batch-large.json', size: largePayload.length };
+      const r1 = await sendRaw(port, encodeFrame(hdr1, largePayload));
+      assert.equal(r1, 'completed', '96KB coalesced batch should complete');
+      await new Promise((r) => setTimeout(r, 300));
+      const landed1 = path.join(home, 'federation-ingress', 'dev-large', 'batch-large.json');
+      assert.ok(fs.existsSync(landed1), '96KB batch landed');
+      assert.equal(fs.readFileSync(landed1).length, largePayload.length, '96KB payload byte-intact');
+
+      // CN-H7: prototype-property peer id ("toString") must NOT falsely trip plaintext ratchet before any sealed batch
+      const smallPayload = Buffer.from('bootstrap-plaintext');
+      const ts2 = Date.now();
+      const hdr2 = { device_id: 'toString', ts: ts2, proof: handshakeProof(secret, 'toString', ts2), filename: 'batch-proto.json', size: smallPayload.length };
+      const r2 = await sendRaw(port, encodeFrame(hdr2, smallPayload));
+      assert.equal(r2, 'completed');
+      await new Promise((r) => setTimeout(r, 300));
+      const landed2 = path.join(home, 'federation-ingress', 'toString', 'batch-proto.json');
+      assert.ok(fs.existsSync(landed2), 'prototype-key peer id must not be falsely ratcheted');
+    } finally {
+      srv.close();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('CN-H8: outbox ferry skips in-progress .tmp files while ferrying finalized .json batches', async () => {
+  const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-cnh8-a-'));
+  const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-cnh8-b-'));
+  try {
+    const secret = Buffer.from('test-pairing-secret-32bytes-padded!').toString('base64');
+    pairPeer(homeB, 'devA', secret);
+    const srvB = startClusterServer(homeB, 0);
+    await new Promise((r) => setTimeout(r, 250));
+    const portB = (srvB.address() as { port: number }).port;
+
+    fs.mkdirSync(homeA, { recursive: true });
+    fs.writeFileSync(path.join(homeA, 'cluster-peers.json'), JSON.stringify({
+      peers: [{ peer_device_id: 'devB', pairing_secret_b64: secret, role: 'member', endpoint: { host: '127.0.0.1', port: portB } }],
+    }), { mode: 0o600 });
+
+    const outDir = path.join(homeA, 'cluster-outbox', 'devB');
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, 'batch-inprogress.json.tmp'), '{"half":true');
+    fs.writeFileSync(path.join(outDir, 'batch-ready.json'), JSON.stringify({ v: 1, batch_id: 'ready', frames: [] }));
+
+    const bridgeA = startClusterBridge(homeA, 'devA', { tcpPort: 0, udpPort: 0, announce: false, log: () => {} });
+    try {
+      await new Promise((r) => setTimeout(r, 2600));
+      assert.ok(fs.existsSync(path.join(outDir, 'batch-inprogress.json.tmp')), '.tmp file must remain untouched in outbox');
+      assert.ok(!fs.existsSync(path.join(outDir, 'batch-ready.json')), 'finalized .json batch must be ferried and removed');
+      assert.ok(fs.existsSync(path.join(homeB, 'federation-ingress', 'devA', 'batch-ready.json')), 'finalized batch must land at peer');
+      assert.ok(!fs.existsSync(path.join(homeB, 'federation-ingress', 'devA', 'batch-inprogress.json.tmp')), '.tmp file must never land at peer');
+    } finally {
+      bridgeA.close();
+      srvB.close();
+    }
+  } finally {
+    fs.rmSync(homeA, { recursive: true, force: true });
+    fs.rmSync(homeB, { recursive: true, force: true });
   }
 });

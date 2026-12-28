@@ -23,6 +23,7 @@ import { MemoryBank, MemoryEntry } from './bank.js';
 import { sha256Hex } from '../core/canonical.js';
 import { rankForInput, tokenize } from './retrieval.js';
 import { SlidingWindowRedactor } from '../profile/local-offline/redaction.js';
+import { decodePlaybookEnvelope, encodePlaybookEnvelope, PLAYBOOK_CATEGORY, validatePlaybookInput } from './playbooks.js';
 import {
   CanonicalEvent,
   CanonicalEventStream,
@@ -47,6 +48,9 @@ export interface DistilledCandidate extends EvidenceAnchor {
   /** P4c retrieval-augmented extraction: add (default) / update (evolve target) / close (invalidate target). */
   action?: 'add' | 'update' | 'close';
   target_id?: string;
+  /** On-demand playbook fields when category === "playbook". */
+  slug?: string;
+  when_to_use?: string;
 }
 
 export interface DistillResult {
@@ -121,6 +125,7 @@ export function buildExtractionPrompt(
     schemaLine,
     'entities: canonical lowercase names of the people, projects, organizations, products or places the fact is about',
     '(e.g. "mnesic", "alice", "acme corp") — proper-noun grade only, never generic nouns; [] when none.',
+    'PLAYBOOK RULE: when extracting a multi-step operational procedure, troubleshooting runbook, or durable configuration guide exceeding ~400 chars, emit "category":"playbook" with "slug" (lowercase hyphenated id, max 64 chars) and "when_to_use" (1-2 sentences, max 240 chars) and put the full Markdown runbook in "content", rather than splitting steps across many small fact entries.',
     'importance guide: user health/safety facts 900+, explicit user decisions 700-850, preferences 400-700, minor context 200-400.',
     'If nothing is memory-worthy, return [].',
     ...contextSection,
@@ -209,6 +214,8 @@ async function callExtractionEndpoint(
         ...(typeof c.human_quote === 'string' ? { human_quote: c.human_quote } : {}),
         ...(typeof c.ai_proposal_quote === 'string' ? { ai_proposal_quote: c.ai_proposal_quote } : {}),
         ...(typeof c.human_ratification_quote === 'string' ? { human_ratification_quote: c.human_ratification_quote } : {}),
+        ...(typeof c.slug === 'string' && c.slug.trim() ? { slug: c.slug.trim().toLowerCase() } : {}),
+        ...(typeof c.when_to_use === 'string' && c.when_to_use.trim() ? { when_to_use: c.when_to_use.trim() } : {}),
       });
     }
     return { status: candidates.length > 0 ? 'ok' : 'empty', candidates };
@@ -458,8 +465,21 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
             result.rejected.push({ content: (c.target_id ?? '').slice(0, 60), reason: 'update action without content is meaningless — rejected' });
             continue;
           }
+          let updatedContent = c.content;
+          const effectiveCategory = c.category ?? target.category;
+          if (effectiveCategory === PLAYBOOK_CATEGORY) {
+            const existingPb = target.content ? decodePlaybookEnvelope(target.content) : null;
+            const slug = c.slug || existingPb?.slug || '';
+            const whenToUse = c.when_to_use || existingPb?.when_to_use || '';
+            const pb = validatePlaybookInput({ slug, when_to_use: whenToUse, body: c.content });
+            if (!pb.ok) {
+              result.rejected.push({ content: (c.target_id ?? c.content).slice(0, 60), reason: `playbook update rejected: ${pb.error}` });
+              continue;
+            }
+            updatedContent = encodePlaybookEnvelope(pb.value);
+          }
           bank.update(target.memory_id, {
-            content: c.content,
+            content: updatedContent,
             ...(c.category ? { category: c.category } : {}),
             tags: [...c.tags, 'distilled'],
             ...(c.entities ? { entities: c.entities } : {}),
@@ -472,8 +492,26 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
       }
       continue;
     }
-    const dup = findDuplicate(bank, c.content);
-    if (dup && dup.content && isTrueTwin(dup.content, c.content)) {
+    let dup = findDuplicate(bank, c.content);
+    if (c.category === PLAYBOOK_CATEGORY && c.slug) {
+      const existingBySlug = bank
+        .scan({})
+        .find(
+          (e) =>
+            e.category === PLAYBOOK_CATEGORY &&
+            !e.superseded &&
+            !(e as { forgotten?: boolean }).forgotten &&
+            decodePlaybookEnvelope(e.content).slug === c.slug,
+        );
+      if (existingBySlug) dup = existingBySlug;
+    }
+    const dupComparable =
+      dup && dup.content
+        ? dup.category === PLAYBOOK_CATEGORY
+          ? decodePlaybookEnvelope(dup.content).body
+          : dup.content
+        : '';
+    if (dup && dupComparable && isTrueTwin(dupComparable, c.content)) {
       // symmetric twin — the fact already lives verbatim-equivalent; skipping loses nothing
       result.skipped_duplicates.push(c.content.slice(0, 60));
       continue;
@@ -518,8 +556,17 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
             result.rejected.push({ content: c.content.slice(0, 60), reason: `add volume cap ${ADD_VOLUME_CAP}/session exceeded (dup-coexist) — overflow held for human review` });
             continue;
           }
+          let coexistContent = c.content;
+          if (c.category === PLAYBOOK_CATEGORY) {
+            const pb = validatePlaybookInput({ slug: c.slug ?? '', when_to_use: c.when_to_use ?? '', body: c.content });
+            if (!pb.ok) {
+              result.rejected.push({ content: c.content.slice(0, 60), reason: `playbook dup-coexist rejected: ${pb.error}` });
+              continue;
+            }
+            coexistContent = encodePlaybookEnvelope(pb.value);
+          }
           const w = bank.write({
-            content: c.content,
+            content: coexistContent,
             category: c.category,
             importance: safeImportance,
             tags: [...c.tags, 'distilled', 'dup-coexist', ...(options.originTags ?? [])],
@@ -540,7 +587,22 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
         // losslessly, so a refinement overwriting detail never destroys information.
         // importance is NOT overwritten (round-20): the existing assessment — possibly
         // user-influenced — stands; batch inference has no mandate to re-rate.
-        const u = bank.update(dup.memory_id, { content: c.content, category: c.category, tags: [...c.tags, 'distilled'], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}) });
+        let dupUpdateContent = c.content;
+        const dupEffectiveCategory = c.category || dup.category;
+        if (dupEffectiveCategory === PLAYBOOK_CATEGORY) {
+          const existingPb = dup.content ? decodePlaybookEnvelope(dup.content) : null;
+          const pb = validatePlaybookInput({
+            slug: c.slug || existingPb?.slug || '',
+            when_to_use: c.when_to_use || existingPb?.when_to_use || '',
+            body: c.content,
+          });
+          if (!pb.ok) {
+            result.rejected.push({ content: c.content.slice(0, 60), reason: `playbook dup-update rejected: ${pb.error}` });
+            continue;
+          }
+          dupUpdateContent = encodePlaybookEnvelope(pb.value);
+        }
+        const u = bank.update(dup.memory_id, { content: dupUpdateContent, category: c.category, tags: [...c.tags, 'distilled'], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}) });
         result.updated.push(u.memory_id);
         continue;
       }
@@ -562,7 +624,16 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
       const safeImportance = Number.isFinite(c.importance)
         ? Math.max(0, Math.min(Math.round(c.importance), importanceCap))
         : Math.min(400, importanceCap);
-      const w = bank.write({ content: c.content, category: c.category, importance: safeImportance, tags: [...c.tags, 'distilled', ...(options.originTags ?? [])], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}), ...(options.memoryIdSeed ? { memory_id: deterministicMemoryId(options.memoryIdSeed, candidateIndex) } : {}) });
+      let storedContent = c.content;
+      if (c.category === PLAYBOOK_CATEGORY) {
+        const pb = validatePlaybookInput({ slug: c.slug ?? '', when_to_use: c.when_to_use ?? '', body: c.content });
+        if (!pb.ok) {
+          result.rejected.push({ content: c.content.slice(0, 60), reason: `playbook rejected: ${pb.error}` });
+          continue;
+        }
+        storedContent = encodePlaybookEnvelope(pb.value);
+      }
+      const w = bank.write({ content: storedContent, category: c.category, importance: safeImportance, tags: [...c.tags, 'distilled', ...(options.originTags ?? [])], ...(c.entities ? { entities: c.entities } : {}), ...(options.delegation ? { delegation: options.delegation } : {}), ...(options.memoryIdSeed ? { memory_id: deterministicMemoryId(options.memoryIdSeed, candidateIndex) } : {}) });
       result.written.push(w.memory_id);
     } catch (err) {
       result.rejected.push({ content: c.content.slice(0, 60), reason: err instanceof Error ? err.message : String(err) });

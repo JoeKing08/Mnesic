@@ -212,3 +212,11 @@ test('xiaoc-r3: malformed envelope fields (bad ephem key, short ct, invalid nonc
   assert.throws(() => openEnvelope(shortCtEnv, priv, 'dev-b'), EnvelopeOpenError);
   assert.throws(() => openEnvelope(badNonceEnv, priv, 'dev-b'), EnvelopeOpenError);
 });
+
+test('xiaob-r6-audit: openEnvelope rejects non-object JSON literals (null/array/number) with EnvelopeOpenError', () => {
+  const kp = crypto.generateKeyPairSync('x25519');
+  const priv = (kp.privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer).toString('base64');
+  for (const raw of ['null', '[]', '123', '"hello"']) {
+    assert.throws(() => openEnvelope(Buffer.from(raw, 'utf8'), priv, 'dev-b'), EnvelopeOpenError);
+  }
+});

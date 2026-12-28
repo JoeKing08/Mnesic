@@ -66,10 +66,14 @@ function windowsUserSidAliases(identity: WindowsUserIdentity): string[] {
   return [];
 }
 
+function windowsIcaclsExe(): string {
+  return path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe');
+}
+
 function readWindowsAclSnapshot(targetPath: string): WindowsAclSnapshot {
   const savePath = path.join(os.tmpdir(), `.mns-acl-${newId('acl', 8)}.tmp`);
   try {
-    execFileSync('icacls', [targetPath, '/save', savePath], {
+    execFileSync(windowsIcaclsExe(), [targetPath, '/save', savePath], {
       stdio: 'pipe',
       timeout: 5_000,
       windowsHide: true,
@@ -117,10 +121,11 @@ export function isOwnerExclusiveWindowsAcl(
 }
 
 function removeWindowsAclPrincipals(targetPath: string, principals: Iterable<string>): void {
+  const icaclsExe = windowsIcaclsExe();
   for (const principal of new Set(principals)) {
     for (const mode of ['/remove:g', '/remove:d']) {
       try {
-        execFileSync('icacls', [targetPath, mode, `*${principal}`], {
+        execFileSync(icaclsExe, [targetPath, mode, `*${principal}`], {
           stdio: 'pipe',
           timeout: 5_000,
           windowsHide: true,
@@ -189,7 +194,8 @@ export function ensureExclusiveAcl(
     const sid = identity.sid;
     const sidAliases = windowsUserSidAliases(identity);
     const perm = kind === 'dir' ? `*${sid}:(OI)(CI)F` : `*${sid}:F`;
-    const icacls = (args: string[]) => execFileSync('icacls', args, {
+    const icaclsExe = windowsIcaclsExe();
+    const icacls = (args: string[]) => execFileSync(icaclsExe, args, {
       stdio: 'pipe',
       timeout: 5_000,
       windowsHide: true,
@@ -315,7 +321,7 @@ function windowsDirSyncExe(): string {
     fs.mkdirSync(cacheDir, { recursive: true });
     const srcPath = path.join(cacheDir, `DirSync-${srcHash}.cs`);
     if (!fs.existsSync(srcPath)) {
-      const tmpSrc = path.join(cacheDir, `.dirsync-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp.cs`);
+      const tmpSrc = path.join(cacheDir, `.dirsync-${newId('src', 8)}.tmp.cs`);
       try {
         fs.writeFileSync(tmpSrc, WINDOWS_DIR_SYNC_CS, 'utf8');
         fs.renameSync(tmpSrc, srcPath);
@@ -339,7 +345,7 @@ function windowsDirSyncExe(): string {
     // concurrently must never observe a partially written executable — and a corrupt cache
     // entry is permanent, because existsSync(exe) suppresses recompilation forever
     // (xiaob 10r-r3 self-review). The rename is same-directory, hence same-volume atomic.
-    const tmpExe = path.join(cacheDir, `.dirsync-${process.pid}-${Date.now()}.tmp.exe`);
+    const tmpExe = path.join(cacheDir, `.dirsync-${newId('exe', 8)}.tmp.exe`);
     execFileSync(csc, ['-nologo', `-out:${tmpExe}`, srcPath], { timeout: 30_000, windowsHide: true });
     try {
       fs.renameSync(tmpExe, exe);

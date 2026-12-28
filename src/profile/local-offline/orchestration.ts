@@ -21,6 +21,7 @@ import {
   drainCtlInbox,
   gcAckArtifacts,
   quorumAcked,
+  loadAckLedger,
   canonicalizeAckForSigning,
   verifyAckWitness,
 } from './replication.js';
@@ -107,7 +108,7 @@ interface WireBatch {
 
 function writeWireBatch(egressDir: string, frames: readonly RepFrame[]): string | null {
   if (frames.length === 0) return null;
-  fs.mkdirSync(egressDir, { recursive: true });
+  fs.mkdirSync(egressDir, { recursive: true, mode: 0o700 });
   const batch: WireBatch = {
     v: 1,
     batch_id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -115,11 +116,16 @@ function writeWireBatch(egressDir: string, frames: readonly RepFrame[]): string 
   };
   const tmp = path.join(egressDir, `batch-${batch.batch_id}.json.tmp`);
   const fin = tmp.slice(0, -'.tmp'.length);
-  fs.writeFileSync(tmp, JSON.stringify(batch));
-  const fd = fs.openSync(tmp, 'r+');
-  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  fs.renameSync(tmp, fin); // atomic publication — readers never see half a batch
-  return fin;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(batch), { mode: 0o600 });
+    const fd = fs.openSync(tmp, 'r+');
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, fin); // atomic publication — readers never see half a batch
+    return fin;
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
+    throw err;
+  }
 }
 
 function readWireBatches(inboxDir: string): { frames: RepFrame[]; consumed: string[] } {
@@ -425,20 +431,19 @@ export class Orchestrator {
 
   private loadPeerWaterlines(peerId: string): Map<string, number> {
     // sender-side waterline mirror: what THIS peer has confirmed — the ack channel
-    // IS the waterline source (v1 reads the ledger filtered to the peer)
-    try {
-      const raw = fs.readFileSync(path.join(this.homeDir, 'rep-ack-ledger.jsonl'), 'utf8');
-      const out = new Map<string, number>();
-      for (const line of raw.split('\n').filter((l) => l.trim())) {
-        const e = JSON.parse(line) as { receiver_device_id: string; artifact_path: string; confirmed_offset: number };
-        if (e.receiver_device_id !== peerId) continue;
-        const cur = out.get(e.artifact_path) ?? 0;
-        if (e.confirmed_offset > cur) out.set(e.artifact_path, e.confirmed_offset);
-      }
-      return out;
-    } catch {
-      return new Map();
+    // IS the waterline source. Always read through loadAckLedger so hash-chain
+    // verification and fail-closed corruption handling are never bypassed.
+    const { latest, corrupt } = loadAckLedger(this.homeDir);
+    const out = new Map<string, number>();
+    if (corrupt) return out;
+    const prefix = `${peerId}|`;
+    for (const [key, offset] of latest.entries()) {
+      if (!key.startsWith(prefix)) continue;
+      const artifactPath = key.slice(prefix.length);
+      const cur = out.get(artifactPath) ?? 0;
+      if (offset > cur) out.set(artifactPath, offset);
     }
+    return out;
   }
 
   private loadSealedPaths(_peerId: string): Set<string> {

@@ -23,6 +23,7 @@ import type { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js'
 import { StreamStore } from './stream-store.js';
 import { beaconForSession } from './beacons.js';
 import { canonicalJson } from '../core/canonical.js';
+import { rebindProvenanceSpace } from './provenance-index.js';
 
 interface RelocateIntent {
   op_id: string;
@@ -30,7 +31,7 @@ interface RelocateIntent {
   from_space: string;
   to_space: string;
   reason: string;
-  phase: 'copying' | 'tombstoning' | 'done';
+  phase: 'copying' | 'tombstoning' | 'evidencing' | 'done';
   revisions_total: number;
   relocated_up_to_revision?: number;
   origin_trust_tier?: string;
@@ -44,21 +45,40 @@ export function relocateLedgerPath(homeDir: string): string {
 }
 
 function readLedger(homeDir: string): RelocateIntent[] {
+  const file = relocateLedgerPath(homeDir);
+  if (!fs.existsSync(file)) return [];
+  let raw: string;
   try {
-    return fs.readFileSync(relocateLedgerPath(homeDir), 'utf8')
-      .split('\n')
-      .filter((l) => l.trim().length > 0)
-      .map((l) => JSON.parse(l) as RelocateIntent);
+    raw = fs.readFileSync(file, 'utf8');
   } catch {
     return [];
   }
+  const out: RelocateIntent[] = [];
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as RelocateIntent;
+      if (parsed && typeof parsed.op_id === 'string' && typeof parsed.memory_id === 'string') {
+        out.push(parsed);
+      }
+    } catch {
+      // Tolerate a truncated/corrupt tail line without dropping healthy open intents.
+    }
+  }
+  return out;
 }
 
 function writeLedger(homeDir: string, intents: RelocateIntent[]): void {
   const file = relocateLedgerPath(homeDir);
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, intents.map((i) => JSON.stringify(i)).join('\n') + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  const tmp = `${file}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, intents.map((i) => JSON.stringify(i)).join('\n') + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
 }
 
 function upsert(homeDir: string, intent: RelocateIntent): void {
@@ -98,24 +118,29 @@ export interface RelocateResult {
 /** execute or resume one relocation intent. Idempotent at every step: caller-generated
  *  memory_id writes are exact-idempotency no-ops on identical content, and revisions
  *  already present in the target chain are verified byte-identical then skipped. */
-function executeIntent(engine: LocalOfflineEngine, intent: RelocateIntent): RelocateResult {
+function executeIntent(engine: LocalOfflineEngine, intent: RelocateIntent, resumed = false): RelocateResult {
   const homeDir = engine.homeDir;
   const source = new MemoryBank(engine, { spaceId: intent.from_space });
   const target = new MemoryBank(engine, { spaceId: intent.to_space });
   if (intent.from_space === intent.to_space) throw new Error('relocate within the same space is meaningless');
 
-  // source chain (history-inclusive) — refuse conflicts/undecryptable loudly
-  const sourceEntries = source.scan({ include_history: true })
-    .filter((e) => e.memory_id === intent.memory_id && e.kind !== 'projection')
-    .sort((a, b) => a.revision - b.revision);
-  if (sourceEntries.length === 0 && intent.phase === 'copying') {
-    throw new Error(`cannot relocate ${intent.memory_id} — memory absent from source space '${intent.from_space}'`);
-  }
-  if (sourceEntries.some((e) => e.conflicted)) {
-    throw new Error(`cannot relocate ${intent.memory_id} — open conflict in source; reconcile first (moving a forked chain would fork the target)`);
-  }
-  if (sourceEntries.some((e) => e.undecryptable)) {
-    throw new Error(`cannot relocate ${intent.memory_id} — undecryptable revision in source; cannot move what cannot be read`);
+  // Source plaintext/conflict checks only apply BEFORE tombstoning shreds the source key.
+  // During crash-resume of `evidencing`, the source key is already shredded and all needed
+  // export material is stashed in the ledger itself.
+  let sourceEntries: ReturnType<MemoryBank['scan']> = [];
+  if (intent.phase === 'copying' || intent.phase === 'tombstoning') {
+    sourceEntries = source.scan({ include_history: true })
+      .filter((e) => e.memory_id === intent.memory_id && e.kind !== 'projection')
+      .sort((a, b) => a.revision - b.revision);
+    if (sourceEntries.length === 0 && intent.phase === 'copying') {
+      throw new Error(`cannot relocate ${intent.memory_id} — memory absent from source space '${intent.from_space}'`);
+    }
+    if (sourceEntries.some((e) => e.conflicted)) {
+      throw new Error(`cannot relocate ${intent.memory_id} — open conflict in source; reconcile first (moving a forked chain would fork the target)`);
+    }
+    if (sourceEntries.some((e) => e.undecryptable)) {
+      throw new Error(`cannot relocate ${intent.memory_id} — undecryptable revision in source; cannot move what cannot be read`);
+    }
   }
 
   if (intent.phase === 'copying') {
@@ -198,12 +223,12 @@ function executeIntent(engine: LocalOfflineEngine, intent: RelocateIntent): Relo
     const upTo = sourceTip.revision;
     const tsRes = source.relocateTombstone(intent.memory_id, upTo, intent.to_space, intent.reason, intent.origin_trust_tier);
     intent.relocated_up_to_revision = upTo;
-    intent.phase = 'evidencing' as never;
+    intent.phase = 'evidencing';
     (intent as unknown as Record<string, unknown>).tombstone_txn = tsRes.txn_id;
     upsert(homeDir, intent);
   }
 
-  if ((intent.phase as unknown as string) === 'evidencing') {
+  if (intent.phase === 'evidencing') {
     // wave-B self-contained evidence bundle committed in TARGET (replicates with exactly
     // the space it vouches for — federation peers copying only the target still hold the
     // full evidence; single-hop: everything verifies in SOURCE scope directly).
@@ -259,11 +284,16 @@ function executeIntent(engine: LocalOfflineEngine, intent: RelocateIntent): Relo
     } as never);
     intent.phase = 'done';
     upsert(homeDir, intent);
+    try {
+      rebindProvenanceSpace(homeDir, intent.memory_id, intent.from_space, intent.to_space);
+    } catch {
+      // provenance rebind failure never rolls back a completed relocation
+    }
     auditToStream(homeDir, intent);
     return {
       memory_id: intent.memory_id,
       revisions_moved: intent.revisions_total,
-      status: 'resumed-completed',
+      status: resumed ? 'resumed-completed' : 'completed',
       ...(intent.origin_trust_tier ? { origin_trust_tier: intent.origin_trust_tier } : {}),
     };
   }
@@ -281,7 +311,7 @@ export function relocateMemory(
   const homeDir = engine.homeDir;
   // duplicate-intent guard: an open intent for the same memory resumes instead of forking
   const open = readLedger(homeDir).find((i) => i.memory_id === memoryId && i.phase !== 'done');
-  if (open) return executeIntent(engine, open);
+  if (open) return executeIntent(engine, open, true);
   const source = new MemoryBank(engine, { spaceId: fromSpace });
   const chainLen = source.scan({ include_history: true }).filter((e) => e.memory_id === memoryId && e.kind !== 'projection').length;
   const intent: RelocateIntent = {
@@ -295,7 +325,7 @@ export function relocateMemory(
     started_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   };
-  return executeIntent(engine, intent);
+  return executeIntent(engine, intent, false);
 }
 
 /** crash replay (spec §5-2): called at daemon/CLI startup — every open intent resumes
@@ -306,7 +336,7 @@ export function resumeRelocations(engine: LocalOfflineEngine): { resumed: number
   let resumed = 0;
   for (const intent of open) {
     try {
-      executeIntent(engine, intent);
+      executeIntent(engine, intent, true);
       resumed += 1;
     } catch (err) {
       failed.push({ op_id: intent.op_id, error: err instanceof Error ? err.message : String(err) });

@@ -30,6 +30,9 @@ const GRADE_STRENGTH: Record<EvidenceGrade, number> = {
 };
 
 export function evidenceGradeMeetsFloor(grade: EvidenceGrade, floor: EvidenceGrade): boolean {
+  if (!Object.hasOwn(GRADE_STRENGTH, grade) || !Object.hasOwn(GRADE_STRENGTH, floor)) {
+    return false;
+  }
   return GRADE_STRENGTH[grade] >= GRADE_STRENGTH[floor];
 }
 
@@ -103,23 +106,39 @@ export class DeterministicRuleArbiter implements ArbiterPort<DeterministicEviden
   }
 
   arbitrate(req: ArbitrationRequest, evidence: DeterministicEvidence): ArbitrationCertificate | ConflictReceipt {
+    const safeReqFactIds = Array.isArray(req?.fact_ids) ? [...req.fact_ids] : [];
     const receipt = (reason: string): ConflictReceipt => ({
       kind: 'conflict_receipt',
       receipt_id: newId('crc', 8),
       arbiter_kind: this.kind,
       resource_id: req.resource_id,
       epoch: req.epoch,
-      fact_ids: [...req.fact_ids],
+      fact_ids: safeReqFactIds,
       reason,
       issued_at: this.opts.now(),
     });
-    if (!evidence || evidence.rule_ref !== this.opts.ruleRef) {
+    if (!evidence || typeof evidence !== 'object' || evidence.rule_ref !== this.opts.ruleRef) {
       return receipt('evidence does not carry the declared deterministic rule reference');
     }
-    if (!evidence.facts?.length) return receipt('no competing facts supplied');
+    if (!Array.isArray(evidence.facts) || evidence.facts.length === 0) return receipt('no competing facts supplied');
+    if (!Array.isArray(req?.fact_ids) || req.fact_ids.some((id) => typeof id !== 'string' || id.length === 0)) {
+      return receipt('request fact_ids must be a list of non-empty strings');
+    }
     const seenFactIds = new Set<string>();
     for (const fact of evidence.facts) {
-      if (!fact.fact_id || typeof fact.outcome !== 'string' || !fact.hlc || typeof fact.hlc.wall_ms !== 'number' || typeof fact.hlc.counter !== 'number' || !fact.hlc.node_id) {
+      if (
+        !fact ||
+        typeof fact !== 'object' ||
+        typeof fact.fact_id !== 'string' ||
+        fact.fact_id.length === 0 ||
+        typeof fact.outcome !== 'string' ||
+        !fact.hlc ||
+        typeof fact.hlc !== 'object' ||
+        typeof fact.hlc.wall_ms !== 'number' ||
+        typeof fact.hlc.counter !== 'number' ||
+        typeof fact.hlc.node_id !== 'string' ||
+        fact.hlc.node_id.length === 0
+      ) {
         return receipt('fact is missing a well-formed HLC timestamp');
       }
       // xiaoc-r7: duplicate fact_ids with equal HLCs make selectWinner input-order-dependent
@@ -130,8 +149,12 @@ export class DeterministicRuleArbiter implements ArbiterPort<DeterministicEviden
       seenFactIds.add(fact.fact_id);
       // NaN/Infinity make compareHlc non-total (NaN !== NaN), which turns winner selection
       // input-order-dependent — the exact non-determinism this arbiter exists to eliminate.
-      if (!Number.isFinite(fact.hlc.wall_ms) || !Number.isFinite(fact.hlc.counter)) {
-        return receipt('fact carries a non-finite HLC component: non-finite values break the total order the deterministic rule depends on');
+      if (
+        !Number.isFinite(fact.hlc.wall_ms) ||
+        !Number.isSafeInteger(fact.hlc.counter) ||
+        fact.hlc.counter < 0
+      ) {
+        return receipt('fact carries a non-finite or invalid HLC component: invalid values break the total order the deterministic rule depends on');
       }
       if (this.opts.minFactEvidenceGrade) {
         const grade = fact.evidence_grade ?? 'unknown';

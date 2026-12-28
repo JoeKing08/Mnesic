@@ -25,14 +25,25 @@ export interface CertFilePayload {
 }
 
 export function parseCertFilePayload(raw: string): CertFilePayload {
-  const parsed = JSON.parse(raw) as Record<string, unknown>;
-  if (parsed && typeof parsed.certificate === 'object' && parsed.certificate !== null) {
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('committed certificate file must be a JSON object');
+  }
+  const obj = parsed as Record<string, unknown>;
+  if ('certificate' in obj) {
+    if (!obj.certificate || typeof obj.certificate !== 'object' || Array.isArray(obj.certificate)) {
+      throw new Error('committed certificate wrapper has invalid certificate field');
+    }
+    const emb = obj.embedded_manifest;
+    if (emb !== undefined && emb !== null && (typeof emb !== 'object' || Array.isArray(emb))) {
+      throw new Error('committed certificate wrapper has invalid embedded_manifest field');
+    }
     return {
-      cert: parsed.certificate as TransactionFinalizationCertificate,
-      embeddedManifest: (parsed.embedded_manifest as TransactionManifest | undefined) ?? null,
+      cert: obj.certificate as TransactionFinalizationCertificate,
+      embeddedManifest: (emb as TransactionManifest | undefined | null) ?? null,
     };
   }
-  return { cert: parsed as unknown as TransactionFinalizationCertificate, embeddedManifest: null };
+  return { cert: obj as unknown as TransactionFinalizationCertificate, embeddedManifest: null };
 }
 
 function isSafeTxnId(txnId: string): boolean {
@@ -74,7 +85,11 @@ export function readCommittedManifest(
   if (payload?.embeddedManifest) return payload.embeddedManifest;
   const manifestPath = path.join(txnsCommittedDir, `${txnId}.manifest.json`);
   if (!fs.existsSync(manifestPath)) return null;
-  return JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as TransactionManifest;
+  const parsed: unknown = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`committed manifest file for ${txnId} must be a JSON object`);
+  }
+  return parsed as TransactionManifest;
 }
 
 /**
@@ -88,7 +103,7 @@ export function certBindsManifest(
   cert: { manifest_hash?: unknown } | null | undefined,
   manifest: Record<string, unknown> | null | undefined,
 ): boolean {
-  if (!cert || typeof cert !== 'object' || !manifest || typeof manifest !== 'object') return false;
+  if (!cert || typeof cert !== 'object' || Array.isArray(cert) || !manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return false;
   const { manifest_hash: scannedHash, ...unsignedManifest } = manifest;
   return (
     typeof scannedHash === 'string' &&

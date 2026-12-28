@@ -193,3 +193,49 @@ test('xiaob-r4: verifyInstanceCert fails closed on unparseable timestamps / empt
     fs.rmSync(h, { recursive: true, force: true });
   }
 });
+
+test('xiaob-r6-audit: verifyCommitIntentProofSignature resolves rotated active key past earlier retired entry for same device_id', async () => {
+  const { signCommitIntentProof, verifyCommitIntentProofSignature } = await import('../src/profile/local-offline/crypto-keys.js');
+  const h1 = home('xiaob-r6-rot1');
+  const h2 = home('xiaob-r6-rot2');
+  try {
+    const oldId = loadOrCreateDeviceIdentity(h1);
+    const newId = { ...loadOrCreateDeviceIdentity(h2), device_id: oldId.device_id };
+    const proof = signCommitIntentProof(newId, {
+      txn_id: 'txn_rot_1',
+      namespace_id: 'ns_1',
+      space_id: 'bank',
+      manifest_hash: 'hash_1',
+      expected_parent_heads: {},
+      expected_journal_head: null,
+      fencing_epoch: 1,
+      issued_at: new Date().toISOString(),
+    });
+    const trustedKeys = [
+      {
+        device_id: oldId.device_id,
+        namespace_id: 'ns_1',
+        space_id: 'bank',
+        public_key_spki_b64: oldId.public_key_spki_b64,
+        status: 'retired' as const,
+        pinned_at: new Date().toISOString(),
+        pinned_txn_ids: [],
+      },
+      {
+        device_id: newId.device_id,
+        namespace_id: 'ns_1',
+        space_id: 'bank',
+        public_key_spki_b64: newId.public_key_spki_b64,
+        status: 'active' as const,
+        pinned_at: new Date().toISOString(),
+        pinned_txn_ids: [],
+      },
+    ];
+    const res = verifyCommitIntentProofSignature(proof, trustedKeys, 'txn_rot_1', 'ns_1', 'bank');
+    assert.equal(res.valid, true, `expected rotated active key to validate, got: ${res.reason}`);
+    assert.equal(res.keyStatus, 'active');
+  } finally {
+    fs.rmSync(h1, { recursive: true, force: true });
+    fs.rmSync(h2, { recursive: true, force: true });
+  }
+});

@@ -14,6 +14,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc",
+    "bundle:mobile": "npm run build && node scripts/bundle-mobile-assets.mjs",
     "check:architecture": "node scripts/check-architecture.mjs",
     "check:signoff": "node scripts/spec-signoff-check.mjs docs/specs/signoff/pipe-orchestration-wave6.signoff.json && node scripts/spec-signoff-check.mjs docs/specs/signoff/pipe-waterline-qos-wave5.signoff.json",
     "check:same-effect-path": "node scripts/same-effect-path-lint.mjs",

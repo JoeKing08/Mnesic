@@ -337,3 +337,37 @@ test('xiaob-r8: tier-capability rejects unknown tier enums and schema rejects nu
     } as never),
   );
 });
+
+test('xiaob-r5-audit: StreamStore tolerates truncated tail line and enforceStreamForgetEvidence skips malformed entry_id without aborting batch', async () => {
+  const { mintStreamForgetEvidence, enforceStreamForgetEvidence } = await import('../src/memory/stream-forget.js');
+  const { loadOrCreateDeviceIdentity } = await import('../src/profile/local-offline/crypto-keys.js');
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-r5-stream-'));
+  try {
+    const store = new StreamStore(h);
+    const e1 = store.append({ beacon: 'b-crash', turn_seq: 1, user_msg: 'hello', verbatim: true });
+    const e2 = store.append({ beacon: 'b-crash', turn_seq: 2, user_msg: 'world', verbatim: true });
+    // Simulate a crash leaving a truncated JSON line at EOF of segment
+    const segFile = path.join(h, 'stream', 'seg-b-crash.jsonl');
+    fs.appendFileSync(segFile, '{"entry_id":"truncated_tail');
+
+    const entries = store.entriesOf('b-crash');
+    assert.equal(entries.length, 2, 'entriesOf must recover valid lines despite truncated tail');
+    store.rebuildIndex();
+    assert.equal(store.markConsumed(e1.entry_id, 'b-crash'), true, 'markConsumed must succeed despite truncated tail');
+    assert.equal(store.markConsumedMany([e2.entry_id], 'b-crash'), 1, 'markConsumedMany must succeed despite truncated tail');
+
+    // stream-forget: malformed entry_id in signed batch must not abort shredding valid entry_id
+    const id = loadOrCreateDeviceIdentity(h);
+    const art = mintStreamForgetEvidence(h, id, [
+      { entry_id: '../bad-id', beacon: 'b-crash', consumed_at: new Date().toISOString() },
+      { entry_id: e1.entry_id, beacon: 'b-crash', consumed_at: new Date().toISOString() },
+    ]);
+    assert.ok(art);
+    const res = enforceStreamForgetEvidence(h, art!, (eid) => store.shredKey(eid));
+    assert.equal(res.refused, false);
+    assert.equal(res.enforced, 1, 'valid entry must still be shredded even when batch contains a malformed entry_id');
+    assert.equal(store.hasKey(e1.entry_id), false);
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});

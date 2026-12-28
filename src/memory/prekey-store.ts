@@ -51,6 +51,17 @@ function ensureDirs(homeDir: string): void {
   fs.mkdirSync(usedDir(homeDir), { recursive: true, mode: 0o700 });
 }
 
+function writeFileAtomic(filePath: string, data: string): void {
+  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore cleanup failure */ }
+    throw err;
+  }
+}
+
 export interface MintedPrekey { id: string; pub_b64: string }
 
 /** mint count one-time prekeys — private halves never leave this device, never replicate */
@@ -63,9 +74,7 @@ export function mintPrekeys(homeDir: string, count: number): MintedPrekey[] {
     const pub = (kp.publicKey.export({ format: 'der', type: 'spki' }) as Buffer).toString('base64');
     const priv = (kp.privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer).toString('base64');
     const fp = path.join(privateDir(homeDir), `${id}.json`);
-    const tmp = `${fp}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ id, priv_b64: priv, minted_at: new Date().toISOString() }), { mode: 0o600 });
-    fs.renameSync(tmp, fp);
+    writeFileAtomic(fp, JSON.stringify({ id, priv_b64: priv, minted_at: new Date().toISOString() }));
     minted.push({ id, pub_b64: pub });
   }
   return minted;
@@ -140,7 +149,12 @@ export function loadPrekeyPrivate(homeDir: string, prekeyId: string): string | n
 export function erasePrekey(homeDir: string, prekeyId: string, memoryId: string): void {
   if (!/^[a-f0-9]+$/.test(prekeyId)) return;
   const fp = path.join(privateDir(homeDir), `${prekeyId}.json`);
+  try {
+    const size = fs.statSync(fp).size;
+    if (size > 0) fs.writeFileSync(fp, crypto.randomBytes(size));
+  } catch { /* already gone or unreadable — unlink is authoritative */ }
   try { fs.unlinkSync(fp); } catch { /* already gone — idempotent under crash-replay */ }
+  ensureDirs(homeDir);
   const entry = JSON.stringify({ prekey_id: prekeyId, wrap_memory_id: memoryId, consumed_at: new Date().toISOString() }) + '\n';
   fs.appendFileSync(consumedPath(homeDir), entry, { mode: 0o600 });
 }
@@ -148,15 +162,22 @@ export function erasePrekey(homeDir: string, prekeyId: string, memoryId: string)
 /** publish the signed bundle of all live prekey publics — rides replication as born_sealed */
 export function publishBundle(homeDir: string, identity: LocalDeviceIdentity): PrekeyBundle | null {
   const live: Array<{ id: string; pub_b64: string }> = [];
+  let files: string[];
   try {
-    for (const f of fs.readdirSync(privateDir(homeDir))) {
-      if (!f.endsWith('.json') || f.endsWith('.tmp')) continue;
-      const raw = JSON.parse(fs.readFileSync(path.join(privateDir(homeDir), f), 'utf8')) as { id: string; priv_b64: string };
-      const pub = crypto.createPublicKey(crypto.createPrivateKey({ key: Buffer.from(raw.priv_b64, 'base64'), format: 'der', type: 'pkcs8' }));
-      live.push({ id: raw.id, pub_b64: (pub.export({ format: 'der', type: 'spki' }) as Buffer).toString('base64') });
-    }
+    files = fs.readdirSync(privateDir(homeDir));
   } catch {
     return null;
+  }
+  for (const f of files) {
+    if (!f.endsWith('.json') || f.includes('.tmp')) continue;
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(privateDir(homeDir), f), 'utf8')) as { id?: unknown; priv_b64?: unknown };
+      if (typeof raw.id !== 'string' || typeof raw.priv_b64 !== 'string') continue;
+      const pub = crypto.createPublicKey(crypto.createPrivateKey({ key: Buffer.from(raw.priv_b64, 'base64'), format: 'der', type: 'pkcs8' }));
+      live.push({ id: raw.id, pub_b64: (pub.export({ format: 'der', type: 'spki' }) as Buffer).toString('base64') });
+    } catch {
+      console.error(`prekey-store: skipped corrupt private prekey file '${f}' during publishBundle`);
+    }
   }
   if (live.length === 0) return null;
   const unsigned = {
@@ -171,9 +192,7 @@ export function publishBundle(homeDir: string, identity: LocalDeviceIdentity): P
   const dir = path.join(homeDir, 'keywrap');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const fp = path.join(dir, `prekey-bundle.${identity.device_id}.bundle.json`);
-  const tmp = `${fp}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(signed, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, fp);
+  writeFileAtomic(fp, JSON.stringify(signed, null, 2));
   return signed;
 }
 
@@ -187,7 +206,21 @@ export function loadPeerBundle(homeDir: string, peerDeviceId: string): PrekeyBun
   } catch {
     return null;
   }
-  if (bundle.kind !== 'prekey_bundle' || bundle.device_id !== peerDeviceId) return null;
+  if (!bundle || typeof bundle !== 'object' || bundle.kind !== 'prekey_bundle' || bundle.device_id !== peerDeviceId) return null;
+  if (
+    !Array.isArray(bundle.prekeys) ||
+    !bundle.prekeys.every(
+      (p) =>
+        p &&
+        typeof p === 'object' &&
+        typeof p.id === 'string' &&
+        /^[a-f0-9]+$/.test(p.id) &&
+        typeof p.pub_b64 === 'string' &&
+        p.pub_b64.length > 0,
+    )
+  ) {
+    return null;
+  }
   const trusted = loadTrustedDeviceKeys(homeDir).keys;
   const signerKey = trusted.find((k) => k.device_id === bundle.signer_device_id && k.status === 'active');
   if (!signerKey || bundle.signer_device_id !== peerDeviceId) return null;

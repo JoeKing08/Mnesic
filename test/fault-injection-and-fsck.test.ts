@@ -3947,3 +3947,36 @@ test('lease liveness must distinguish pid reuse — a dead owner whose pid was r
   }
 });
 
+test('xiaob-r7-audit: committed-cert rejects non-object JSON & segments blocks prototype extent keys and clamps orphan ranges', async () => {
+  const { parseCertFilePayload, certBindsManifest } = await import('../src/profile/local-offline/committed-cert.js');
+  const { materializeSegmentObjects, orphanBytesReport } = await import('../src/profile/local-offline/segments.js');
+
+  for (const bad of ['null', '[]', '123', '{"certificate":null}', '{"certificate":[]}', '{"certificate":{},"embedded_manifest":[]}']) {
+    assert.throws(() => parseCertFilePayload(bad));
+  }
+  assert.equal(certBindsManifest([] as never, {} as never), false);
+  assert.equal(certBindsManifest({ manifest_hash: '0'.repeat(64) }, [] as never), false);
+
+  const objects: Record<string, Uint8Array> = {
+    '__proto__.extent_0': new Uint8Array([1, 2, 3]),
+    'constructor.extent_0': new Uint8Array([4, 5, 6]),
+  };
+  materializeSegmentObjects(objects);
+  assert.equal(Object.hasOwn(objects, '__proto__'), false);
+  assert.equal(Object.hasOwn(objects, 'constructor'), false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-seg-r7-'));
+  try {
+    const segPath = path.join(tmpDir, 'seg.jsonl');
+    fs.writeFileSync(segPath, Buffer.alloc(10, 0x41));
+    const rep = orphanBytesReport(segPath, [
+      { byte_offset: -5, byte_length: 4 },
+      { byte_offset: 2, byte_length: 50 },
+    ]);
+    assert.equal(rep.orphanBytes, 2);
+    assert.deepEqual(rep.orphanRegions, [{ offset: 0, length: 2 }]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

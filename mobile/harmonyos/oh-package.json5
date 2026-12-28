@@ -1,0 +1,7 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "mnesic-mobile-harmonyos",
+  "version": "0.1.0",
+  "description": "Mnesic Tier-2 equal-citizen mobile node thin shell for HarmonyOS",
+  "dependencies": {}
+}

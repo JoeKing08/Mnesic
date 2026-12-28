@@ -303,3 +303,62 @@ test('xiaob-r2-CL1: completePairing enforces inviter-side restrictive-wins role 
     fs.rmSync(homeB, { recursive: true, force: true });
   }
 });
+
+test('xiaoc-r6-audit: cluster rejects NaN expires_at, traversal device_id, weak pairing_secret, NaN handshake; loadDelegation verifies owner signature & key binding', async () => {
+  const crypto = await import('node:crypto');
+  const { createInvite, consumeInvite, completePairing, handshakeProof, verifyHandshake } = await import('../src/memory/cluster.js');
+  const { initDelegate, loadDelegation } = await import('../src/memory/delegate-init.js');
+  const { loadOrCreateDeviceIdentity } = await import('../src/profile/local-offline/crypto-keys.js');
+  const homeA = mkHome('r6a');
+  const homeB = mkHome('r6b');
+  try {
+    const idA = loadOrCreateDeviceIdentity(homeA);
+    const idB = loadOrCreateDeviceIdentity(homeB);
+    const signObj = (privB64: string, obj: Record<string, unknown>) => {
+      const canonical = JSON.stringify(obj, Object.keys(obj).sort());
+      const priv = crypto.createPrivateKey({ key: Buffer.from(privB64, 'base64'), type: 'pkcs8', format: 'der' });
+      return crypto.sign(null, Buffer.from(canonical), priv).toString('base64');
+    };
+
+    // 1. NaN expires_at must fail closed in consumeInvite
+    const baseInv = createInvite(homeA, idA, 4, 'full', 'full');
+    const { signature_b64: _s1, ...invRest } = baseInv;
+    const nanExpUnsigned = { ...invRest, expires_at: 'not-a-date' };
+    const nanExpInv = { ...nanExpUnsigned, signature_b64: signObj(idA.private_key_pkcs8_b64, nanExpUnsigned as unknown as Record<string, unknown>) };
+    assert.throws(() => consumeInvite(homeB, nanExpInv, idB), /EXPIRED|unparseable/i, 'NaN expires_at must be rejected');
+
+    // 2. Traversal device_id must fail closed in consumeInvite
+    const travUnsigned = { ...invRest, device_id: '../evil-peer' };
+    const travInv = { ...travUnsigned, signature_b64: signObj(idA.private_key_pkcs8_b64, travUnsigned as unknown as Record<string, unknown>) };
+    assert.throws(() => consumeInvite(homeB, travInv, idB), /unsafe/i, 'traversal device_id must be rejected');
+
+    // 3. Weak/empty pairing_secret_b64 must fail closed in completePairing
+    const { response } = consumeInvite(homeB, baseInv, idB, 'full');
+    const { signature_b64: _s2, ...respRest } = response;
+    const weakSecretUnsigned = { ...respRest, pairing_secret_b64: Buffer.from('short').toString('base64') };
+    const weakSecretResp = { ...weakSecretUnsigned, signature_b64: signObj(idB.private_key_pkcs8_b64, weakSecretUnsigned as unknown as Record<string, unknown>) };
+    assert.throws(() => completePairing(homeA, baseInv, weakSecretResp), /shorter than 32 bytes/i, 'short pairing secret must be rejected');
+
+    // 4. verifyHandshake must reject NaN timestamp and empty secret
+    const goodSecret = crypto.randomBytes(32).toString('base64');
+    const nanProof = handshakeProof(goodSecret, idB.device_id, Number.NaN);
+    assert.equal(verifyHandshake(goodSecret, idB.device_id, Number.NaN, nanProof), false, 'NaN timestamp must be rejected');
+    const emptyProof = handshakeProof('', idB.device_id, Date.now());
+    assert.equal(verifyHandshake('', idB.device_id, Date.now(), emptyProof), false, 'empty secret must be rejected');
+
+    // 5. loadDelegation must reject tampered delegate-cert.json and mismatched identity pubkey
+    const d = initDelegate(homeA, { days: 30 });
+    assert.ok(loadDelegation(homeA), 'untampered delegation loads cleanly');
+    const certRaw = JSON.parse(fs.readFileSync(d.cert_path, 'utf8'));
+    const origCertJson = JSON.stringify(certRaw, null, 2);
+    fs.writeFileSync(d.cert_path, JSON.stringify({ ...certRaw, expires_at: null }, null, 2));
+    assert.equal(loadDelegation(homeA), null, 'tampered delegate cert signature must fail closed');
+    fs.writeFileSync(d.cert_path, origCertJson);
+    const idRaw = JSON.parse(fs.readFileSync(d.identity_path, 'utf8'));
+    fs.writeFileSync(d.identity_path, JSON.stringify({ ...idRaw, public_key_spki_b64: idB.public_key_spki_b64 }, null, 2));
+    assert.equal(loadDelegation(homeA), null, 'mismatched delegate public_key_spki_b64 must fail closed');
+  } finally {
+    fs.rmSync(homeA, { recursive: true, force: true });
+    fs.rmSync(homeB, { recursive: true, force: true });
+  }
+});

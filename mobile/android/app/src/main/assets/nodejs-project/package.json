@@ -1,0 +1,6 @@
+{
+  "name": "mnesic-mobile-runtime",
+  "private": true,
+  "type": "module",
+  "main": "./main.mjs"
+}

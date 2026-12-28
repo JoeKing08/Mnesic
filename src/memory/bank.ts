@@ -9,6 +9,7 @@ import path from 'node:path';
 import { canonicalJson, newId, sha256Hex } from '../core/canonical.js';
 import { SCHEMA_VERSION, type ControlRecord, type LineageAnchor } from '../core/types.js';
 import { CommitConflictError, FencingViolationError, type LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
+import { readCommittedCert } from '../profile/local-offline/committed-cert.js';
 import {
   MEMORY_DEFAULT_SPACE,
   MEMORY_LINEAGE,
@@ -847,9 +848,9 @@ export class MemoryBank {
       revisions: chain.map((n) => {
         let proof: Record<string, unknown> | null = null;
         try {
-          const certPath = `${layout.rootDir}/transactions/committed/${n.commit_txn_id}.finalized.json`;
-          const raw = JSON.parse(fs.readFileSync(certPath, 'utf8')) as { certificate?: { commit_intent_proof?: Record<string, unknown> } };
-          proof = raw.certificate?.commit_intent_proof ?? null;
+          const committedDir = path.join(layout.rootDir, 'transactions', 'committed');
+          const loaded = readCommittedCert(committedDir, n.commit_txn_id);
+          proof = (loaded?.cert?.commit_intent_proof as Record<string, unknown> | undefined) ?? null;
         } catch { proof = null; }
         return {
           revision: n.payload.revision,
@@ -878,9 +879,12 @@ export class MemoryBank {
    *  key is an unwrapped 32-byte file, moving it is byte copying, zero cryptographic operations). */
   relocationKeyCopyTo(memoryId: string, targetSpaceId: string): void {
     const key = this.keys.readKey(this.spaceId, memoryId);
-    const targetDir = path.join(this.engine.homeDir, 'memory-keys', targetSpaceId);
-    fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(path.join(targetDir, `${memoryId}.key`), key, { mode: 0o600 });
+    const outcome = this.keys.writeKeyIfAbsent(targetSpaceId, memoryId, key);
+    if (outcome === 'conflict') {
+      throw new Error(
+        `relocation key conflict for ${memoryId} in target space '${targetSpaceId}' — refusing to overwrite differing existing key`,
+      );
+    }
   }
   /**
    * Relocation tombstone commit (bank-sovereignty v1 §2) — the operator-ceremony half of

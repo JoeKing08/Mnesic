@@ -16,6 +16,15 @@ export interface RelayEndpoint {
 
 function connect(ep: RelayEndpoint): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
+    let caBuf: Buffer | undefined;
+    if (ep.tls_ca) {
+      try {
+        caBuf = fs.readFileSync(ep.tls_ca);
+      } catch (err) {
+        reject(err);
+        return;
+      }
+    }
     let settled = false;
     let sock: net.Socket;
     const timer = setTimeout(() => {
@@ -34,7 +43,7 @@ function connect(ep: RelayEndpoint): Promise<net.Socket> {
     if (ep.tls_insecure || ep.tls_ca) {
       sock = tls.connect({
         host: ep.host, port: ep.port,
-        ca: ep.tls_ca ? [fs.readFileSync(ep.tls_ca)] : undefined,
+        ca: caBuf ? [caBuf] : undefined,
         rejectUnauthorized: !ep.tls_insecure,
       }, onConnect) as unknown as net.Socket;
     } else {
@@ -65,29 +74,81 @@ async function rpc(
     const len = Buffer.alloc(4);
     len.writeUInt32LE(h.length, 0);
     sock.write(Buffer.concat([len, h, payload ?? Buffer.alloc(0)]));
-    let buf = Buffer.alloc(0);
+
+    let headerLen: number | null = null;
+    const headerChunks: Buffer[] = [];
+    let headerBuffered = 0;
+    let parsedHeader: Record<string, unknown> | null = null;
+    let expectedSize = 0;
+    const payloadChunks: Buffer[] = [];
+    let payloadBuffered = 0;
+
     const done = (err: Error | null, out?: { header: Record<string, unknown>; payload: Buffer }): void => {
       if (settled) return;
       settled = true;
       sock.destroy();
       if (err) reject(err); else if (out) resolve(out);
     };
-    sock.on('data', (chunk) => {
-      buf = Buffer.concat([buf, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
-      if (buf.length < 4) return;
-      const hlen = buf.readUInt32LE(0);
-      if (hlen > MAX_RESPONSE_HEADER) return done(new Error('relay response header exceeds cap'));
-      if (buf.length < 4 + hlen) return;
-      let rh: Record<string, unknown>;
-      try {
-        rh = JSON.parse(buf.subarray(4, 4 + hlen).toString('utf8'));
-      } catch { return done(new Error('malformed relay response')); }
-      const size = typeof rh.size === 'number' && rh.ok ? rh.size : 0;
-      if (!Number.isFinite(size) || size < 0 || size > MAX_RESPONSE_PAYLOAD) {
-        return done(new Error('invalid relay response payload size'));
+    sock.on('data', (rawChunk) => {
+      if (settled) return;
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      if (parsedHeader === null) {
+        headerChunks.push(chunk);
+        headerBuffered += chunk.length;
+        if (headerLen === null) {
+          if (headerBuffered < 4) return;
+          const prefix = headerChunks[0].length >= 4
+            ? headerChunks[0]
+            : Buffer.concat(headerChunks, headerBuffered);
+          headerLen = prefix.readUInt32LE(0);
+          if (headerLen > MAX_RESPONSE_HEADER) {
+            return done(new Error('relay response header exceeds cap'));
+          }
+        }
+        if (headerBuffered > 4 + headerLen + MAX_RESPONSE_PAYLOAD) {
+          return done(new Error('relay response exceeds cap'));
+        }
+        if (headerBuffered < 4 + headerLen) return;
+        const combined = Buffer.concat(headerChunks, headerBuffered);
+        headerChunks.length = 0;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(combined.subarray(4, 4 + headerLen).toString('utf8'));
+        } catch {
+          return done(new Error('malformed relay response'));
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return done(new Error('malformed relay response'));
+        }
+        const rh = parsed as Record<string, unknown>;
+        const size = rh.ok && rh.size !== undefined ? rh.size : 0;
+        if (typeof size !== 'number' || !Number.isInteger(size) || size < 0 || size > MAX_RESPONSE_PAYLOAD) {
+          return done(new Error('invalid relay response payload size'));
+        }
+        parsedHeader = rh;
+        expectedSize = size;
+        const rest = combined.subarray(4 + headerLen);
+        if (rest.length > 0 && expectedSize > 0) {
+          const take = rest.length > expectedSize ? rest.subarray(0, expectedSize) : rest;
+          payloadChunks.push(take);
+          payloadBuffered += take.length;
+        }
+      } else if (expectedSize > 0) {
+        const remaining = expectedSize - payloadBuffered;
+        if (remaining > 0) {
+          const take = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+          payloadChunks.push(take);
+          payloadBuffered += take.length;
+        }
       }
-      if (buf.length < 4 + hlen + size) return;
-      done(null, { header: rh, payload: Buffer.from(buf.subarray(4 + hlen, 4 + hlen + size)) });
+      if (parsedHeader !== null && payloadBuffered >= expectedSize) {
+        const outPayload = expectedSize === 0
+          ? Buffer.alloc(0)
+          : (payloadChunks.length === 1 && payloadChunks[0].length === expectedSize
+              ? Buffer.from(payloadChunks[0])
+              : Buffer.concat(payloadChunks, expectedSize));
+        done(null, { header: parsedHeader, payload: outPayload });
+      }
     });
     sock.on('close', () => done(new Error('relay socket closed before response')));
     sock.on('error', () => done(new Error('relay socket error')));

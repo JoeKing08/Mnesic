@@ -568,6 +568,9 @@ export function rankForInput(entries: readonly MemoryEntry[], input: string, opt
   const alive = inWindow.filter((entry) => {
     if ((entry as { forgotten?: boolean }).forgotten) return false;
     if (entry.superseded && !options.includeSuperseded) return false;
+    // On-demand playbooks are excluded from 500-char inline recall snippets;
+    // callers surface compact catalog hints (slug + when_to_use) instead.
+    if (entry.category === 'playbook') return false;
     return true;
   });
   const corpusStats = computeCorpusStats(alive);
@@ -996,7 +999,7 @@ export function formatInjectionBlock(ranked: readonly ScoredMemory[]): string {
   let budget = INJECTION_BLOCK_CHAR_CAP;
   let omittedEntries = 0;
   for (const { entry, matched_tokens } of ranked) {
-    const when = entry.recorded_at.slice(0, 10);
+    const when = sanitizeForScaffolding(entry.recorded_at.slice(0, 10));
     const matchNote = matched_tokens.length > 0 ? ` (matched: ${matched_tokens.map(sanitizeForScaffolding).join(', ')})` : '';
     // memory content is semi-trusted DATA — in federated use it may originate from
     // another device or agent, and instruction-shaped text inside it is a prompt-
@@ -1015,14 +1018,14 @@ export function formatInjectionBlock(ranked: readonly ScoredMemory[]): string {
     }
     const tier = (entry as { trust_tier?: string }).trust_tier;
     const downgradedFrom = (entry as { downgraded_from?: string }).downgraded_from;
-    const tierNote = tier ? `, trust=${tier}` : '';
+    const tierNote = tier ? `, trust=${sanitizeForScaffolding(tier)}` : '';
     // C-1b annotation (signed quality-bench v1.0): a superseded entry surfacing in a
     // historical query carries its death openly — the reader must never mistake a
     // corrected past for a present fact
     const supersededNote = entry.superseded ? ', SUPERSEDED — historical record, not current truth' : '';
     // downgrade visibility (F2 discipline): attack evidence in history must surface —
     // a chain whose tip lost trust relative to its own past is marked, not silent
-    const downgradeNote = downgradedFrom ? `, DOWNGRADED from ${downgradedFrom}` : '';
+    const downgradeNote = downgradedFrom ? `, DOWNGRADED from ${sanitizeForScaffolding(downgradedFrom)}` : '';
     const line = `- memory entry [category=${sanitizeForScaffolding(entry.category)}, importance=${entry.importance}/1000, recorded=${when}${tierNote}${downgradeNote}${supersededNote}]${matchNote}\n  data: """${safeContent}"""`;
     if (lines.length > 0 && line.length > budget) {
       omittedEntries += 1;
@@ -1271,9 +1274,9 @@ export function formatCoordinationSection(entries: readonly CoordinationEntryLik
     let safe = sanitizeForScaffolding(e.content ?? '');
     if (safe.length > 200) safe = `${safe.slice(0, 200)}…`;
     const conflictNote = e.conflicted ? ' [CONFLICTED — unresolved divergent revisions]' : '';
-    const tierNote = e.trust_tier ? `, trust=${e.trust_tier}` : "";
-    const fenceNote = e.category === 'claim' && e.fencing_note ? ` [${e.fencing_note}]` : '';
-    const line = `- [${e.category}${tierNote}]${conflictNote}${fenceNote} """${safe}"""`;
+    const tierNote = e.trust_tier ? `, trust=${sanitizeForScaffolding(e.trust_tier)}` : "";
+    const fenceNote = e.category === 'claim' && e.fencing_note ? ` [${sanitizeForScaffolding(e.fencing_note)}]` : '';
+    const line = `- [${sanitizeForScaffolding(e.category)}${tierNote}]${conflictNote}${fenceNote} """${safe}"""`;
     if (lines.length > 0 && line.length > budget) {
       omitted += 1;
       continue;

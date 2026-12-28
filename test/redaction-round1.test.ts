@@ -99,3 +99,16 @@ test('xiaoc-r6-E1: assertOutboundEgressSafe still blocks non-approved blobs when
     'allowRedactedOutput=true with secret hit must NOT short-circuit blob sync_policy enforcement',
   );
 });
+
+test('xiaob-r8-audit: assertOutboundEgressSafe blocks malformed blobs with EgressBlockedError and NaN overlap stays safe', async () => {
+  const { assertOutboundEgressSafe, EgressBlockedError } = await import('../src/profile/local-offline/redaction.js');
+  const redactor = new SlidingWindowRedactor([null as unknown as string, 'CUSTOM_SECRET_TOKEN_R8']);
+  assert.throws(
+    () => assertOutboundEgressSafe(redactor, 'clean text', [null as never]),
+    (err: unknown) => err instanceof EgressBlockedError,
+    'null blob entry must throw EgressBlockedError rather than raw TypeError',
+  );
+  const out = redactor.sanitizeStreamChunks(['prefix ', 'CUSTOM_SECRET_TOKEN_R8', ' suffix'], Number.NaN);
+  assert.equal(out.redactedCount >= 1, true);
+  assert.equal(out.sanitized.includes('CUSTOM_SECRET_TOKEN_R8'), false);
+});

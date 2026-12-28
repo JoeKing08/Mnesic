@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { canonicalJson, canonicalSha256, newId } from '../../core/canonical.js';
@@ -65,10 +66,21 @@ export function trustAuthorizationPath(a: DeviceTrustAdminAuthorization): string
   return path.posix.join('trust-evidence', a.trust_domain_id, 'admin-authorizations', `${a.authorization_id}.json`);
 }
 
+function writeAtomicFile(target: string, data: string, mode = 0o600): void {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = `${target}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, data, { mode });
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore cleanup errors */ }
+    throw err;
+  }
+}
+
 function writeEvidence(homeDir: string, rel: string, obj: unknown): void {
   const target = path.join(homeDir, ...rel.split('/'));
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, `${canonicalJson(obj)}\n`, { mode: 0o600 });
+  writeAtomicFile(target, `${canonicalJson(obj)}\n`, 0o600);
   // wave-4 piggyback v0.2 bite-1: mirroring is UNCONDITIONAL — not gated on replication
   // being configured. Conditional mirroring is a bootstrap hole: transitions produced
   // before replication setup would never reach future receivers, resurrecting the
@@ -118,8 +130,7 @@ function mirrorEvidenceToAllSpaces(homeDir: string, rel: string, obj: unknown): 
     const dst = path.join(spaceRoot, 'trust-evidence-mirror', ...mirrorRel.split('/'));
     try {
       if (fs.existsSync(dst) && fs.readFileSync(dst, 'utf8') === bytes) continue;
-      fs.mkdirSync(path.dirname(dst), { recursive: true });
-      fs.writeFileSync(dst, bytes);
+      writeAtomicFile(dst, bytes, 0o600);
     } catch (err) {
       // silence-doctrine ruling (xiaoc v1.0-review bite-1): mirror failure must NOT be
       // swallowed — a failed mirror write is evidence that never travels, the round-19
@@ -153,13 +164,20 @@ function validDomain(domain: string, namespaceId: string, spaceId: string): bool
 }
 
 function validTransitionShape(t: DeviceTrustTransition, namespaceId: string, spaceId: string): boolean {
+  const transitionMatchesStatus =
+    (t.transition === 'pin' && t.to_status === 'active') ||
+    (t.transition === 'retire' && t.to_status === 'retired') ||
+    (t.transition === 'revoke' && t.to_status === 'revoked');
   return t?.schema_version === 'mnesic.device-trust.1' &&
     validDomain(t.trust_domain_id, namespaceId, spaceId) &&
     safeSegment(t.transition_id) && safeSegment(t.subject_device_id) && safeSegment(t.issuer_device_id) &&
-    typeof t.subject_public_key_spki_b64 === 'string' &&
-    ['pin','retire','revoke'].includes(t.transition) && ['active','retired','revoked'].includes(t.to_status) &&
-    Number.isInteger(t.trust_epoch) && t.trust_epoch > 0 && Array.isArray(t.causal_predecessors) &&
-    Array.isArray(t.pinned_txn_ids) && typeof t.issued_at === 'string' && typeof t.signature_b64 === 'string';
+    typeof t.subject_public_key_spki_b64 === 'string' && t.subject_public_key_spki_b64.length > 0 &&
+    transitionMatchesStatus &&
+    Number.isInteger(t.trust_epoch) && t.trust_epoch > 0 &&
+    Array.isArray(t.causal_predecessors) && t.causal_predecessors.every((p) => typeof p === 'string') &&
+    Array.isArray(t.pinned_txn_ids) && t.pinned_txn_ids.every((id) => typeof id === 'string') &&
+    typeof t.issued_at === 'string' && !Number.isNaN(Date.parse(t.issued_at)) &&
+    typeof t.signature_b64 === 'string';
 }
 
 function validAuthorizationShape(a: DeviceTrustAdminAuthorization, namespaceId: string, spaceId: string): boolean {
@@ -199,10 +217,7 @@ export function pinTrustedAdminRoot(homeDir: string, trustDomain: string, author
   const reg = loadTrustedAdminRoots(homeDir);
   if (!reg.roots.some((r) => r.trust_domain_id === trustDomain && r.authorization_ref === authorizationRef)) {
     reg.roots.push({ trust_domain_id: trustDomain, authorization_ref: authorizationRef, pinned_at: new Date().toISOString() });
-    const file = adminRootsPath(homeDir);
-    const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
-    fs.writeFileSync(tmp, JSON.stringify(reg, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    writeAtomicFile(adminRootsPath(homeDir), JSON.stringify(reg, null, 2), 0o600);
   }
 }
 
@@ -345,7 +360,7 @@ function pinnedTxnSignatureValid(
     'transactions', 'committed',
     `${txnId}.finalized.json`,
   );
-  if (!/^[A-Za-z0-9._-]+$/.test(txnId) || !fs.existsSync(certPath)) return false;
+  if (!/^[A-Za-z0-9._-]+$/.test(txnId) || txnId === '.' || txnId === '..' || txnId.includes('..') || !fs.existsSync(certPath)) return false;
   try {
     const cert = parseCertFilePayload(fs.readFileSync(certPath, 'utf8')).cert as {
       txn_id?: string;
@@ -465,13 +480,13 @@ export function admitTrustEvidence(
   for (const t of transitions) knownTransitionIds.add(t.transition_id);
   for (const a of auths) knownAuthorizationIds.add(a.authorization_id);
   for (const t of transitions) {
-    if (!t.causal_predecessors.every((pred) => knownTransitionIds.has(pred))) {
-      quarantined.push({ ref: t.transition_id, reason: 'missing trust transition causal predecessor' });
+    if (Array.isArray(t.causal_predecessors) && !t.causal_predecessors.every((pred) => knownTransitionIds.has(pred))) {
+      quarantined.push({ ref: t.transition_id ?? 'unknown-transition', reason: 'missing trust transition causal predecessor' });
     }
   }
   for (const a of auths) {
-    if (!a.causal_predecessors.every((pred) => knownAuthorizationIds.has(pred))) {
-      quarantined.push({ ref: a.authorization_id, reason: 'missing trust-admin authorization causal predecessor' });
+    if (Array.isArray(a.causal_predecessors) && !a.causal_predecessors.every((pred) => knownAuthorizationIds.has(pred))) {
+      quarantined.push({ ref: a.authorization_id ?? 'unknown-auth', reason: 'missing trust-admin authorization causal predecessor' });
     }
   }
   const validAuths = new Map<string, DeviceTrustAdminAuthorization>();
@@ -564,7 +579,12 @@ export function admitTrustEvidence(
       continue;
     }
     const selfTightening = t.issuer_device_id === t.subject_device_id && (t.transition === 'retire' || t.transition === 'revoke');
-    const signingKey = selfTightening ? t.subject_public_key_spki_b64 : keyFor(keys, t.issuer_device_id, namespaceId, spaceId)?.public_key_spki_b64;
+    const issuerKey = selfTightening ? undefined : keyFor(keys, t.issuer_device_id, namespaceId, spaceId);
+    if (!selfTightening && (!issuerKey || issuerKey.status !== 'active')) {
+      fail(issuerKey ? 'issuer key is not active' : 'unverifiable issuer signature');
+      continue;
+    }
+    const signingKey = selfTightening ? t.subject_public_key_spki_b64 : issuerKey?.public_key_spki_b64;
     if (!signingKey || !verifyEvidenceSignatureCached(t, signingKey)) { fail('unverifiable issuer signature'); continue; }
     if (!selfTightening) {
       const authRef = t.trust_admin_authorization_ref;

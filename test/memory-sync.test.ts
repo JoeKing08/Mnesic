@@ -754,3 +754,156 @@ test('xiaob-r6: rehome refuses path-traversal --space and overlapping --to; dump
     fs.rmSync(h, { recursive: true, force: true });
   }
 });
+
+test('xiaob-r4-audit: importSyncPackage rejects duplicate-record_id hash shadowing and non-directory package roots', async () => {
+  const { sha256Hex } = await import('../src/core/canonical.js');
+  const homeA = home('r4-aud-a');
+  const homeB = home('r4-aud-b');
+  try {
+    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: memoryRegistry() });
+    const engineB = new LocalOfflineEngine({ homeDir: homeB, registry: memoryRegistry() });
+    const bankA = new MemoryBank(engineA);
+    bankA.write({ content: 'r4 sync duplicate record_id probe', category: 'task-state', importance: 300 });
+    const pkg = path.join(homeA, 'pkg-dup-shadow');
+    exportSyncPackage(engineA, 'memory', 'bank', pkg);
+
+    // 1. Non-directory package root (plain file) fails closed as import_invalid
+    const notADir = path.join(homeA, 'plain-file.txt');
+    fs.writeFileSync(notADir, 'not a dir');
+    const repNotDir = importSyncPackage(engineB, 'memory', 'bank', notADir);
+    assert.equal(repNotDir.status, 'import_invalid');
+
+    // 2. Duplicate record_id in wire JSONL where line 1 is tampered and line 2 matches content_sha256
+    // must NOT bypass unattested_observation_records content_sha256 enforcement.
+    const manPath = path.join(pkg, 'sync-package.manifest.json');
+    const man = JSON.parse(fs.readFileSync(manPath, 'utf8'));
+    const histEntry = man.artifact_entries.find((e: { kind: string }) => e.kind === 'history_shard');
+    assert.ok(histEntry, 'expected history_shard in exported package');
+    const shardPath = path.join(pkg, ...histEntry.path.split('/'));
+    const origLines = fs.readFileSync(shardPath, 'utf8').trim().split(/\r?\n/);
+    let targetIdx = -1;
+    let targetId = '';
+    let targetType = '';
+    for (let i = 0; i < origLines.length; i += 1) {
+      const rec = JSON.parse(origLines[i]!) as { kind?: string; event_id?: string; control_id?: string; payload?: { type?: string } };
+      const id = rec.kind === 'event' ? rec.event_id : rec.kind === 'control' ? rec.control_id : undefined;
+      if (id && rec.payload?.type) {
+        targetIdx = i;
+        targetId = id;
+        targetType = rec.payload.type;
+        break;
+      }
+    }
+    assert.ok(targetIdx >= 0 && targetId, 'expected an event or control record in history shard');
+    const origLine = origLines[targetIdx]!;
+    const tamperedLine = JSON.stringify({ ...JSON.parse(origLine), tampered_shadow: true });
+    // Put tampered line BEFORE original line with same record_id so naive Map.set would be overwritten by original
+    const mutatedLines = [...origLines.slice(0, targetIdx), tamperedLine, ...origLines.slice(targetIdx)];
+    const newBytes = Buffer.from(mutatedLines.join('\n') + '\n', 'utf8');
+    fs.writeFileSync(shardPath, newBytes);
+    histEntry.byte_length = newBytes.length;
+    histEntry.sha256 = sha256Hex(newBytes);
+    man.closure_sha256 = canonicalSha256(man.artifact_entries.map((e: Record<string, unknown>) => ({ ...e })).sort((a: { path: string }, b: { path: string }) => a.path.localeCompare(b.path)));
+    man.unattested_observation_records = [{
+      record_id: targetId,
+      type: targetType,
+      content_sha256: sha256Hex(Buffer.from(`${origLine}\n`, 'utf8')),
+    }];
+    fs.writeFileSync(manPath, `${canonicalJson(man)}\n`);
+    fs.writeFileSync(path.join(pkg, '.complete'), `${canonicalSha256(man)}\n`);
+
+    const repShadow = importSyncPackage(engineB, 'memory', 'bank', pkg);
+    assert.equal(repShadow.status, 'import_invalid', 'duplicate record_id with tampered earlier line must fail closed');
+    assert.ok(
+      repShadow.errors.some((e) => e.includes('content hash mismatch')),
+      `expected content hash mismatch error, got: ${repShadow.errors.join('; ')}`,
+    );
+  } finally {
+    fs.rmSync(homeA, { recursive: true, force: true });
+    fs.rmSync(homeB, { recursive: true, force: true });
+  }
+});
+
+test('xiaoc-r5-audit: adopt --dry-run does not bump epoch, export-clean handles piped stdin, bank-visibility rejects __proto__, and import shreds dotted memory_id wraps', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { openSqliteDatabase } = await import('../src/profile/local-offline/sqlite-adapter.js');
+  const cliPath = path.resolve(process.cwd(), 'dist', 'src', 'memory', 'memory-sync.js');
+  const homeA = home('r5-aud-a');
+  const homeB = home('r5-aud-b');
+  try {
+    const engineA = new LocalOfflineEngine({ homeDir: homeA, registry: memoryRegistry() });
+    const engineB = new LocalOfflineEngine({ homeDir: homeB, registry: memoryRegistry() });
+    const { pinTrustedDeviceKey } = await import('../src/profile/local-offline/crypto-keys.js');
+    pinTrustedDeviceKey(homeB, {
+      device_id: engineA.identity.device_id,
+      namespace_id: 'memory',
+      public_key_spki_b64: engineA.identity.public_key_spki_b64,
+      ...(engineA.identity.encryption_public_key_spki_b64 ? { encryption_public_key_spki_b64: engineA.identity.encryption_public_key_spki_b64 } : {}),
+      status: 'active',
+    });
+    const bankA = new MemoryBank(engineA);
+    // Write a memory and verify wrap cleanup matches parsed memory_id even if wrap filename prefix differs
+    const memId = 'mem_r5_wrap_test';
+    bankA.write({ memory_id: memId, content: 'r5 wrap cleanup probe', category: 'task-state', importance: 300 });
+
+    // 1. adopt --dry-run at end of argv MUST NOT bump global_fencing_epoch
+    const dbPath = path.join(homeA, 'namespaces', 'memory', 'spaces', 'bank', 'state.sqlite');
+    const readEpoch = (): string | null => {
+      const db = openSqliteDatabase(dbPath, { readOnly: true });
+      try {
+        const row = db.prepare("SELECT value FROM meta WHERE key = 'global_fencing_epoch'").get() as { value?: string } | undefined;
+        return row?.value ?? null;
+      } finally {
+        db.close();
+      }
+    };
+    const epochBefore = readEpoch();
+    const dryOut = execFileSync(process.execPath, [cliPath, 'adopt', '--home', homeA, '--dry-run'], { encoding: 'utf8' });
+    assert.match(dryOut, /dry-run: no fencing writes performed/);
+    assert.equal(readEpoch(), epochBefore, 'adopt --dry-run must not mutate global_fencing_epoch');
+
+    // 2. bank-visibility must reject prototype/traversal space names
+    let visFailed = false;
+    try {
+      execFileSync(process.execPath, [cliPath, 'bank-visibility', '--home', homeA, '--space', '__proto__', '--to', 'edge', '--reason', 'test', '--yes'], { encoding: 'utf8', stdio: 'pipe' });
+    } catch {
+      visFailed = true;
+    }
+    assert.equal(visFailed, true, 'bank-visibility must reject __proto__');
+
+    // 3. export + import with dotted memory_id must shred the consumed wrap file, and export-clean must finish on piped YES
+    const pkgDir = path.join(homeA, 'pkg-r5');
+    const devB = engineB.identity;
+    assert.ok(devB.encryption_public_key_spki_b64, 'engineB needs encryption pubkey');
+    execFileSync(process.execPath, [
+      cliPath, 'export', '--home', homeA, '--out', pkgDir,
+      '--target-device', devB.device_id, '--recipient-pub', devB.encryption_public_key_spki_b64,
+    ], { encoding: 'utf8', stdio: 'pipe' });
+    const wrapDir = `${pkgDir}-wraps`;
+    const origWrapName = fs.readdirSync(wrapDir).find((f) => f.startsWith(`${memId}.`));
+    assert.ok(origWrapName, 'expected wrap file for memId');
+
+    // Copy wrap dir for import under a custom filename whose split('.')[0] != memory_id
+    const importWraps = path.join(homeB, 'import-wraps');
+    fs.mkdirSync(importWraps, { recursive: true });
+    fs.copyFileSync(path.join(wrapDir, origWrapName), path.join(importWraps, 'renamed-prefix.wrap.json'));
+    const impOut = execFileSync(process.execPath, [
+      cliPath, 'import', '--home', homeB, '--pkg', pkgDir, '--wraps', importWraps,
+    ], { encoding: 'utf8', stdio: 'pipe' });
+    const impJson = JSON.parse(impOut) as { wraps_destroyed?: number };
+    assert.equal(impJson.wraps_destroyed, 1, 'import must shred consumed wrap using parsed memory_id regardless of filename prefix');
+    assert.equal(fs.readdirSync(importWraps).filter((f) => f.endsWith('.wrap.json')).length, 0, 'wrap file must be unlinked after import');
+
+    // 4. export-clean with piped YES\n must complete without hanging and shred export-side wraps
+    const cleanOut = execFileSync(process.execPath, [cliPath, 'export-clean', '--home', homeA], {
+      input: 'YES\n',
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    assert.match(cleanOut, /destroyed 1 wrap artifacts/);
+    assert.equal(fs.existsSync(wrapDir), false, 'export-clean must remove emptied wrapDir');
+  } finally {
+    fs.rmSync(homeA, { recursive: true, force: true });
+    fs.rmSync(homeB, { recursive: true, force: true });
+  }
+});

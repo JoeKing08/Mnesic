@@ -362,3 +362,76 @@ test('xiaoc-r10-C1: canonicalJson preserves own __proto__ keys without prototype
   assert.equal(c1, '{"__proto__":{"polluted":true},"x":1}');
   assert.notEqual(canonicalSha256ForProbe(c1), canonicalSha256ForProbe(c2));
 });
+
+test('xiaoc-r8-audit: batch-attestation & deterministic-arbiter fail closed on null/array blobs, malformed leaves/record_ids & invalid HLC counters', async () => {
+  const { verifyProofBlobDeep, verifyBatchProofBlob, verifyInclusionProof, BATCH_PROOF_ALGORITHM } = await import('../src/core/batch-attestation.js');
+  const { DeterministicRuleArbiter, HLC_LWW_RULE_REF, evidenceGradeMeetsFloor } = await import('../src/core/deterministic-arbiter.js');
+
+  const enc = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
+  const expected = {
+    trust_domain_id: 'td1',
+    resource_scope: 'rs1',
+    start_tick: 1,
+    end_tick: 1,
+    state_root_sha256: 'a'.repeat(64),
+  };
+
+  // 1. JSON null / array blobs must return { ok: false } instead of throwing TypeError
+  assert.equal(verifyProofBlobDeep(enc(null)).ok, false);
+  assert.equal(verifyProofBlobDeep(enc([])).ok, false);
+  assert.equal(verifyBatchProofBlob(enc(null), expected).ok, false);
+  assert.equal(verifyBatchProofBlob(enc([]), expected).ok, false);
+
+  // 2. Malformed non-hex leaf hash in verifyBatchProofBlob must fail closed
+  const badLeafBlob = enc({
+    algorithm: BATCH_PROOF_ALGORITHM,
+    trust_domain_id: 'td1',
+    resource_scope: 'rs1',
+    start_tick: 1,
+    end_tick: 1,
+    transition_sha256s: ['not-a-sha256'],
+    transitions: [],
+    covered_record_ids: [],
+    state_root_sha256: 'not-a-sha256',
+  });
+  assert.equal(verifyBatchProofBlob(badLeafBlob, { ...expected, state_root_sha256: 'not-a-sha256' }).ok, false);
+
+  // 3. verifyInclusionProof rejects non-array record_ids without throwing
+  const dummyProof = {
+    algorithm: BATCH_PROOF_ALGORITHM as 'core.batchproof.sha256-binary-merkle.1',
+    tick: 1,
+    leaf_index: 0,
+    leaf_sha256: 'a'.repeat(64),
+    path: [],
+    leaf_count: 1,
+  };
+  assert.equal(
+    verifyInclusionProof(dummyProof, { tick: 1, state_root_sha256: 'a'.repeat(64), record_ids: 'not-array' as never }, 'a'.repeat(64)).ok,
+    false,
+  );
+
+  // 4. evidenceGradeMeetsFloor rejects prototype keys / unknown grades
+  assert.equal(evidenceGradeMeetsFloor('toString' as never, 'full'), false);
+  assert.equal(evidenceGradeMeetsFloor('full', 'constructor' as never), false);
+
+  // 5. DeterministicRuleArbiter returns ConflictReceipt (never throws) on null fact or negative/fractional counter
+  const arbiter = new DeterministicRuleArbiter({
+    arbiterId: 'arb-r8',
+    ruleRef: HLC_LWW_RULE_REF,
+    now: () => '2026-12-28T00:00:00.000Z',
+  });
+  const nullFactRes = arbiter.arbitrate(
+    { resource_id: 'r1', epoch: 1, policy: 'certified', fact_ids: ['f1'], outcome: 'A', content_sha256: 'a'.repeat(64) },
+    { rule_ref: HLC_LWW_RULE_REF, facts: [null as never] },
+  );
+  assert.equal(nullFactRes.kind, 'conflict_receipt');
+
+  const negCounterRes = arbiter.arbitrate(
+    { resource_id: 'r1', epoch: 1, policy: 'certified', fact_ids: ['f1'], outcome: 'A', content_sha256: 'a'.repeat(64) },
+    {
+      rule_ref: HLC_LWW_RULE_REF,
+      facts: [{ fact_id: 'f1', hlc: { wall_ms: 1000, counter: -1, node_id: 'n1' }, outcome: 'A' }],
+    },
+  );
+  assert.equal(negCounterRes.kind, 'conflict_receipt');
+});

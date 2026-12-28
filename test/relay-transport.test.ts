@@ -413,3 +413,104 @@ test('xiaob-r2-RL3: startup sweep cleans aged federation-ingress/<peer>/.landing
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('xiaoc-r4-RL1: relay-server accepts >64KB single-chunk put, rejects null JSON header without crashing, and rejects prototype target_device', async () => {
+  const relayHome = mkHome('mns-relay-r4-');
+  const net = await import('node:net');
+  const { startRelayServer } = await import('../src/memory/relay-server.js');
+  const { relayPut, relayGet } = await import('../src/memory/relay-client.js');
+  const srv = startRelayServer(relayHome, {
+    port: 0,
+    allow_insecure_plaintext: true,
+    devices: { 'dev-a': 'tok-a', 'dev-b': 'tok-b' },
+    quota_mb: 4,
+    ttl_days: 7,
+  }, { log: () => {} });
+  await new Promise((r) => setTimeout(r, 150));
+  const port = (srv.address() as { port: number }).port;
+  const ep = { host: '127.0.0.1', port };
+
+  const sendRaw = (frame: Buffer): Promise<Record<string, unknown>> => new Promise((resolve, reject) => {
+    const sock = net.createConnection({ host: '127.0.0.1', port }, () => sock.write(frame));
+    let rx = Buffer.alloc(0);
+    sock.on('data', (c) => {
+      rx = Buffer.concat([rx, Buffer.isBuffer(c) ? c : Buffer.from(c)]);
+      if (rx.length >= 4) {
+        const len = rx.readUInt32LE(0);
+        if (rx.length >= 4 + len) {
+          sock.destroy();
+          resolve(JSON.parse(rx.subarray(4, 4 + len).toString('utf8')) as Record<string, unknown>);
+        }
+      }
+    });
+    sock.on('error', reject);
+  });
+
+  try {
+    // 1. >64KB authenticated put (128KB) must succeed even when sent in a single TCP write
+    const big = Buffer.alloc(128 * 1024, 0x5a);
+    const putRes = await relayPut(ep, 'tok-a', 'dev-a', 'dev-b', 'dev-a/big-128k.bin', big);
+    assert.equal(putRes.ok, true, 'authenticated 128KB put must not be killed by 64KB PREAUTH_BUDGET');
+    const fetched = await relayGet(ep, 'tok-b', 'dev-b', 'dev-a/big-128k.bin');
+    assert.ok(fetched && fetched.equals(big), '128KB payload round-trips byte-exact');
+
+    // 2. JSON primitive header (`null`) must return malformed error without crashing server
+    const nullHdr = Buffer.from('null', 'utf8');
+    const nullFrame = Buffer.alloc(4 + nullHdr.length);
+    nullFrame.writeUInt32LE(nullHdr.length, 0);
+    nullHdr.copy(nullFrame, 4);
+    const nullResp = await sendRaw(nullFrame);
+    assert.equal(nullResp.ok, false);
+    assert.match(String(nullResp.error), /malformed header json/i);
+
+    // 3. Prototype key `target_device: 'toString'` must be rejected as unknown target
+    const protoHdr = Buffer.from(JSON.stringify({
+      op: 'put',
+      token: 'tok-a',
+      target_device: 'toString',
+      filename: 'dev-a/p.bin',
+      size: 2,
+    }), 'utf8');
+    const protoFrame = Buffer.alloc(4 + protoHdr.length + 2);
+    protoFrame.writeUInt32LE(protoHdr.length, 0);
+    protoHdr.copy(protoFrame, 4);
+    protoFrame.write('hi', 4 + protoHdr.length);
+    const protoResp = await sendRaw(protoFrame);
+    assert.equal(protoResp.ok, false);
+    assert.match(String(protoResp.error), /unknown target device/i);
+  } finally {
+    srv.close();
+    fs.rmSync(relayHome, { recursive: true, force: true });
+  }
+});
+
+test('xiaob-r6-audit: relay-client rejects null JSON header and non-integer payload size without uncaught crash', async () => {
+  const net = await import('node:net');
+  const { relayGet } = await import('../src/memory/relay-client.js');
+  const sendMockResponse = async (hdrJson: string): Promise<Error | null> => {
+    const mockSrv = net.createServer((sock) => {
+      sock.once('data', () => {
+        const h = Buffer.from(hdrJson, 'utf8');
+        const len = Buffer.alloc(4);
+        len.writeUInt32LE(h.length, 0);
+        sock.write(Buffer.concat([len, h]));
+      });
+    });
+    await new Promise<void>((r) => mockSrv.listen(0, '127.0.0.1', r));
+    const port = (mockSrv.address() as { port: number }).port;
+    try {
+      await relayGet({ host: '127.0.0.1', port }, 'tok', 'dev-a', 'f.bin');
+      return null;
+    } catch (err) {
+      return err as Error;
+    } finally {
+      mockSrv.close();
+    }
+  };
+
+  const nullErr = await sendMockResponse('null');
+  assert.ok(nullErr && /malformed relay response/i.test(nullErr.message), `expected malformed error, got ${String(nullErr)}`);
+
+  const floatSizeErr = await sendMockResponse(JSON.stringify({ ok: true, size: 1.5 }));
+  assert.ok(floatSizeErr && /invalid relay response payload size/i.test(floatSizeErr.message), `expected invalid size error, got ${String(floatSizeErr)}`);
+});

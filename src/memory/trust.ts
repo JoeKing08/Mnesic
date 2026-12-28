@@ -69,14 +69,25 @@ export function effectiveKeyStatusAt(
   if (!history || history.length === 0 || !committedAt) return entry.status;
   const committedMs = parseInstantMs(committedAt);
   if (committedMs === null) return entry.status;
-  // initial pin state is active; each transition applies from its timestamp forward
+  // initial pin state is active; each transition applies from its timestamp forward.
+  // Order-independent across unsorted history arrays: pick the latest applicable timestamp,
+  // breaking exact-timestamp ties in favor of the stricter status (revoked > retired > active).
+  const statusSeverity: Record<DeviceKeyStatus, number> = { active: 0, retired: 1, revoked: 2 };
   let effective: DeviceKeyStatus = 'active';
+  let latestMs = Number.NEGATIVE_INFINITY;
   let sawApplicable = false;
   for (const h of history) {
     const atMs = parseInstantMs(h.at);
     if (atMs !== null && atMs <= committedMs) {
-      effective = h.status;
-      sawApplicable = true;
+      if (
+        !sawApplicable ||
+        atMs > latestMs ||
+        (atMs === latestMs && statusSeverity[h.status] > statusSeverity[effective])
+      ) {
+        effective = h.status;
+        latestMs = atMs;
+        sawApplicable = true;
+      }
     }
   }
   const pinnedMs = parseInstantMs(entry.pinned_at);
@@ -190,6 +201,15 @@ export function loadCommitIntentProof(
   txnId: string,
   verify: { trustedKeys: readonly TrustedDeviceKey[]; namespaceId: string; spaceId: string },
 ): CommitIntentProofState {
+  if (
+    typeof txnId !== 'string' ||
+    !/^[A-Za-z0-9._-]+$/.test(txnId) ||
+    txnId === '.' ||
+    txnId === '..' ||
+    txnId.includes('..')
+  ) {
+    return { kind: 'absent' };
+  }
   try {
     const certPath = path.join(spaceRootDir, 'transactions', 'committed', `${txnId}.finalized.json`);
     if (!fs.existsSync(certPath)) return { kind: 'absent' };
@@ -417,8 +437,12 @@ export function deriveMemoryTrustTier(inputs: {
           : dc.scope.tier_ceiling;
       // wave-7 P-B signed cap (H1): the remote-mcp channel is an external input face —
       // bytes entering through it can never stand higher than remote_delegated no matter
-      // what the cert claims or who signed. Mechanism, not documentation.
-      if (dc.scope.channel_class === 'remote-mcp') {
+      // what the cert claims or who signed. Cap only downward: never elevate a weaker
+      // ceiling (e.g. unverified_import/revoked_untrusted) up to remote_delegated.
+      if (
+        dc.scope.channel_class === 'remote-mcp' &&
+        TIER_STRENGTH.indexOf(ceiling) > TIER_STRENGTH.indexOf('remote_delegated')
+      ) {
         ceiling = 'remote_delegated';
       }
       return {

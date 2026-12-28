@@ -3185,3 +3185,123 @@ test('xiaob-r5: collectEpochBatchCoverage honors explicit scope.homeDir for exte
     fs.rmSync(extRoot, { recursive: true, force: true });
   }
 });
+
+test('xiaob-r8-audit: collectEpochBatchCoverage rejects commit_intent_proof manifest_hash mismatch and missing/unsupported mode', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-r8-cov-'));
+  try {
+    const ns = 'ns_r8';
+    const sp = 'sp_r8';
+    const identity = loadOrCreateDeviceIdentity(home);
+    pinTrustedDeviceKey(home, {
+      device_id: identity.device_id,
+      namespace_id: ns,
+      space_id: sp,
+      public_key_spki_b64: identity.public_key_spki_b64,
+      status: 'active',
+    });
+    const spaceRoot = path.join(home, 'namespaces', ns, 'spaces', sp);
+    const committedRoot = path.join(spaceRoot, 'history', 'committed');
+    const lineageDir = path.join(committedRoot, 'strm_main');
+    const txnsDir = path.join(spaceRoot, 'transactions', 'committed');
+    const blobsDir = path.join(spaceRoot, 'blobs', 'objects');
+    fs.mkdirSync(lineageDir, { recursive: true });
+    fs.mkdirSync(txnsDir, { recursive: true });
+
+    const artifact = buildCheckpointArtifact({
+      trust_domain_id: 'td_r8',
+      resource_scope: 'rs_r8',
+      start_tick: 1,
+      end_tick: 1,
+      transitions: [{ tick: 1, state_root_sha256: sha256Hex('r8-root'), record_ids: ['evt_forged_r8'] }],
+    });
+    const proofSha = artifact.proof_blob_ref;
+    fs.mkdirSync(path.join(blobsDir, proofSha.slice(0, 2)), { recursive: true });
+    fs.writeFileSync(path.join(blobsDir, proofSha.slice(0, 2), proofSha), Buffer.from(artifact.proof_blob_bytes));
+
+    const shardLine = JSON.stringify({
+      kind: 'control',
+      commit_txn_id: 'txn_r8_swap',
+      payload: {
+        type: 'core:epoch_batch_certificate',
+        certificate: {
+          trust_domain_id: 'td_r8',
+          resource_scope: 'rs_r8',
+          start_tick: 1,
+          end_tick: 1,
+          proof_blob_ref: proofSha,
+          covered_record_ids: ['evt_forged_r8'],
+        },
+      },
+    }) + '\n';
+    const shardBuf = Buffer.from(shardLine, 'utf8');
+    fs.writeFileSync(path.join(lineageDir, 'seg-000001.jsonl'), shardBuf);
+
+    const unsignedManifest = {
+      schema_version: SCHEMA_VERSION,
+      txn_id: 'txn_r8_swap',
+      namespace_id: ns,
+      space_id: sp,
+      fencing_epoch: 1,
+      affected_lineages: ['strm_main'],
+      expected_parent_heads: {},
+      shards: [{
+        relative_path: 'history/committed/strm_main/seg-000001.jsonl',
+        byte_offset: 0,
+        byte_length: shardBuf.length,
+        range_sha256: createHash('sha256').update(shardBuf).digest('hex'),
+        sha256: createHash('sha256').update(shardBuf).digest('hex'),
+        record_count: 1,
+      }],
+      blobs: [],
+      created_at: new Date().toISOString(),
+    };
+    const forgedManifestHash = manifestDigestPayload(unsignedManifest as never);
+    const manifestObj = { ...unsignedManifest, manifest_hash: forgedManifestHash };
+
+    // Case 1: valid trusted signature, but signed over a DIFFERENT manifest_hash
+    const mismatchedProof = signCommitIntentProof(identity, {
+      txn_id: 'txn_r8_swap',
+      namespace_id: ns,
+      space_id: sp,
+      manifest_hash: sha256Hex('different-original-manifest'),
+      expected_parent_heads: {},
+      expected_journal_head: null,
+      fencing_epoch: 1,
+      issued_at: new Date().toISOString(),
+    });
+    const certMismatched = {
+      schema_version: SCHEMA_VERSION,
+      txn_id: 'txn_r8_swap',
+      manifest_hash: forgedManifestHash,
+      commit_intent_proof: mismatchedProof,
+      publication_closure_proof: {
+        txn_id: 'txn_r8_swap',
+        manifest_hash: forgedManifestHash,
+        verified_objects_count: 1,
+        verified_at: new Date().toISOString(),
+        closure_digest: sha256Hex('r8'),
+      },
+      finalized_at: new Date().toISOString(),
+    };
+    fs.writeFileSync(
+      path.join(txnsDir, 'txn_r8_swap.finalized.json'),
+      JSON.stringify({ certificate: certMismatched, embedded_manifest: manifestObj }),
+    );
+    const cov1 = collectEpochBatchCoverage(committedRoot, { homeDir: home, namespaceId: ns, spaceId: sp }).coveredIds;
+    assert.equal(cov1.has('evt_forged_r8'), false, 'signed proof bound to a different manifest_hash must earn zero credit');
+
+    // Case 2: forged unsupported commit_intent_proof.mode must not bypass signature verification
+    const certBadMode = {
+      ...certMismatched,
+      commit_intent_proof: { ...mismatchedProof, manifest_hash: forgedManifestHash, mode: 'unsigned_bypass' },
+    };
+    fs.writeFileSync(
+      path.join(txnsDir, 'txn_r8_swap.finalized.json'),
+      JSON.stringify({ certificate: certBadMode, embedded_manifest: manifestObj }),
+    );
+    const cov2 = collectEpochBatchCoverage(committedRoot, { homeDir: home, namespaceId: ns, spaceId: sp }).coveredIds;
+    assert.equal(cov2.has('evt_forged_r8'), false, 'unsupported commit_intent_proof.mode must earn zero credit');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

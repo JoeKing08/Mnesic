@@ -31,7 +31,9 @@ import { fileURLToPath } from 'node:url';
 const args = process.argv.slice(2);
 function argVal(name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
-  return i >= 0 ? args[i + 1] : undefined;
+  if (i < 0) return undefined;
+  const v = args[i + 1];
+  return v !== undefined && !v.startsWith('--') ? v : undefined;
 }
 const home = argVal('home') ?? path.join(process.env.HOME ?? process.env.USERPROFILE ?? '.', '.mns');
 const label = argVal('label') ?? 'default';
@@ -40,6 +42,24 @@ const port = Number(argVal('port') ?? 8710);
 function fail(msg: string): never {
   console.error(`remote-chain: ${msg}`);
   process.exit(1);
+}
+
+function writeAtomic0600(filePath: string, data: string): void {
+  const tmpPath = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmpPath, data, { mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore cleanup errors */ }
+    throw err;
+  }
+}
+
+if (!/^[A-Za-z0-9_-]{1,64}$/.test(label)) {
+  fail(`invalid --label '${label}' — must match /^[A-Za-z0-9_-]{1,64}$/`);
+}
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  fail(`invalid --port '${String(argVal('port') ?? port)}' — must be an integer between 1 and 65535`);
 }
 
 // 1. home initialized? the init shape is the device-identity directory
@@ -54,10 +74,17 @@ if (!fs.existsSync(certPath)) {
 
 // 3. token file — generate for this label when missing, never rotate existing silently
 const tokenFile = path.join(home, 'tokens.json');
-let tokens: Record<string, string> = {};
+const tokens: Record<string, string> = Object.create(null) as Record<string, string>;
 if (fs.existsSync(tokenFile)) {
   try {
-    tokens = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));
+    const parsed: unknown = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      fail('tokens.json must be a JSON object mapping labels to bearer tokens');
+    }
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (typeof v === 'string' && v.length > 0) tokens[k] = v;
+    }
   } catch (err) {
     fail(`tokens.json exists but is unreadable JSON — operator intervention required: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -68,9 +95,9 @@ if (fs.existsSync(tokenFile)) {
 // 封口语义 one entry per label, bounded by channel count; entries never rotate silently,
 // operator ceremonies own rotation. 点火源 minted here at chain birth when absent —
 // operator-present by construction since the chain only runs operator-invoked.
-if (!tokens[label]) {
+if (!Object.hasOwn(tokens, label) || !tokens[label]) {
   tokens[label] = crypto.randomBytes(24).toString('base64url');
-  fs.writeFileSync(tokenFile, JSON.stringify(tokens, null, 2), { mode: 0o600 });
+  writeAtomic0600(tokenFile, JSON.stringify(tokens, null, 2));
   console.error(`remote-chain: generated bearer token for label '${label}' (stored 0600 in tokens.json — stable across restarts)`);
 }
 const token = tokens[label];
@@ -139,8 +166,7 @@ const printInstructions = (baseUrl: string): void => {
   // machine interface for orchestrating shells (electron console): the full capability
   // URL persisted 0600 — same sensitivity as tokens.json, same protection level
   try {
-    fs.writeFileSync(path.join(home, `capability-url-${label}.txt`), `${baseUrl}${capabilityPath}
-`, { mode: 0o600 });
+    writeAtomic0600(path.join(home, `capability-url-${label}.txt`), `${baseUrl}${capabilityPath}\n`);
   } catch { /* display fallback is the human banner — file failure never kills the chain */ }
     // birth certificate — capability-url-history ledger: 复制分类 drift evidence local
     // to this home, never replicates (operator-facing GUI state, not memory content).

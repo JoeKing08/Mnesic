@@ -50,6 +50,9 @@ export class SessionRegistry {
   readonly ttlMs: number;
 
   constructor(homeDir: string | null, processKey: string, ttlMs: number) {
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(processKey) || processKey.includes('..')) {
+      throw new Error(`SessionRegistry: invalid processKey '${processKey}'`);
+    }
     this.processKey = processKey;
     this.ttlMs = ttlMs;
     this.dir = homeDir ? path.join(homeDir, 'session-registry') : null;

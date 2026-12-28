@@ -119,3 +119,114 @@ test('scan-time live flip counterpart: pre-compromise honest write does NOT flip
   );
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+test('xiaoc-r8-audit: trust.ts guards loadCommitIntentProof traversal, order-independent status_history & remote-mcp downward-only cap', async () => {
+  const { loadCommitIntentProof, effectiveKeyStatusAt, deriveMemoryTrustTier } = await import('../src/memory/trust.js');
+  const { signCanonicalObject } = await import('../src/profile/local-offline/crypto-keys.js');
+
+  // 1. loadCommitIntentProof refuses traversal txnId
+  assert.deepEqual(
+    loadCommitIntentProof('C:\\nonexistent', '../escape', { trustedKeys: [], namespaceId: 'memory', spaceId: 'bank' }),
+    { kind: 'absent' },
+  );
+  assert.deepEqual(
+    loadCommitIntentProof('C:\\nonexistent', 'a/b', { trustedKeys: [], namespaceId: 'memory', spaceId: 'bank' }),
+    { kind: 'absent' },
+  );
+
+  // 2. effectiveKeyStatusAt is order-independent when status_history is unsorted
+  const unsortedEntry = {
+    device_id: 'dev_unsorted',
+    namespace_id: 'memory',
+    public_key_spki_b64: 'k',
+    status: 'revoked' as const,
+    pinned_at: '2026-01-01T00:00:00.000Z',
+    pinned_txn_ids: [],
+    status_history: [
+      { status: 'revoked' as const, at: '2026-06-01T00:00:00.000Z' },
+      { status: 'retired' as const, at: '2026-03-01T00:00:00.000Z' },
+    ],
+  };
+  assert.equal(effectiveKeyStatusAt(unsortedEntry, '2026-07-01T00:00:00.000Z'), 'revoked');
+  assert.equal(effectiveKeyStatusAt(unsortedEntry, '2026-04-01T00:00:00.000Z'), 'retired');
+
+  // 3. remote-mcp channel_class caps downward only — never elevates unverified_import to remote_delegated
+  const home = homeOf('r8cap');
+  const delHome = homeOf('r8del');
+  try {
+    const ownerEng = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
+    const delEng = new LocalOfflineEngine({ homeDir: delHome, registry: memoryRegistry() });
+    const unsignedCert = {
+      schema_version: 1 as const,
+      cert_id: 'cert_r8_weak',
+      delegate_device_id: delEng.identity.device_id,
+      delegate_public_key_spki_b64: delEng.identity.public_key_spki_b64,
+      owner_device_id: ownerEng.identity.device_id,
+      owner_public_key_spki_b64: ownerEng.identity.public_key_spki_b64,
+      scope: {
+        namespaces: ['memory'],
+        operation_kinds: ['mem:write'],
+        tier_ceiling: 'unverified_import' as const,
+        channel_class: 'remote-mcp' as const,
+      },
+      issued_at: '2026-01-01T00:00:00.000Z',
+      expires_at: null,
+      revocation_check: 'trusted-keys-presence' as const,
+    };
+    const signedCert = signCanonicalObject(ownerEng.identity, unsignedCert);
+    const trustedKeys = [
+      {
+        device_id: ownerEng.identity.device_id,
+        namespace_id: 'memory',
+        public_key_spki_b64: ownerEng.identity.public_key_spki_b64,
+        status: 'active' as const,
+        pinned_at: '2026-01-01T00:00:00.000Z',
+        pinned_txn_ids: [],
+      },
+      {
+        device_id: delEng.identity.device_id,
+        namespace_id: 'memory',
+        public_key_spki_b64: delEng.identity.public_key_spki_b64,
+        status: 'active' as const,
+        pinned_at: '2026-01-01T00:00:00.000Z',
+        pinned_txn_ids: [],
+      },
+    ];
+    const derived = deriveMemoryTrustTier({
+      proof: {
+        kind: 'valid',
+        proof: {
+          mode: 'ed25519',
+          txn_id: 'txn_r8',
+          namespace_id: 'memory',
+          space_id: 'bank',
+          signer_device_id: delEng.identity.device_id,
+          public_key_spki_b64: delEng.identity.public_key_spki_b64,
+          signature_b64: 'sig',
+        } as never,
+      },
+      confirmationProof: undefined,
+      decryptedContent: 'hello',
+      trustedKeys,
+      namespaceId: 'memory',
+      spaceId: 'bank',
+      ownDeviceId: ownerEng.identity.device_id,
+      delegationCert: signedCert,
+      operationKind: 'mem:write',
+      committedAt: '2026-02-01T00:00:00.000Z',
+      endorsements: [
+        {
+          cert_id: 'cert_r8_weak',
+          delegate_device_id: delEng.identity.device_id,
+          owner_device_id: ownerEng.identity.device_id,
+          signer_device_id: ownerEng.identity.device_id,
+          signer_public_key_spki_b64: ownerEng.identity.public_key_spki_b64,
+        },
+      ],
+    });
+    assert.equal(derived.tier, 'unverified_import', 'remote-mcp must never elevate unverified_import up to remote_delegated');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(delHome, { recursive: true, force: true });
+  }
+});

@@ -25,6 +25,7 @@ const ROUTES: Record<string, { target: string; desc: string }> = {
   attest: { target: path.join(here, 'memory-attest.js'), desc: '人证仪式 CLI' },
   'delegate-init': { target: path.join(here, 'delegate-init.js'), desc: '委派证书铸造' },
   chain: { target: path.join(here, 'remote-chain.js'), desc: '远程链路一键拉起（mcp-http+隧道+接线指引）' },
+  tunnel: { target: path.join(here, 'tunnel-cli.js'), desc: '反向 MCP 隧道客户端（直连 mns-relay，免公网端口）' },
   ingest: { target: path.join(here, 'mns-ingest.js'), desc: '批量旧会话收编（Event IR + 验证门 + 离线提炼）' },
 };
 
@@ -38,7 +39,7 @@ if (!verb || verb === 'help' || verb === '--help' || verb === '-h') {
   process.exit(verb ? 0 : 1);
 }
 
-const route = ROUTES[verb];
+const route = Object.hasOwn(ROUTES, verb) ? ROUTES[verb] : undefined;
 if (!route) {
   console.error(`mns: unknown verb '${verb}' — run 'mns help'`);
   process.exit(1);

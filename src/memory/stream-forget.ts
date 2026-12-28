@@ -74,7 +74,15 @@ export function mintStreamForgetEvidence(
   const artifact: StreamForgetArtifact = { ...unsigned, signature_b64: sig.toString('base64') };
   const dir = path.join(homeDir, FORGET_DIR);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(dir, `${unsigned.batch_id}.json`), JSON.stringify(artifact, null, 2) + '\n', { mode: 0o600 });
+  const fp = path.join(dir, `${unsigned.batch_id}.json`);
+  const tmp = `${fp}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(artifact, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, fp);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore cleanup failure */ }
+    throw err;
+  }
   return artifact;
 }
 
@@ -156,7 +164,15 @@ export function enforceStreamForgetEvidence(
   }
   let enforced = 0;
   for (const e of artifact.entries) {
-    if (shredKey(e.entry_id)) enforced++;
+    if (!e || typeof e !== 'object' || typeof e.entry_id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(e.entry_id)) {
+      console.error(`stream-forget: skipped malformed entry_id in batch ${artifact.batch_id}`);
+      continue;
+    }
+    try {
+      if (shredKey(e.entry_id)) enforced++;
+    } catch (err) {
+      console.error(`stream-forget: failed to shred ${e.entry_id} in batch ${artifact.batch_id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
   return { enforced, refused: false };
 }

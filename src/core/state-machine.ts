@@ -514,11 +514,13 @@ export function projectJournalState(
     gState.used_dispatch_ids.sort();
     gState.consumer_event_ids.sort();
   }
-  const canonicalConflicts = [...conflicts].sort((a, b) =>
-    `${a.kind}${a.target_id}${a.event_ids.join(',')}${a.detail}`.localeCompare(
-      `${b.kind}${b.target_id}${b.event_ids.join(',')}${b.detail}`,
-    ),
-  );
+  const conflictKey = (c: JournalConflict): string =>
+    `${c.kind}\0${c.target_id}\0${c.event_ids.join(',')}\0${c.detail}`;
+  const canonicalConflicts = [...conflicts].sort((a, b) => {
+    const ka = conflictKey(a);
+    const kb = conflictKey(b);
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  });
   return {
     space_id: spaceId,
     coordinator_lineage_ids: tipLineages.sort(),

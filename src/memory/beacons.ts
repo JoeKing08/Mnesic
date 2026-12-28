@@ -103,10 +103,19 @@ function ledgerCache(homeDir: string): LedgerCache {
 function readLedgerUncached(homeDir: string): BeaconRecord[] {
   const p = ledgerPath(homeDir);
   if (!fs.existsSync(p)) return [];
-  return fs.readFileSync(p, 'utf8')
-    .split('\n')
-    .filter((l) => l.trim().length > 0)
-    .map((l) => JSON.parse(l) as BeaconRecord);
+  const out: BeaconRecord[] = [];
+  for (const raw of fs.readFileSync(p, 'utf8').split('\n')) {
+    if (!raw.trim()) continue;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof (parsed as { beacon?: unknown }).beacon === 'string') {
+        out.push(parsed as BeaconRecord);
+      }
+    } catch {
+      // Torn-tail or corrupt JSONL line — drop rather than wedging the beacon interlock.
+    }
+  }
+  return out;
 }
 
 /** test-only: drop the cached ledger view (external surgery simulation) */

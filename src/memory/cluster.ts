@@ -95,8 +95,35 @@ export function loadClusterPeers(homeDir: string): { peers: ClusterPeer[] } {
   }
 }
 
+const SAFE_CLUSTER_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const MIN_PAIRING_SECRET_BYTES = 32;
+
+function isSafeClusterId(id: unknown): id is string {
+  return typeof id === 'string' && SAFE_CLUSTER_ID_RE.test(id) && id !== '.' && id !== '..' && !id.includes('..');
+}
+
+function isValidRole(role: unknown): role is DeviceRole | undefined {
+  return role === undefined || role === 'full' || role === 'read-only';
+}
+
+function isValidPort(port: unknown): port is number {
+  return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+function writeFileAtomic(filePath: string, data: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore cleanup failure */ }
+    throw err;
+  }
+}
+
 function saveClusterPeers(homeDir: string, data: { peers: ClusterPeer[] }): void {
-  fs.writeFileSync(peersPath(homeDir), JSON.stringify(data, null, 2), { mode: 0o600 });
+  writeFileAtomic(peersPath(homeDir), JSON.stringify(data, null, 2));
 }
 
 function invitesConsumedPath(homeDir: string): string {
@@ -105,7 +132,8 @@ function invitesConsumedPath(homeDir: string): string {
 
 function loadConsumed(homeDir: string): string[] {
   try {
-    return JSON.parse(fs.readFileSync(invitesConsumedPath(homeDir), 'utf8')) as string[];
+    const parsed = JSON.parse(fs.readFileSync(invitesConsumedPath(homeDir), 'utf8'));
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
   } catch {
     return [];
   }
@@ -113,8 +141,10 @@ function loadConsumed(homeDir: string): string[] {
 
 function markConsumed(homeDir: string, inviteId: string): void {
   const list = loadConsumed(homeDir);
-  list.push(inviteId);
-  fs.writeFileSync(invitesConsumedPath(homeDir), JSON.stringify(list, null, 2), { mode: 0o600 });
+  if (!list.includes(inviteId)) {
+    list.push(inviteId);
+    writeFileAtomic(invitesConsumedPath(homeDir), JSON.stringify(list, null, 2));
+  }
 }
 
 export function localEndpointCandidates(): string[] {
@@ -179,11 +209,24 @@ export function consumeInvite(
   requestedRole: DeviceRole = 'full',
   endpoints?: { candidates: string[]; tcpPort: number },
 ): { response: ClusterPairResponse; peer: ClusterPeer } {
+  if (!invite || typeof invite !== 'object' || invite.schema !== 'mns-cluster-invite/1') {
+    throw new Error('invite schema INVALID — refusing malformed invite');
+  }
+  if (!isSafeClusterId(invite.device_id) || !isSafeClusterId(invite.invite_id)) {
+    throw new Error('invite device_id or invite_id is unsafe — refusing malformed invite');
+  }
+  if (typeof invite.nonce !== 'string' || invite.nonce.length < 16) {
+    throw new Error('invite nonce is missing or too short — refusing weak invite');
+  }
+  if (!isValidRole(invite.offered_role) || !isValidRole(invite.inviter_role)) {
+    throw new Error('invite role field is invalid — refusing malformed invite');
+  }
   if (!verifyInviteSignature(invite)) {
     throw new Error('invite signature INVALID — a forged or corrupted invite is not a pairing ceremony, it is evidence of tampering');
   }
-  if (Date.parse(invite.expires_at) < Date.now()) {
-    throw new Error(`invite EXPIRED at ${invite.expires_at} — operator carry is a minutes-scale ceremony; mint a fresh one`);
+  const expMs = Date.parse(invite.expires_at);
+  if (!Number.isFinite(expMs) || expMs < Date.now()) {
+    throw new Error(`invite EXPIRED or unparseable expires_at '${invite.expires_at}' — operator carry is a minutes-scale ceremony; mint a fresh one`);
   }
   if (loadConsumed(homeDir).includes(invite.invite_id)) {
     throw new Error(`invite ${invite.invite_id} already CONSUMED — invites are one-time; a replayed invite is not a second pairing, it is a leak`);
@@ -197,6 +240,9 @@ export function consumeInvite(
   // voluntarily narrow further — escalation is impossible inside the ceremony
   const offered = invite.offered_role ?? 'full';
   const joinerRole: DeviceRole = offered === 'read-only' || requestedRole === 'read-only' ? 'read-only' : 'full';
+  const inviteCandidates = Array.isArray(invite.endpoint_candidates)
+    ? invite.endpoint_candidates.filter((h): h is string => typeof h === 'string' && h.length > 0 && h.length <= 253)
+    : [];
   const peer: ClusterPeer = {
     peer_device_id: invite.device_id,
     public_key_spki_b64: invite.public_key_spki_b64,
@@ -208,10 +254,10 @@ export function consumeInvite(
     // consults this record about THAT peer; my own role is the inviter's business
     role: invite.inviter_role ?? 'full',
     // seed reachability from the invite's candidates — cache only, discovery corrects
-    ...(invite.endpoint_candidates && invite.endpoint_candidates.length > 0 && invite.tcp_port
+    ...(inviteCandidates.length > 0 && isValidPort(invite.tcp_port)
       ? {
-        endpoint: { host: invite.endpoint_candidates[0], port: invite.tcp_port, seen_at: new Date().toISOString() },
-        endpoint_candidates: invite.endpoint_candidates.map((h) => ({ host: h, port: invite.tcp_port as number })),
+        endpoint: { host: inviteCandidates[0], port: invite.tcp_port, seen_at: new Date().toISOString() },
+        endpoint_candidates: inviteCandidates.map((h) => ({ host: h, port: invite.tcp_port as number })),
       }
       : {}),
   };
@@ -251,14 +297,36 @@ export function completePairing(
   invite: ClusterInvite,
   response: ClusterPairResponse,
 ): ClusterPeer {
+  if (!invite || typeof invite !== 'object' || !response || typeof response !== 'object') {
+    throw new Error('pair-response or invite malformed — refusing to complete pairing');
+  }
+  if (response.schema !== 'mns-cluster-pair-response/1') {
+    throw new Error('pair-response schema INVALID — refusing to complete pairing');
+  }
+  if (!isSafeClusterId(response.device_id) || !isSafeClusterId(invite.invite_id)) {
+    throw new Error('pair-response device_id or invite_id is unsafe — refusing to complete pairing');
+  }
+  if (typeof invite.nonce !== 'string' || invite.nonce.length < 16) {
+    throw new Error('invite nonce is missing or too short — refusing to complete pairing');
+  }
   if (response.invite_id !== invite.invite_id || response.nonce_echo !== invite.nonce) {
     throw new Error('pair-response does not bind this invite nonce — a response for another ceremony is not completion evidence');
   }
-  if (Date.parse(invite.expires_at) < Date.now()) {
-    throw new Error(`invite EXPIRED at ${invite.expires_at} — refusing to complete pairing on an expired ceremony`);
+  const expMs = Date.parse(invite.expires_at);
+  if (!Number.isFinite(expMs) || expMs < Date.now()) {
+    throw new Error(`invite EXPIRED or unparseable expires_at '${invite.expires_at}' — refusing to complete pairing on an expired ceremony`);
   }
   if (response.device_id === invite.device_id) {
     throw new Error('cannot complete pairing with self — a cluster of one is a soliloquy');
+  }
+  if (!isValidRole(response.accepted_role)) {
+    throw new Error('pair-response accepted_role is invalid — refusing to complete pairing');
+  }
+  if (
+    typeof response.pairing_secret_b64 !== 'string' ||
+    Buffer.from(response.pairing_secret_b64, 'base64').length < MIN_PAIRING_SECRET_BYTES
+  ) {
+    throw new Error('pair-response pairing_secret_b64 is missing or shorter than 32 bytes — refusing weak pairing secret');
   }
   const offered = invite.offered_role ?? 'full';
   const accepted = response.accepted_role ?? 'full';
@@ -269,11 +337,14 @@ export function completePairing(
   const canonical = JSON.stringify(rest, Object.keys(rest).sort());
   let ok = false;
   try {
-    ok = crypto.verify(null, Buffer.from(canonical), crypto.createPublicKey({ key: Buffer.from(response.public_key_spki_b64, 'base64'), type: 'spki', format: 'der' }), Buffer.from(signature_b64, 'base64'));
+    ok = typeof signature_b64 === 'string' && crypto.verify(null, Buffer.from(canonical), crypto.createPublicKey({ key: Buffer.from(response.public_key_spki_b64, 'base64'), type: 'spki', format: 'der' }), Buffer.from(signature_b64, 'base64'));
   } catch {
     ok = false;
   }
   if (!ok) throw new Error('pair-response signature INVALID — refusing to complete pairing on forged evidence');
+  const respCandidates = Array.isArray(response.endpoint_candidates)
+    ? response.endpoint_candidates.filter((h): h is string => typeof h === 'string' && h.length > 0 && h.length <= 253)
+    : [];
   const peer: ClusterPeer = {
     peer_device_id: response.device_id,
     public_key_spki_b64: response.public_key_spki_b64,
@@ -282,10 +353,10 @@ export function completePairing(
     paired_at: new Date().toISOString(),
     invite_id: invite.invite_id,
     role: response.accepted_role ?? 'full',
-    ...(response.endpoint_candidates && response.endpoint_candidates.length > 0 && response.tcp_port
+    ...(respCandidates.length > 0 && isValidPort(response.tcp_port)
       ? {
-        endpoint: { host: response.endpoint_candidates[0], port: response.tcp_port, seen_at: new Date().toISOString() },
-        endpoint_candidates: response.endpoint_candidates.map((h) => ({ host: h, port: response.tcp_port as number })),
+        endpoint: { host: respCandidates[0], port: response.tcp_port, seen_at: new Date().toISOString() },
+        endpoint_candidates: respCandidates.map((h) => ({ host: h, port: response.tcp_port as number })),
       }
       : {}),
   };
@@ -329,6 +400,19 @@ export function handshakeProof(secretB64: string, deviceId: string, timestampMs:
 }
 
 export function verifyHandshake(secretB64: string, deviceId: string, timestampMs: number, proofB64: string, skewMs = 120_000): boolean {
+  if (
+    typeof secretB64 !== 'string' ||
+    Buffer.from(secretB64, 'base64').length < 16 ||
+    typeof deviceId !== 'string' ||
+    !deviceId ||
+    typeof proofB64 !== 'string' ||
+    !proofB64 ||
+    !Number.isFinite(timestampMs) ||
+    !Number.isFinite(skewMs) ||
+    skewMs < 0
+  ) {
+    return false;
+  }
   if (Math.abs(Date.now() - timestampMs) > skewMs) return false;
   const expect = handshakeProof(secretB64, deviceId, timestampMs);
   const a = Buffer.from(expect);

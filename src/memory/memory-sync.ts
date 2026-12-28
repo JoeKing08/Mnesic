@@ -25,7 +25,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
-import { DatabaseSync } from 'node:sqlite';
+import { openSqliteDatabase } from '../profile/local-offline/sqlite-adapter.js';
 import { exportSyncPackage, importSyncPackage } from '../profile/local-offline/sync-package.js';
 import { runActivationScan, genesisAssessment, recordGenesisCeremony, activationIgnition } from './activation.js';
 import { memoryRegistry } from './schema.js';
@@ -36,6 +36,7 @@ import { startClusterBridge } from './cluster-net.js';
 import { keyDistributionCycle } from './rewrap.js';
 import { StreamStore } from './stream-store.js';
 import { relocateMemory, resumeRelocations } from './relocate.js';
+import { exportPlaybooksToDir } from './playbooks.js';
 import { loadSpaceLocations, saveSpaceLocations } from '../profile/local-offline/space-locations.js';
 
 // ─── wave-8 hole-A: export-side wrap destruction obligation registry ──────────
@@ -61,8 +62,20 @@ function destructionObligations(homeDir: string): DestructionObligation[] {
   }
 }
 
+function writeFileAtomic(filePath: string, content: string, mode = 0o600): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, content, { mode });
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
+    throw err;
+  }
+}
+
 function writeObligations(homeDir: string, entries: DestructionObligation[]): void {
-  fs.writeFileSync(obligationRegistryPath(homeDir), JSON.stringify(entries, null, 2), { mode: 0o600 });
+  writeFileAtomic(obligationRegistryPath(homeDir), JSON.stringify(entries, null, 2));
 }
 
 function registerDestructionObligation(homeDir: string, wrapDir: string, wrapCount: number): void {
@@ -120,7 +133,32 @@ import { memoryAfterCycleFactory } from './after-cycle.js';
 
 function arg(args: string[], name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
-  return i >= 0 ? args[i + 1] : undefined;
+  if (i < 0 || i + 1 >= args.length) return undefined;
+  const val = args[i + 1];
+  return val.startsWith('--') ? undefined : val;
+}
+
+const RESERVED_SPACE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assertSafeSpaceId(space: string, flagName = '--space'): void {
+  if (
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(space) ||
+    space === '.' ||
+    space === '..' ||
+    space.includes('..') ||
+    RESERVED_SPACE_KEYS.has(space)
+  ) {
+    fail(`invalid ${flagName} '${space}' — must be a safe single-segment identifier`);
+  }
+}
+
+function parsePortArg(raw: string | undefined, defaultPort: number, flagName = '--port'): number {
+  if (raw === undefined) return defaultPort;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+    fail(`invalid ${flagName} '${raw}' — must be an integer between 1 and 65535`);
+  }
+  return n;
 }
 
 function openBank(homeDir: string, space?: string): { engine: LocalOfflineEngine; bank: MemoryBank } {
@@ -148,7 +186,7 @@ async function main(): Promise<void> {
     console.log('usage: mns sync <init|device|export|export-clean|import|pin|pin-admin-root|activate|attest|presence> [--home <dir>] (default ~/.mns) [--out dir] [--pkg dir] [--target-device id] [--recipient-pub b64] [--skip-manifest file] [--wraps dir] [--auth-file json] [--pin-file json]');
     process.exit(0);
   }
-  if (!['init', 'device', 'export', 'export-clean', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt', 'split', 'merge', 'verify-split', 'retire', 'unretire', 'invite', 'pair', 'pair-complete', 'cluster-serve', 'cluster-status', 'revoke-key', 'bank-visibility', 'alerts', 'fed-edit'].includes(verb)) fail(`unknown verb: ${verb}`);
+  if (!['init', 'device', 'export', 'export-clean', 'export-playbooks', 'import', 'pin', 'pin-admin-root', 'activate', 'attest', 'presence', 'federation', 'remote-init', 'gui', 'stream-clean', 'stream-consume', 'stream-scan', 'dump', 'relocate', 'rehome', 'adopt', 'split', 'merge', 'verify-split', 'retire', 'unretire', 'invite', 'pair', 'pair-complete', 'cluster-serve', 'cluster-status', 'revoke-key', 'bank-visibility', 'alerts', 'fed-edit'].includes(verb)) fail(`unknown verb: ${verb}`);
   // wave-8: stale wrap-destruction obligations print on every invocation — the warning
   // surface is mechanical, closure remains the operator's ritual (export-clean).
   warnStaleObligations(home);
@@ -174,7 +212,7 @@ async function main(): Promise<void> {
       process.exit(1);
     }
     console.log(`adoption preflight: device identity present, keys present, banks: ${allSpaces.join(', ')}`);
-    if (arg(args, 'dry-run')) {
+    if (args.includes('--dry-run')) {
       // preflight-only mode for the GUI wizard: report what WOULD be adopted, touch nothing
       console.log('dry-run: no fencing writes performed — rerun without --dry-run to execute the takeover');
       return;
@@ -185,10 +223,10 @@ async function main(): Promise<void> {
     const locations = loadSpaceLocations(home);
     let bumped = 0;
     for (const space of allSpaces) {
-      const root = locations[space] ?? path.join(spacesRoot, space);
+      const root = Object.hasOwn(locations, space) ? locations[space] : path.join(spacesRoot, space);
       const dbPath = path.join(root, 'state.sqlite');
       if (!fs.existsSync(dbPath)) { console.error(`  - ${space}: state.sqlite absent at ${root} — skipped loudly`); continue; }
-      const db = new DatabaseSync(dbPath);
+      const db = openSqliteDatabase(dbPath);
       try {
         db.prepare("INSERT INTO meta(key, value) VALUES ('global_fencing_epoch', '0') ON CONFLICT(key) DO NOTHING").run();
         const row = db.prepare("SELECT value FROM meta WHERE key = 'global_fencing_epoch'").get() as { value: string };
@@ -294,8 +332,7 @@ async function main(): Promise<void> {
     findSqlite(to);
     for (const dbPath of sqliteCopies) {
       try {
-        const { DatabaseSync } = await import('node:sqlite');
-        const db = new DatabaseSync(dbPath, { readOnly: true });
+        const db = openSqliteDatabase(dbPath, { readOnly: true });
         try {
           const rows = db.prepare('PRAGMA integrity_check').all() as Array<{ integrity_check?: string }>;
           const verdict = rows[0]?.integrity_check ?? '';
@@ -380,8 +417,8 @@ async function main(): Promise<void> {
     // direction-asymmetric secrecy ceremony (round-1 face-5): DOWN-classification bulk moves
     // are the bulk spillway of the secrecy system — one batch confirmation + per-item audit
     const meta = loadSpacesMeta(homeDir);
-    const srcTier = meta[from]?.classification ?? null;
-    const dstTier = meta[to]?.classification ?? null;
+    const srcTier = Object.hasOwn(meta, from) ? (meta[from]?.classification ?? null) : null;
+    const dstTier = Object.hasOwn(meta, to) ? (meta[to]?.classification ?? null) : null;
     if (srcTier !== null && dstTier !== null && dstTier < srcTier) {
       if (!args2.includes('--yes')) {
         fail(`refused — DOWN-CLASSIFICATION batch move (tier ${srcTier} -> ${dstTier}): every item lands in a WEAKER confidentiality domain. re-run with --yes to confirm; the audit rail records every item either way`);
@@ -410,12 +447,15 @@ async function main(): Promise<void> {
     const fed = fs.existsSync(fedFile) ? JSON.parse(fs.readFileSync(fedFile, 'utf8')) : { peers: [], cycle_ms: 30000 };
     fed.peers = (fed.peers ?? []).filter((x: { peer_device_id: string }) => x.peer_device_id !== peerId);
     const spacesRootX = path.join(home, 'namespaces', 'memory', 'spaces');
-    const banks = fs.existsSync(spacesRootX)
+    const diskSpaces = fs.existsSync(spacesRootX)
       ? fs.readdirSync(spacesRootX, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
-      : ['bank'];
+      : [];
+    const externalSpaces = Object.keys(loadSpaceLocations(home));
+    const discovered = [...new Set([...diskSpaces, ...externalSpaces])];
+    const banks = discovered.length > 0 ? discovered : ['bank'];
     const roleOf = loadClusterPeers(home).peers.find((x) => x.peer_device_id === peerId)?.role;
     fed.peers.push({ peer_device_id: peerId, egress_dir: path.join(home, 'cluster-outbox', peerId), banks, ...(roleOf ? { role: roleOf } : {}) });
-    fs.writeFileSync(fedFile, JSON.stringify(fed, null, 2));
+    writeFileAtomic(fedFile, JSON.stringify(fed, null, 2) + '\n');
   };
   const pinPeerKey = (peer: { device_id: string; public_key_spki_b64: string; encryption_public_key_spki_b64?: string | null }) => {
     pinTrustedDeviceKey(home, {
@@ -438,7 +478,7 @@ async function main(): Promise<void> {
       private_key_pkcs8_b64: id.private_key_pkcs8_b64,
     }, 4, (roleArg ?? 'full') as 'full' | 'read-only', 'full', {
       candidates: localEndpointCandidates(),
-      tcpPort: Number(arg(args, 'port') ?? 47824),
+      tcpPort: parsePortArg(arg(args, 'port'), 47824),
     });
     const out = arg(args, 'out') ?? path.join(home, `invite-${inv.invite_id}.json`);
     fs.writeFileSync(out, JSON.stringify(inv, null, 2));
@@ -465,7 +505,7 @@ async function main(): Promise<void> {
       private_key_pkcs8_b64: id.private_key_pkcs8_b64,
     }, (pairRoleArg ?? 'full') as 'full' | 'read-only', {
       candidates: localEndpointCandidates(),
-      tcpPort: Number(arg(args, 'port') ?? 47824),
+      tcpPort: parsePortArg(arg(args, 'port'), 47824),
     });
     pinPeerKey({ device_id: peer.peer_device_id, public_key_spki_b64: peer.public_key_spki_b64, encryption_public_key_spki_b64: peer.encryption_public_key_spki_b64 });
     wireFederationEntry(peer.peer_device_id);
@@ -502,7 +542,7 @@ async function main(): Promise<void> {
     // any component death reports LOUD + exponential backoff restart + loud halt after
     // repeated death. one command raises the entire cluster face.
     const id = loadOrCreateDeviceIdentity(home);
-    const port = Number(arg(args, 'port') ?? 47824);
+    const port = parsePortArg(arg(args, 'port'), 47824);
     const registry = loadClusterPeers(home);
     const paired = registry.peers.map((x) => x.peer_device_id);
     console.log(`cluster face live — device ${id.device_id}, paired peers: ${paired.length > 0 ? paired.join(', ') : '(none yet)'} — TCP :${port}, UDP discovery :47823, orchestrator integrated`);
@@ -555,6 +595,8 @@ async function main(): Promise<void> {
     const to = arg(args, 'to');
     const reason = arg(args, 'reason') ?? `operator ${verb}`;
     if (!to) fail(`${verb} requires --to <space> — silent placement is silent loss`);
+    assertSafeSpaceId(from, '--from');
+    assertSafeSpaceId(to, '--to');
     if (from === to) fail(`${verb} within the same space is meaningless`);
     const { engine, bank } = openBank(home, from);
     classificationGate(home, from, to, args);
@@ -845,9 +887,7 @@ async function main(): Promise<void> {
       for (const a of alerts) console.log(`  [${a.kind}] ${a.at ? a.at + ' ' : ''}${a.summary}`);
     }
     if (doAck) {
-      const tmp = `${ackPath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(nextAck, null, 2) + '\n', { mode: 0o600 });
-      fs.renameSync(tmp, ackPath);
+      writeFileAtomic(ackPath, JSON.stringify(nextAck, null, 2) + '\n');
       console.log('waterline acknowledged — consumption-order cursors advanced past all reported alerts');
     } else if (alerts.length > 0) {
       console.log('(run with --ack to advance the waterline past these alerts)');
@@ -866,6 +906,7 @@ async function main(): Promise<void> {
     const to = arg(args, 'to');
     const reason = arg(args, 'reason');
     if (!space) fail('bank-visibility requires --space <id>');
+    assertSafeSpaceId(space, '--space');
     if (to !== 'edge' && to !== 'owner') fail('bank-visibility requires --to edge|owner');
     if (!reason) fail('bank-visibility requires --reason <why> — visibility flips are dangerous-goods clearance: audit evidence, never silent flips');
     if (to === 'edge' && !args.includes('--yes')) {
@@ -874,9 +915,10 @@ async function main(): Promise<void> {
     const metaPath = path.join(home, 'bank-spaces.json');
     let meta: Record<string, { classification?: number; description?: string; visibility?: 'owner' | 'edge' }> = {};
     try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')); } catch { /* absent = empty, fail-closed semantics unchanged */ }
-    const prior = meta[space]?.visibility ?? 'owner';
-    meta[space] = { ...(meta[space] ?? {}), visibility: to === 'edge' ? 'edge' : 'owner' };
-    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2) + '\n', { mode: 0o600 });
+    const existingEntry = Object.hasOwn(meta, space) ? meta[space] : undefined;
+    const prior = existingEntry?.visibility ?? 'owner';
+    meta[space] = { ...(existingEntry ?? {}), visibility: to === 'edge' ? 'edge' : 'owner' };
+    writeFileAtomic(metaPath, JSON.stringify(meta, null, 2) + '\n');
     // audit evidence into the stream rail — visibility flips are dangerous-goods clearance,
     // the rail is where the operator's future forensic self looks
     try {
@@ -900,6 +942,7 @@ async function main(): Promise<void> {
     const space = arg(args, 'space');
     const reason = arg(args, 'reason');
     if (!space) fail(`${verb} requires --space <id>`);
+    assertSafeSpaceId(space, '--space');
     if (!reason) fail(`${verb} requires --reason <why> — lifecycle events are audit evidence, never silent flips`);
     const { engine } = openBank(home);
     const bank2 = new MemoryBank(engine, { spaceId: space });
@@ -922,6 +965,8 @@ async function main(): Promise<void> {
     const reason = arg(args, 'reason') ?? 'operator relocation';
     if (!id) fail('relocate requires --id <memory_id>');
     if (!to) fail('relocate requires --to <space> — silent placement is silent loss');
+    assertSafeSpaceId(from, '--from');
+    assertSafeSpaceId(to, '--to');
     classificationGate(home, from, to, args);
     const { engine } = openBank(home);
     try {
@@ -1037,7 +1082,9 @@ async function main(): Promise<void> {
     // 'is anything stuck?' — unconsumed entries past the staleness horizon are
     // the intervention signal (raise cap / stream-consume ceremony / investigate
     // distiller health). Consumed entries report their TTL countdown state.
-    const staleHours = Number(arg(args, 'stale-hours') ?? 24);
+    const staleHoursRaw = arg(args, 'stale-hours');
+    const staleHours = staleHoursRaw === undefined ? 24 : Number(staleHoursRaw);
+    if (!Number.isFinite(staleHours) || staleHours < 0) fail(`stream-scan: invalid --stale-hours '${staleHoursRaw}' — must be a non-negative number`);
     const store = new StreamStore(home);
     const meta = store.scanMetadata();
     const byBeacon = new Map<string, { total: number; consumed: number; unconsumed: number; oldestUnconsumedHours: number | null }>();
@@ -1086,7 +1133,11 @@ async function main(): Promise<void> {
     // usage: mns sync stream-consume --home <dir> --beacon <mns-sid-...> [--through-turn N] --yes
     const beacon = arg(args, 'beacon');
     if (!beacon) fail('usage: mns sync stream-consume --home <dir> --beacon <mns-sid-...> [--through-turn N] --yes');
-    const throughTurn = Number(arg(args, 'through-turn') ?? Infinity);
+    const throughTurnRaw = arg(args, 'through-turn');
+    const throughTurn = throughTurnRaw === undefined ? Infinity : Number(throughTurnRaw);
+    if (throughTurnRaw !== undefined && (!Number.isInteger(throughTurn) || throughTurn < 0)) {
+      fail(`stream-consume: invalid --through-turn '${throughTurnRaw}' — must be a non-negative integer`);
+    }
     const yes = args.includes('--yes');
     console.error('WARNING — manual-consume declares that distillation of this session stream is COMPLETE.');
     console.error('If distillation did NOT actually happen, the TTL clock starts now and the verbatim');
@@ -1164,7 +1215,7 @@ async function main(): Promise<void> {
   if (verb === 'gui') {
     // wave-7 P-C: read-only bank browser. loopback-only — there is deliberately no
     // --host flag: exposure is constructively impossible, not discouraged.
-    const guiPort = Number(arg(args, 'port') ?? '8720');
+    const guiPort = parsePortArg(arg(args, 'port'), 8720);
     const { serveMemoryGui } = await import('./memory-gui.js');
     serveMemoryGui(home, guiPort);
     return;
@@ -1212,9 +1263,7 @@ async function main(): Promise<void> {
       : { peers: [], cycle_ms: 30000 };
     fed.peers = fed.peers ?? [];
     const writeFed = (): void => {
-      const tmp = `${fedFile}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(fed, null, 2), { mode: 0o600 });
-      fs.renameSync(tmp, fedFile);
+      writeFileAtomic(fedFile, JSON.stringify(fed, null, 2) + '\n');
     };
     if (args.includes('--show') || (!arg(args, 'remove-peer') && !arg(args, 'peer') && !arg(args, 'cycle-ms'))) {
       console.log(JSON.stringify(fed, null, 2));
@@ -1399,26 +1448,38 @@ async function main(): Promise<void> {
     const rl = readline.createInterface({ input: process.stdin, terminal: false });
     const lineQueue: string[] = [];
     const waiters: Array<(line: string) => void> = [];
+    let closed = false;
     rl.on('line', (line) => {
       if (waiters.length > 0) waiters.shift()!(line);
       else lineQueue.push(line);
     });
-    const ask = (q: string): Promise<string> =>
-      new Promise((resolve) => {
-        process.stdout.write(q);
+    rl.on('close', () => {
+      closed = true;
+      while (waiters.length > 0) waiters.shift()!('');
+    });
+    const ask = (q: string): Promise<string> => {
+      process.stdout.write(q);
+      if (lineQueue.length > 0) return Promise.resolve(lineQueue.shift()!);
+      if (closed) return Promise.resolve('');
+      return new Promise((resolve) => {
         waiters.push(resolve);
       });
+    };
     const results: Array<{ wrap_dir: string; outcome: string }> = [];
-    for (const entry of entries) {
-      console.log(`  obligation: ${entry.wrap_dir} (${entry.wrap_count} key copies, exported ${entry.exported_at})`);
-      const yes = await ask('recipient import CONFIRMED? type YES to destroy the export-side copies (irreversible): ');
-      if (yes.trim() !== 'YES') {
-        results.push({ wrap_dir: entry.wrap_dir, outcome: 'skipped — not confirmed' });
-        continue;
+    try {
+      for (const entry of entries) {
+        console.log(`  obligation: ${entry.wrap_dir} (${entry.wrap_count} key copies, exported ${entry.exported_at})`);
+        const yes = await ask('recipient import CONFIRMED? type YES to destroy the export-side copies (irreversible): ');
+        if (yes.trim() !== 'YES') {
+          results.push({ wrap_dir: entry.wrap_dir, outcome: 'skipped — not confirmed' });
+          continue;
+        }
+        const destroyed = destroyWrapArtifacts(entry.wrap_dir);
+        markObligationCleared(home, entry.wrap_dir);
+        results.push({ wrap_dir: entry.wrap_dir, outcome: `destroyed ${destroyed} wrap artifacts — overwrite+unlink complete` });
       }
-      const destroyed = destroyWrapArtifacts(entry.wrap_dir);
-      markObligationCleared(home, entry.wrap_dir);
-      results.push({ wrap_dir: entry.wrap_dir, outcome: `destroyed ${destroyed} wrap artifacts — overwrite+unlink complete` });
+    } finally {
+      rl.close();
     }
     console.log(JSON.stringify({ confirmed: results.filter((r) => r.outcome.startsWith('destroyed')).length, results }, null, 2));
     return;
@@ -1455,9 +1516,15 @@ async function main(): Promise<void> {
     const shreddedKeys = bank.enforceForgetErasure();
     const wrapDir = arg(args, 'wraps') ?? (pkg + '-wraps');
     const wraps: WrappedMemoryKey[] = [];
+    const wrapFiles: Array<{ file: string; memoryId: string }> = [];
     if (fs.existsSync(wrapDir)) {
       for (const f of fs.readdirSync(wrapDir)) {
-        if (f.endsWith('.wrap.json')) wraps.push(JSON.parse(fs.readFileSync(path.join(wrapDir, f), 'utf8')));
+        if (!f.endsWith('.wrap.json')) continue;
+        const parsed = JSON.parse(fs.readFileSync(path.join(wrapDir, f), 'utf8')) as WrappedMemoryKey;
+        wraps.push(parsed);
+        if (typeof parsed.memory_id === 'string' && parsed.memory_id) {
+          wrapFiles.push({ file: f, memoryId: parsed.memory_id });
+        }
       }
     }
     const keyReport = wraps.length > 0 ? bank.importWrappedKeys(wraps) : null;
@@ -1471,9 +1538,7 @@ async function main(): Promise<void> {
     let wrapsDestroyed = 0;
     if (keyReport && fs.existsSync(wrapDir)) {
       const consumed = new Set([...keyReport.imported, ...keyReport.identical]);
-      for (const f of fs.readdirSync(wrapDir)) {
-        if (!f.endsWith('.wrap.json')) continue;
-        const memoryId = f.split('.')[0];
+      for (const { file: f, memoryId } of wrapFiles) {
         if (!consumed.has(memoryId)) continue;
         const fp = path.join(wrapDir, f);
         try {
@@ -1676,13 +1741,19 @@ async function main(): Promise<void> {
       const rl = readline.createInterface({ input: process.stdin, terminal: false });
       const lineQueue: string[] = [];
       const waiters: Array<(line: string) => void> = [];
+      let closed = false;
       rl.on('line', (line) => {
         if (waiters.length > 0) waiters.shift()!(line);
         else lineQueue.push(line);
       });
+      rl.on('close', () => {
+        closed = true;
+        while (waiters.length > 0) waiters.shift()!('');
+      });
       const ask = (q: string): Promise<string> => {
         process.stdout.write(q);
         if (lineQueue.length > 0) return Promise.resolve(lineQueue.shift()!);
+        if (closed) return Promise.resolve('');
         return new Promise((res) => waiters.push((line) => res(line)));
       };
       const results: Array<{ memory_id: string; outcome: string }> = [];
@@ -1754,13 +1825,19 @@ async function main(): Promise<void> {
     const rl = readline.createInterface({ input: process.stdin, terminal: false });
     const lineQueue: string[] = [];
     const waiters: Array<(line: string) => void> = [];
+    let closed = false;
     rl.on('line', (line) => {
       if (waiters.length > 0) waiters.shift()!(line);
       else lineQueue.push(line);
     });
+    rl.on('close', () => {
+      closed = true;
+      while (waiters.length > 0) waiters.shift()!('');
+    });
     const ask = (q: string): Promise<string> => {
       process.stdout.write(q);
       if (lineQueue.length > 0) return Promise.resolve(lineQueue.shift()!);
+      if (closed) return Promise.resolve('');
       return new Promise((res) => waiters.push((line) => res(line)));
     };
     // proof-of-reading sample positions must be UNPREDICTABLE (xiaoc wave-1 closing
@@ -1839,6 +1916,51 @@ async function main(): Promise<void> {
     }
     rl.close();
     console.log(JSON.stringify({ attested: results.filter((r) => r.outcome.startsWith('attested')).length, total: targets.length, results }, null, 2));
+    return;
+  }
+
+  if (verb === 'export-playbooks') {
+    const outDir = arg(args, 'out');
+    if (!outDir) {
+      fail('export-playbooks requires --out <dir>');
+    }
+    const spaceFilter = arg(args, 'space');
+    if (spaceFilter !== undefined && (!/^[a-zA-Z0-9._-]+$/.test(spaceFilter) || spaceFilter.includes('..'))) {
+      fail(`export-playbooks invalid --space '${spaceFilter}'`);
+    }
+    const spacesRoot = path.join(home, 'namespaces', 'memory', 'spaces');
+    const locations = loadSpaceLocations(home);
+    const discoveredSpaces = spaceFilter
+      ? [spaceFilter]
+      : [
+          ...new Set([
+            ...Object.keys(loadSpacesMeta(home)),
+            ...(fs.existsSync(spacesRoot)
+              ? fs.readdirSync(spacesRoot, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
+              : []),
+            ...Object.keys(locations),
+          ]),
+        ];
+    const effectiveSpaces = discoveredSpaces.length > 0 ? discoveredSpaces : ['bank'];
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
+    const entries: ReturnType<MemoryBank['scan']> = [];
+    const scannedSpaces: string[] = [];
+    for (const sp of effectiveSpaces) {
+      const root = locations[sp] ?? path.join(spacesRoot, sp);
+      if (!fs.existsSync(path.join(root, 'state.sqlite'))) continue;
+      const bank = new MemoryBank(engine, { spaceId: sp });
+      entries.push(...bank.scan({}));
+      scannedSpaces.push(sp);
+    }
+    const result = exportPlaybooksToDir(entries, outDir);
+    console.log(JSON.stringify({
+      out: path.resolve(outDir),
+      spaces: scannedSpaces,
+      exported_count: result.exported.length,
+      skipped_count: result.skipped.length,
+      exported: result.exported,
+      skipped: result.skipped,
+    }, null, 2));
     return;
   }
 

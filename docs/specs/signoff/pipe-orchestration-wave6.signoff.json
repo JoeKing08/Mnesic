@@ -14,6 +14,7 @@
         "./replication.js:drainCtlInbox",
         "./replication.js:gcAckArtifacts",
         "./replication.js:quorumAcked",
+        "./replication.js:loadAckLedger",
         "./crypto-keys.js:loadOrCreateDeviceIdentity",
         "../../memory/instance-cert.js:bootstrapInstance",
         "../../memory/instance-cert.js:verifyInstanceCert",

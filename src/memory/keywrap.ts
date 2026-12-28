@@ -161,7 +161,18 @@ export function unwrapMemoryKey(params: {
   prekeyPrivateB64?: string;
 }): { memory_id: string; space_id: string; rawKey: Buffer } {
   const w = params.wrap;
-  if (w.version !== 1) throw new KeyWrapError(`unsupported wrap version ${w.version}`);
+  if (!w || typeof w !== 'object' || Array.isArray(w)) {
+    throw new KeyWrapError('wrap artifact must be a non-null object — refusing');
+  }
+  if (w.version !== 1) throw new KeyWrapError(`unsupported wrap version ${String(w.version)}`);
+  if (
+    typeof w.memory_id !== 'string' || w.memory_id.length === 0 ||
+    typeof w.space_id !== 'string' || w.space_id.length === 0 ||
+    typeof w.target_device_id !== 'string' || w.target_device_id.length === 0 ||
+    typeof w.aad_sha256 !== 'string' || w.aad_sha256.length === 0
+  ) {
+    throw new KeyWrapError('wrap artifact is missing required identity/AAD fields — refusing');
+  }
   if (w.target_device_id !== params.recipientDeviceId) {
     throw new KeyWrapError(
       `wrap for ${w.memory_id} targets device ${w.target_device_id}, not ${params.recipientDeviceId} — refusing`,
@@ -183,14 +194,19 @@ export function unwrapMemoryKey(params: {
     throw new KeyWrapError(`wrap for ${w.memory_id} has invalid nonce length (${nonce.length}, expected ${NONCE_LEN}) — refusing`);
   }
   const blob = Buffer.from(w.wrapped_b64, 'base64');
-  if (blob.length < 16 + KEY_LEN) throw new KeyWrapError(`wrap for ${w.memory_id} is truncated — refusing`);
+  if (blob.length !== 16 + KEY_LEN) {
+    throw new KeyWrapError(`wrap for ${w.memory_id} has invalid ciphertext length (${blob.length}, expected ${16 + KEY_LEN}) — refusing`);
+  }
   // B14 part-2: prekey wraps decrypt against the ONE-TIME private, and the salt's
   // partner-pub is the prekey public (derived from the prekey private — never trusted
   // from the wire). a prekey wrap without its private is a loud stall shape, never
   // a silent fallback to the static key (the downgrade path is constructively absent).
   let dhPrivB64 = params.recipientEncryptionPrivB64;
   let dhPartnerPubB64 = params.recipientEncryptionPubB64;
-  if (w.prekey_id) {
+  if (w.prekey_id !== undefined) {
+    if (typeof w.prekey_id !== 'string' || w.prekey_id.length === 0) {
+      throw new KeyWrapError(`wrap for ${w.memory_id} has invalid prekey_id — refusing silent static fallback`);
+    }
     if (!params.prekeyPrivateB64) {
       throw new KeyWrapError(`wrap for ${w.memory_id} rides prekey '${w.prekey_id}' whose private is absent (exhausted/never minted) — loud stall, never a static fallback`);
     }

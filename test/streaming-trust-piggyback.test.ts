@@ -205,3 +205,130 @@ test('xiaoc-r5-T1: trust evidence mirrors to external mounted banks and fails cl
     fs.rmSync(extRoot, { recursive: true, force: true });
   }
 });
+
+test('xiaoc-r7-audit: trust-evidence blocks transition/to_status escalation, revoked-issuer transitions & malformed predecessors', async () => {
+  const { pinTrustedDeviceKey, signCanonicalObject, canonicalObjectHash } = await import('../src/profile/local-offline/crypto-keys.js');
+  const {
+    ensureGenesisTrustAdminAuthorization,
+    issueTrustAdminAuthorization,
+    admitTrustEvidence,
+  } = await import('../src/profile/local-offline/trust-evidence.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-trust-r7-'));
+  const adminHome = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-trust-r7-admin-'));
+  try {
+    const genesisEng = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
+    const adminEng = new LocalOfflineEngine({ homeDir: adminHome, registry: memoryRegistry() });
+    pinTrustedDeviceKey(home, {
+      device_id: genesisEng.identity.device_id,
+      namespace_id: 'memory',
+      space_id: 'default',
+      public_key_spki_b64: genesisEng.identity.public_key_spki_b64,
+      status: 'active',
+    });
+    pinTrustedDeviceKey(home, {
+      device_id: adminEng.identity.device_id,
+      namespace_id: 'memory',
+      space_id: 'default',
+      public_key_spki_b64: adminEng.identity.public_key_spki_b64,
+      status: 'active',
+    });
+    const genesisAuth = ensureGenesisTrustAdminAuthorization(home, genesisEng.identity, 'memory', 'default');
+
+    // 1. Revoke-only delegated admin tries to escalate via { transition: 'revoke', to_status: 'active' }
+    const revokeOnlyAuth = issueTrustAdminAuthorization({
+      homeDir: home,
+      identity: genesisEng.identity,
+      namespaceId: 'memory',
+      spaceId: 'default',
+      granteeDeviceId: adminEng.identity.device_id,
+      allowedOperations: ['revoke'],
+      parentAuthorization: genesisAuth,
+    });
+    const forgedEscalation = signCanonicalObject(adminEng.identity, {
+      schema_version: 'mnesic.device-trust.1' as const,
+      transition_id: 'trusttx_forged_escalate',
+      trust_domain_id: genesisAuth.trust_domain_id,
+      subject_device_id: 'dev_attacker',
+      subject_public_key_spki_b64: 'x'.repeat(32),
+      transition: 'revoke' as const,
+      to_status: 'active' as const,
+      trust_epoch: 1,
+      causal_predecessors: [],
+      pinned_txn_ids: [],
+      issuer_device_id: adminEng.identity.device_id,
+      trust_admin_authorization_ref: canonicalObjectHash(revokeOnlyAuth),
+      issued_at: new Date().toISOString(),
+    });
+    const r1 = admitTrustEvidence(home, 'memory', 'default', [forgedEscalation], [], { closureVerifiedTxnIds: [] });
+    assert.ok(r1.quarantined.some((q) => q.ref === 'trusttx_forged_escalate'), 'mismatched transition/to_status must be quarantined');
+    assert.equal(r1.accepted.includes('trusttx_forged_escalate'), false);
+
+    // 2. Delegate full pin auth to adminEng, then revoke adminEng — revoked admin must NOT admit new pins
+    const pinAuth = issueTrustAdminAuthorization({
+      homeDir: home,
+      identity: genesisEng.identity,
+      namespaceId: 'memory',
+      spaceId: 'default',
+      granteeDeviceId: adminEng.identity.device_id,
+      allowedOperations: ['pin'],
+      parentAuthorization: genesisAuth,
+    });
+    const revokeAdmin = issueTrustTransition({
+      homeDir: home,
+      identity: genesisEng.identity,
+      namespaceId: 'memory',
+      spaceId: 'default',
+      subjectDeviceId: adminEng.identity.device_id,
+      subjectPublicKeySpkiB64: adminEng.identity.public_key_spki_b64,
+      transition: 'revoke',
+      fromStatus: 'active',
+      toStatus: 'revoked',
+      authorization: genesisAuth,
+    });
+    const rRevoke = admitTrustEvidence(home, 'memory', 'default', [revokeAdmin], [], { closureVerifiedTxnIds: [] });
+    assert.ok(rRevoke.accepted.includes(revokeAdmin.transition_id));
+
+    const postRevokePin = signCanonicalObject(adminEng.identity, {
+      schema_version: 'mnesic.device-trust.1' as const,
+      transition_id: 'trusttx_post_revoke_pin',
+      trust_domain_id: genesisAuth.trust_domain_id,
+      subject_device_id: 'dev_rogue_after_revoke',
+      subject_public_key_spki_b64: 'y'.repeat(32),
+      transition: 'pin' as const,
+      to_status: 'active' as const,
+      trust_epoch: 1,
+      causal_predecessors: [],
+      pinned_txn_ids: [],
+      issuer_device_id: adminEng.identity.device_id,
+      trust_admin_authorization_ref: canonicalObjectHash(pinAuth),
+      issued_at: new Date().toISOString(),
+    });
+    const r2 = admitTrustEvidence(home, 'memory', 'default', [postRevokePin], [], { closureVerifiedTxnIds: [] });
+    assert.ok(
+      r2.quarantined.some((q) => q.ref === 'trusttx_post_revoke_pin' && q.reason === 'issuer key is not active'),
+      `revoked issuer transition must be quarantined as inactive, got ${JSON.stringify(r2)}`,
+    );
+
+    // 3. Malformed transition with non-array causal_predecessors must quarantine without throwing TypeError
+    const malformed = {
+      schema_version: 'mnesic.device-trust.1',
+      transition_id: 'trusttx_bad_preds',
+      trust_domain_id: genesisAuth.trust_domain_id,
+      subject_device_id: 'dev_malformed',
+      subject_public_key_spki_b64: 'z'.repeat(32),
+      transition: 'pin',
+      to_status: 'active',
+      trust_epoch: 1,
+      causal_predecessors: null,
+      pinned_txn_ids: [],
+      issuer_device_id: genesisEng.identity.device_id,
+      issued_at: new Date().toISOString(),
+      signature_b64: 'bad',
+    } as never;
+    const r3 = admitTrustEvidence(home, 'memory', 'default', [malformed], [], { closureVerifiedTxnIds: [] });
+    assert.ok(r3.quarantined.some((q) => q.ref === 'trusttx_bad_preds'), 'malformed causal_predecessors must quarantine cleanly');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(adminHome, { recursive: true, force: true });
+  }
+});

@@ -160,11 +160,22 @@ export function loadIngestBatches(homeDir: string): IngestBatchRecord[] {
   }
 }
 
+function writeFileAtomic0600(filePath: string, data: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmpPath, data, { mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore cleanup errors */ }
+    throw err;
+  }
+}
+
 export function saveIngestBatches(homeDir: string, batches: IngestBatchRecord[]): void {
-  fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   const p = path.join(homeDir, INGEST_BATCHES_FILE);
   // birth-cert: replication=local-volatile-cache; closure=bounded-by-operator-ingest-batches; ignition=operator-ingest-distill
-  fs.writeFileSync(p, JSON.stringify(batches, null, 2) + '\n', { mode: 0o600 });
+  writeFileAtomic0600(p, JSON.stringify(batches, null, 2) + '\n');
 }
 
 export function recordIngestBatchCommit(
@@ -304,7 +315,7 @@ export function undoIngestBatch(homeDir: string, batchId: string): UndoIngestBat
   let cursorResetKeys = 0;
   const resetKeys = rec.source_files && rec.source_files.length > 0 ? rec.source_files : [rec.target];
   for (const key of resetKeys) {
-    if (key in cursor) {
+    if (Object.hasOwn(cursor, key)) {
       delete cursor[key];
       cursorResetKeys += 1;
     }
@@ -324,19 +335,25 @@ export function undoIngestBatch(homeDir: string, batchId: string): UndoIngestBat
 
 export function loadIngestCursor(homeDir: string): Record<string, string> {
   const p = path.join(homeDir, INGEST_CURSOR_FILE);
-  if (!fs.existsSync(p)) return {};
+  const empty = Object.create(null) as Record<string, string>;
+  if (!fs.existsSync(p)) return empty;
   try {
-    return JSON.parse(fs.readFileSync(p, 'utf8')) as Record<string, string>;
+    const parsed: unknown = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (typeof v === 'string') empty[k] = v;
+    }
+    return empty;
   } catch {
-    return {};
+    return empty;
   }
 }
 
 export function saveIngestCursor(homeDir: string, cursor: Record<string, string>): void {
-  fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   const p = path.join(homeDir, INGEST_CURSOR_FILE);
   // birth-cert: replication=local-volatile-cache; closure=bounded-by-ingested-file-paths; ignition=operator-ingest-cursor
-  fs.writeFileSync(p, JSON.stringify(cursor, null, 2) + '\n', { mode: 0o600 });
+  writeFileAtomic0600(p, JSON.stringify(cursor, null, 2) + '\n');
 }
 
 function collectLocalFiles(target: string): string[] {
@@ -508,17 +525,20 @@ export function chunkEventStreams(
 export function saveStagedIngest(homeDir: string, session: StagedIngestSession): void {
   if (!STAGE_ID_RE.test(session.stage_id)) throw new Error('invalid stage_id');
   const dir = path.join(homeDir, INGEST_STAGES_DIR);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const p = path.join(dir, `${session.stage_id}.json`);
   // birth-cert: replication=local-volatile-cache; closure=bounded-20-stages-per-home; ignition=mcp-ingest-stage
-  fs.writeFileSync(p, JSON.stringify(session), { mode: 0o600 });
+  writeFileAtomic0600(p, JSON.stringify(session));
   // Prune expired (>24h) stage files first, then oldest beyond MAX_STAGED_SESSIONS
   try {
     const now = Date.now();
-    const entries = fs.readdirSync(dir)
-      .filter((f) => f.endsWith('.json'))
-      .map((f) => ({ f, mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
-      .sort((a, b) => b.mtime - a.mtime);
+    const entries: Array<{ f: string; mtime: number }> = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith('.json')) continue;
+      try {
+        entries.push({ f, mtime: fs.statSync(path.join(dir, f)).mtimeMs });
+      } catch { /* ignore concurrently removed or broken entries */ }
+    }
+    entries.sort((a, b) => b.mtime - a.mtime);
     const alive: typeof entries = [];
     for (const item of entries) {
       if (item.f !== `${session.stage_id}.json` && now - item.mtime > STAGE_TTL_MS) {
@@ -563,6 +583,9 @@ export function formatStagedChunkPrompt(session: StagedIngestSession, chunkIndex
   payload: Record<string, unknown>;
   transcript: string;
 } | { ok: false; error: string } {
+  if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= session.chunks.length) {
+    return { ok: false, error: `chunk_index ${String(chunkIndex)} out of range (total chunks: ${session.chunks.length})` };
+  }
   const chunk = session.chunks[chunkIndex];
   if (!chunk) {
     return { ok: false, error: `chunk_index ${chunkIndex} out of range (total chunks: ${session.chunks.length})` };
@@ -647,9 +670,10 @@ export async function stageIngestSource(opts: StageIngestOptions): Promise<Stage
       return { ok: false, error: `validation failed for ${rawSource}: ${reasons.join('; ')}` };
     }
     const contentHash = sha256Hex(`${res.fingerprint}|${res.streams.map((s) => s.events.map((e) => e.locator.source_hash).join('|')).join('|')}`);
-    if (!opts.force && cursor[rawSource] === contentHash) {
+    const hasRecipe = Object.hasOwn(recipeCache, res.fingerprint);
+    if (!opts.force && Object.hasOwn(cursor, rawSource) && cursor[rawSource] === contentHash) {
       skippedCount += 1;
-    } else if (!recipeCache[res.fingerprint] && !opts.confirm) {
+    } else if (!hasRecipe && !opts.confirm) {
       previews.push({
         target: rawSource,
         fingerprint: res.fingerprint,
@@ -657,7 +681,7 @@ export async function stageIngestSource(opts: StageIngestOptions): Promise<Stage
         preview: res.streams.map((st) => formatIngestionPreview(st)).join('\n\n'),
       });
     } else {
-      if (!recipeCache[res.fingerprint] && opts.confirm) {
+      if (!hasRecipe && opts.confirm) {
         recipeCache[res.fingerprint] = {
           fingerprint: res.fingerprint,
           source_kind: 'url',
@@ -683,7 +707,7 @@ export async function stageIngestSource(opts: StageIngestOptions): Promise<Stage
     for (const file of files) {
       const absPath = path.resolve(file);
       const fileHash = crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
-      if (!opts.force && cursor[absPath] === fileHash) {
+      if (!opts.force && Object.hasOwn(cursor, absPath) && cursor[absPath] === fileHash) {
         skippedCount += 1;
         continue;
       }
@@ -697,7 +721,8 @@ export async function stageIngestSource(opts: StageIngestOptions): Promise<Stage
         return { ok: false, error: `validation failed for ${absPath}: ${reasons.join('; ')}` };
       }
       const ext = path.extname(absPath).toLowerCase();
-      if (!recipeCache[res.fingerprint] && !opts.confirm) {
+      const hasRecipe = Object.hasOwn(recipeCache, res.fingerprint);
+      if (!hasRecipe && !opts.confirm) {
         previews.push({
           target: absPath,
           fingerprint: res.fingerprint,
@@ -705,7 +730,7 @@ export async function stageIngestSource(opts: StageIngestOptions): Promise<Stage
           preview: res.streams.map((st) => formatIngestionPreview(st)).join('\n\n'),
         });
       } else {
-        if (!recipeCache[res.fingerprint] && opts.confirm) {
+        if (!hasRecipe && opts.confirm) {
           recipeCache[res.fingerprint] = {
             fingerprint: res.fingerprint,
             source_kind: ext.replace(/^\./, '') || 'text',

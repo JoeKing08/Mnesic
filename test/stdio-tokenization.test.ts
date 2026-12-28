@@ -244,3 +244,15 @@ test('ST-T8 (stream projection face): B ignition turn surfaces A stream entries 
     assert.ok(!b2.includes('B first real turn'), 'projection never echoes the caller own turns back');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test('xiaob-r6-audit: SessionRegistry rejects path-traversal processKey values', async () => {
+  const { SessionRegistry } = await import('../src/memory/session-registry.js');
+  const home = mkHome();
+  try {
+    for (const bad of ['../escape', 'a/b', 'a\\b', '..']) {
+      assert.throws(() => new SessionRegistry(home, bad, 60_000), /invalid processKey/);
+    }
+    const ok = new SessionRegistry(home, 'pid-1234_ok.1', 60_000);
+    assert.equal(ok.processKey, 'pid-1234_ok.1');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});

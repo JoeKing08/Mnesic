@@ -81,12 +81,16 @@ export function openEnvelope(
   recipientEncPrivPkcs8B64: string,
   recipientDeviceId: string,
 ): Buffer {
-  let env: Envelope;
+  let parsed: unknown;
   try {
-    env = JSON.parse(envelopeBytes.toString('utf8')) as Envelope;
+    parsed = JSON.parse(envelopeBytes.toString('utf8'));
   } catch {
     throw new EnvelopeOpenError('envelope unparseable — not a sealed batch');
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new EnvelopeOpenError('envelope must be a JSON object — malformed envelope refused loudly');
+  }
+  const env = parsed as Envelope;
   if (env.mns_e2e !== 1) throw new EnvelopeOpenError(`envelope version unknown — downgrade/foreign shapes are loud, never silently accepted`);
   if (env.recipient_device_id !== recipientDeviceId) {
     throw new EnvelopeOpenError(`envelope addressed to '${env.recipient_device_id}' not '${recipientDeviceId}' — wrong-recipient is loud`);

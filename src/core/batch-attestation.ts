@@ -180,7 +180,7 @@ export function verifyInclusionProof(
   transition: { tick: number; state_root_sha256: string; record_ids?: readonly string[] },
   expectedRootSha256: string,
 ): InclusionProofVerification {
-  if (!proof || typeof proof !== 'object') {
+  if (!proof || typeof proof !== 'object' || Array.isArray(proof)) {
     return { ok: false, reason: 'inclusion proof must be an object' };
   }
   if (proof.algorithm !== BATCH_PROOF_ALGORITHM) {
@@ -198,7 +198,16 @@ export function verifyInclusionProof(
   if (typeof expectedRootSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(expectedRootSha256)) {
     return { ok: false, reason: 'expected root hash must be lowercase sha256 hex' };
   }
-  if (!transition || typeof transition !== 'object' || !Number.isSafeInteger(transition.tick) || typeof transition.state_root_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(transition.state_root_sha256)) {
+  if (
+    !transition ||
+    typeof transition !== 'object' ||
+    Array.isArray(transition) ||
+    !Number.isSafeInteger(transition.tick) ||
+    typeof transition.state_root_sha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(transition.state_root_sha256) ||
+    (transition.record_ids !== undefined &&
+      (!Array.isArray(transition.record_ids) || transition.record_ids.some((id) => typeof id !== 'string' || !id.trim())))
+  ) {
     return { ok: false, reason: 'transition is malformed' };
   }
   if (proof.tick !== transition.tick) {
@@ -232,7 +241,11 @@ export function verifyInclusionProof(
 export function verifyProofBlobDeep(blobBytes: Uint8Array): { ok: boolean; reason?: string } {
   let blob: BatchProofBlob;
   try {
-    blob = JSON.parse(new TextDecoder().decode(blobBytes)) as BatchProofBlob;
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(blobBytes));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, reason: 'proof blob must be a JSON object' };
+    }
+    blob = parsed as BatchProofBlob;
   } catch {
     return { ok: false, reason: 'proof blob is not parseable' };
   }
@@ -527,7 +540,11 @@ export function verifyBatchProofBlob(blobBytes: Uint8Array, expected: {
 }): ProofVerification {
   let blob: BatchProofBlob;
   try {
-    blob = JSON.parse(new TextDecoder().decode(blobBytes)) as BatchProofBlob;
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(blobBytes));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, reason: 'proof blob must be a JSON object' };
+    }
+    blob = parsed as BatchProofBlob;
   } catch {
     return { ok: false, reason: 'proof blob is not parseable' };
   }
@@ -543,6 +560,9 @@ export function verifyBatchProofBlob(blobBytes: Uint8Array, expected: {
   }
   if (!Array.isArray(blob.transition_sha256s) || blob.transition_sha256s.length === 0) {
     return { ok: false, reason: 'proof blob covers zero transitions' };
+  }
+  if (blob.transition_sha256s.some((h) => typeof h !== 'string' || !/^[0-9a-f]{64}$/.test(h))) {
+    return { ok: false, reason: 'proof blob carries a malformed leaf hash' };
   }
   if (!Array.isArray(blob.transitions) || !Array.isArray(blob.covered_record_ids)) {
     return { ok: false, reason: 'proof blob missing plaintext transitions or coverage binding' };

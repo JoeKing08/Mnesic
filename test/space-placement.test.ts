@@ -55,3 +55,22 @@ test('SP-L3 (registry persistence): location entries round-trip and never leak n
   fs.writeFileSync(path.join(home, 'space-locations.json'), JSON.stringify({ vault: 'relative/garbage', bank: 42 }));
   assert.deepEqual(loadSpaceLocations(home), {});
 });
+
+test('xiaoc-r7-audit: space-locations fails closed on corrupt registry & ignores prototype keys', () => {
+  const home = mkHome('r7');
+  try {
+    // Prototype keys must never hit Object.prototype
+    const resolved = resolveSpaceRoot(home, 'memory', 'toString');
+    assert.equal(resolved, path.join(home, 'namespaces', 'memory', 'spaces', 'toString'));
+
+    // Corrupt JSON must throw loudly rather than silently returning {}
+    fs.writeFileSync(path.join(home, 'space-locations.json'), '{ truncated json', 'utf8');
+    assert.throws(() => loadSpaceLocations(home), SyntaxError);
+
+    // Non-object JSON must also fail closed
+    fs.writeFileSync(path.join(home, 'space-locations.json'), 'null', 'utf8');
+    assert.throws(() => loadSpaceLocations(home), /malformed/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

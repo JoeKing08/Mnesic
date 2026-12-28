@@ -545,27 +545,39 @@ export function loadAckLedger(homeDir: string): { latest: Map<string, number>; t
   const latest = new Map<string, number>();
   let tail = 'genesis';
   let corrupt = false;
+  let raw: string;
   try {
-    const raw = fs.readFileSync(path.join(homeDir, 'rep-ack-ledger.jsonl'), 'utf8');
-    let prev = 'genesis';
-    for (const line of raw.split('\n').filter((l) => l.trim().length > 0)) {
-      const e = JSON.parse(line) as AckLedgerEntry;
-      // C2-2 chain verification (round-2 xiaoc): ack-ledger corruption is strictly
-      // worse than waterline corruption — the waterline worst case is retransmission,
-      // this one's worst case is forged deletion authorization = irreversible data
-      // loss. A hash chain that is written but never verified is decoration, not
-      // defense. Any broken link (half-written crash line, bug, or tampering) fails
-      // CLOSED: the whole ledger reads as zero authorization — never delete on
-      // unverifiable evidence
-      const expect = crypto.createHash('sha256')
-        .update(`${e.receiver_device_id}|${e.artifact_path}:${e.confirmed_offset}:${e.bytes_sha256}:${prev}`)
-        .digest('hex');
-      if (e.prev_hash !== prev || e.chain_hash !== expect) { corrupt = true; break; }
-      latest.set(`${e.receiver_device_id}|${e.artifact_path}`, e.confirmed_offset);
-      prev = e.chain_hash;
-      tail = e.chain_hash;
+    raw = fs.readFileSync(path.join(homeDir, 'rep-ack-ledger.jsonl'), 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { latest, tail, corrupt: false };
     }
-  } catch { /* no ledger yet */ }
+    return { latest: new Map(), tail: 'genesis', corrupt: true };
+  }
+  let prev = 'genesis';
+  for (const line of raw.split('\n').filter((l) => l.trim().length > 0)) {
+    let e: AckLedgerEntry;
+    try {
+      e = JSON.parse(line) as AckLedgerEntry;
+    } catch {
+      corrupt = true;
+      break;
+    }
+    // C2-2 chain verification (round-2 xiaoc): ack-ledger corruption is strictly
+    // worse than waterline corruption — the waterline worst case is retransmission,
+    // this one's worst case is forged deletion authorization = irreversible data
+    // loss. A hash chain that is written but never verified is decoration, not
+    // defense. Any broken link (half-written crash line, bug, or tampering) fails
+    // CLOSED: the whole ledger reads as zero authorization — never delete on
+    // unverifiable evidence
+    const expect = crypto.createHash('sha256')
+      .update(`${e.receiver_device_id}|${e.artifact_path}:${e.confirmed_offset}:${e.bytes_sha256}:${prev}`)
+      .digest('hex');
+    if (e.prev_hash !== prev || e.chain_hash !== expect) { corrupt = true; break; }
+    latest.set(`${e.receiver_device_id}|${e.artifact_path}`, e.confirmed_offset);
+    prev = e.chain_hash;
+    tail = e.chain_hash;
+  }
   if (corrupt) return { latest: new Map(), tail: 'genesis', corrupt: true };
   return { latest, tail, corrupt: false };
 }

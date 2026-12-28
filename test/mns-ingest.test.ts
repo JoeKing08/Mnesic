@@ -1536,4 +1536,90 @@ describe('mns ingest — Canonical Event IR & acquisition invariants', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('xiaob-r4-audit: blocks multicast/broadcast/benchmarking IPv4 SSRF and guards invalidateRecipe against prototype keys', async () => {
+    const { assertSafePublicUrl, invalidateRecipe, saveRecipeCache, loadRecipeCache } = await import('../src/memory/ingest.js');
+
+    // 1. SSRF blocks multicast, reserved/broadcast, and RFC 2544 benchmarking IPv4
+    for (const badUrl of ['http://224.0.0.1/feed', 'http://255.255.255.255/x', 'http://198.18.0.1/bench']) {
+      assert.throws(() => assertSafePublicUrl(badUrl), /Blocked private\/loopback IPv4/i, `must block ${badUrl}`);
+    }
+
+    // 2. invalidateRecipe must not treat Object.prototype keys as cached fingerprints
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaob-r4-recipe-'));
+    try {
+      assert.equal(invalidateRecipe(dir, 'toString'), false);
+      assert.equal(invalidateRecipe(dir, 'constructor'), false);
+      assert.equal(fs.existsSync(path.join(dir, 'ingest-recipes.json')), false, 'prototype key must not trigger cache file write');
+
+      saveRecipeCache(dir, {
+        fp_real: {
+          fingerprint: 'fp_real',
+          source_kind: 'jsonl',
+          shape_hash: 'abc',
+          ir_schema: 'mnesic.event-ir.1',
+          recipe_kind: 'jsonl',
+          confirmed_at: new Date().toISOString(),
+        },
+      });
+      assert.equal(invalidateRecipe(dir, 'toString'), false);
+      assert.equal(invalidateRecipe(dir, 'fp_real'), true);
+      assert.deepEqual(loadRecipeCache(dir), {});
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('xiaoc-r7-audit: ingest-stage hardens loadIngestCursor against non-object/prototype keys and validates chunkIndex', async () => {
+    const {
+      loadIngestCursor,
+      recordIngestBatchCommit,
+      undoIngestBatch,
+      formatStagedChunkPrompt,
+    } = await import('../src/memory/ingest-stage.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoc-r7-stage-'));
+    try {
+      // 1. Non-object JSON cursor (`null` / array) returns clean null-proto dict without throwing
+      fs.writeFileSync(path.join(dir, 'ingest-cursor.json'), 'null', 'utf8');
+      const cNull = loadIngestCursor(dir);
+      assert.equal(Object.getPrototypeOf(cNull), null);
+      assert.equal(Object.keys(cNull).length, 0);
+
+      fs.writeFileSync(path.join(dir, 'ingest-cursor.json'), '{"__proto__":"evil","valid":"sha256"}', 'utf8');
+      const cProto = loadIngestCursor(dir);
+      assert.equal(cProto.valid, 'sha256');
+      assert.equal(Object.hasOwn(cProto, '__proto__'), false);
+
+      // 2. undoIngestBatch with prototype target key must not crash or falsely reset cursor
+      recordIngestBatchCommit(dir, {
+        batch_id: 'batch_r7_proto',
+        target: 'toString',
+        source_files: ['toString'],
+        written_ids: [],
+        rejected_count: 0,
+      });
+      const undone = undoIngestBatch(dir, 'batch_r7_proto');
+      assert.equal(undone.ok, true);
+      assert.equal(undone.cursor_reset_keys, 0);
+
+      // 3. formatStagedChunkPrompt rejects non-integer / negative chunkIndex cleanly
+      const fakeSession = {
+        stage_id: 'stg_0123456789abcdef',
+        batch_id: 'batch_r7_proto',
+        created_at: new Date().toISOString(),
+        owner_channel: 'stdio-local',
+        is_edge: false,
+        archive_stream: false,
+        source_input: 'x',
+        source_files: [],
+        chunks: [],
+        committed_chunks: [],
+      };
+      assert.equal(formatStagedChunkPrompt(fakeSession, Number.NaN).ok, false);
+      assert.equal(formatStagedChunkPrompt(fakeSession, -1).ok, false);
+      assert.equal(formatStagedChunkPrompt(fakeSession, 0.5).ok, false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

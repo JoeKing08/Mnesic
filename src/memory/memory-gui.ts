@@ -14,6 +14,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { openMemoryContext } from './mcp-server.js';
 import { scanAcrossBanks } from './bank.js';
+import { lookupByMemory, lookupByStream } from './provenance-index.js';
 
 /** single-source escape — every rendered byte of memory content passes through here */
 function esc(s: string): string {
@@ -82,13 +83,66 @@ export function serveMemoryGui(home: string, port = 8720): http.Server {
       if (route === '/' || route === '') {
         const rows = filtered.slice(0, 200).map((e) => {
           const content = (e.content ?? '').replace(/\s+/g, ' ').slice(0, 120);
-          return `<tr><td>${esc(e.memory_id ?? '')}</td><td>${esc(content)}</td><td>${e.importance ?? ''}</td><td class="tier">${esc(String(e.trust_tier ?? '—'))}</td><td>${esc((e.tags ?? []).join(','))}</td></tr>`;
+          const mid = e.memory_id ?? '';
+          const prov = mid ? lookupByMemory(home, ctx.scanSpaces, mid) : { born_from: null, updated_from: [] };
+          const provLabel = prov.born_from
+            ? `${prov.born_from.origin}${prov.updated_from.length > 0 ? ` (+${prov.updated_from.length})` : ''}`
+            : prov.updated_from.length > 0
+              ? `updated (${prov.updated_from.length})`
+              : '';
+          const provCell = provLabel
+            ? `<a href="/${esc(token)}/provenance?memory_id=${esc(encodeURIComponent(mid))}">${esc(provLabel)}</a>`
+            : '—';
+          return `<tr><td>${esc(mid)}</td><td>${esc(content)}</td><td>${e.importance ?? ''}</td><td class="tier">${esc(String(e.trust_tier ?? '—'))}</td><td>${esc((e.tags ?? []).join(','))}</td><td>${provCell}</td></tr>`;
         }).join('');
         html(page('memory bank', `<h1>memory bank <small>${entries.length} entries — read-only</small></h1>
 <form method="GET" action="/${esc(token)}/"><input type="text" name="q" value="${esc(url.searchParams.get('q') ?? '')}" placeholder="search content/tags"><button type="submit">search</button></form>
-<table><tr><th>id</th><th>content</th><th>imp</th><th>tier</th><th>tags</th></tr>${rows}</table>
+<table><tr><th>id</th><th>content</th><th>imp</th><th>tier</th><th>tags</th><th>provenance</th></tr>${rows}</table>
 ${filtered.length > 200 ? `<small>showing first 200 of ${filtered.length}</small>` : ''}`));
         return;
+      }
+      if (route === '/provenance') {
+        const mid = (url.searchParams.get('memory_id') ?? '').trim();
+        const beacon = (url.searchParams.get('beacon') ?? '').trim();
+        const entryId = (url.searchParams.get('entry_id') ?? '').trim();
+        const activeIds = new Set(entries.map((e) => e.memory_id));
+        const statusResolver = (_space: string, id: string): 'active' | 'forgotten' =>
+          activeIds.has(id) ? 'active' : 'forgotten';
+        if (mid) {
+          const res = lookupByMemory(home, ctx.scanSpaces, mid);
+          const fmtRef = (label: string, r: { origin: string; at: string; beacon: string; space: string; source_entries: readonly { entry_id: string; status: string }[] }) => {
+            const beaconLink = r.beacon
+              ? `<a href="/${esc(token)}/provenance?beacon=${esc(encodeURIComponent(r.beacon))}">${esc(r.beacon)}</a>`
+              : '—';
+            const entriesHtml = r.source_entries
+              .map((se) => `<a href="/${esc(token)}/provenance?entry_id=${esc(encodeURIComponent(se.entry_id))}">${esc(se.entry_id)}</a> (${esc(se.status)})`)
+              .join(', ') || '—';
+            return `<tr><td>${esc(label)}</td><td>${esc(r.origin)}</td><td>${esc(r.space)}</td><td>${beaconLink}</td><td>${entriesHtml}</td><td>${esc(r.at)}</td></tr>`;
+          };
+          const rows = [
+            ...(res.born_from ? [fmtRef('born_from', res.born_from)] : []),
+            ...res.updated_from.map((u, idx) => fmtRef(`updated_from[${idx}]`, u)),
+          ].join('');
+          html(page(`provenance: ${mid}`, `<h1>provenance for ${esc(mid)}</h1><p><a href="/${esc(token)}/">back to bank</a></p><table><tr><th>link</th><th>origin</th><th>space</th><th>beacon</th><th>stream entries</th><th>at</th></tr>${rows || '<tr><td colspan="6">no provenance recorded</td></tr>'}</table>`));
+          return;
+        }
+        if (beacon || entryId) {
+          const res = lookupByStream(
+            home,
+            ctx.scanSpaces,
+            { ...(beacon ? { beacon } : {}), ...(entryId ? { entry_id: entryId } : {}) },
+            { statusResolver },
+          );
+          const fmtArt = (kind: string, a: { memory_id: string; space: string; origin: string; at: string; status: string }) =>
+            `<tr><td>${esc(kind)}</td><td><a href="/${esc(token)}/provenance?memory_id=${esc(encodeURIComponent(a.memory_id))}">${esc(a.memory_id)}</a></td><td>${esc(a.space)}</td><td>${esc(a.origin)}</td><td>${esc(a.status)}</td><td>${esc(a.at)}</td></tr>`;
+          const rows = [
+            ...res.born.map((b) => fmtArt('born', b)),
+            ...res.updated.map((u) => fmtArt('updated', u)),
+          ].join('');
+          const headingTarget = beacon || entryId;
+          html(page(`stream provenance: ${headingTarget}`, `<h1>derived artifacts for ${esc(headingTarget)}</h1><p><a href="/${esc(token)}/">back to bank</a></p><table><tr><th>kind</th><th>memory_id</th><th>space</th><th>origin</th><th>status</th><th>at</th></tr>${rows || '<tr><td colspan="6">no derived artifacts recorded</td></tr>'}</table>`));
+          return;
+        }
       }
       res.writeHead(404, { 'content-security-policy': csp });
       res.end('not found');

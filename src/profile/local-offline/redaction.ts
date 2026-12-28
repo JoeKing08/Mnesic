@@ -81,7 +81,7 @@ export class SlidingWindowRedactor implements RedactionHook {
   constructor(customLiteralsOrPatterns: readonly string[] = []) {
     for (let i = 0; i < customLiteralsOrPatterns.length; i++) {
       const val = customLiteralsOrPatterns[i];
-      if (!val) continue;
+      if (typeof val !== 'string' || !val) continue;
       const escaped = val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       this.customPatterns.push({
         name: `custom_secret_${i}`,
@@ -105,7 +105,9 @@ export class SlidingWindowRedactor implements RedactionHook {
     if (chunks.length === 0) {
       return { sanitized: '', redactedCount: 0, matchedRuleNames: [] };
     }
-    const overlapSize = Math.max(chunkWindowOverlap, 256);
+    const overlapSize = Number.isFinite(chunkWindowOverlap)
+      ? Math.max(Math.floor(chunkWindowOverlap), 256)
+      : 256;
     let buffer = '';
     const emitted: string[] = [];
     let totalRedacted = 0;
@@ -239,9 +241,9 @@ export function assertOutboundEgressSafe(
   options: { allowRedactedOutput?: boolean } = {},
 ): string {
   for (const b of referencedBlobs) {
-    if (b.sync_policy !== 'approved') {
+    if (!b || typeof b !== 'object' || b.sync_policy !== 'approved') {
       throw new EgressBlockedError(
-        `Outbound Egress Gate blocked blob ${b.sha256} with sync_policy=${b.sync_policy}`,
+        `Outbound Egress Gate blocked blob ${b && typeof b === 'object' ? b.sha256 : 'malformed'} with sync_policy=${b && typeof b === 'object' ? b.sync_policy : 'invalid'}`,
       );
     }
   }

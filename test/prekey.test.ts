@@ -291,3 +291,39 @@ test('xiaob-r6: importWrappedKeys erases consumed one-time prekey when refusing 
     fs.rmSync(recvHome, { recursive: true, force: true });
   }
 });
+
+test('xiaob-r5-audit: publishBundle survives a corrupt private key file and loadPeerBundle rejects malformed prekeys', async () => {
+  const { signCanonicalObject } = await import('../src/profile/local-offline/crypto-keys.js');
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-r5-prekey-'));
+  try {
+    const eng = new LocalOfflineEngine({ homeDir: h, registry: memoryRegistry() });
+    mintPrekeys(h, 2);
+    // Inject one corrupt private prekey file alongside the 2 valid ones
+    fs.writeFileSync(path.join(h, 'prekey-store', 'private', 'corrupt.json'), '{bad json');
+    const bundle = publishBundle(h, eng.identity);
+    assert.ok(bundle && bundle.prekeys.length === 2, 'publishBundle must skip corrupt private file and publish valid prekeys');
+
+    // Malformed peer bundle with invalid prekey id signed by a pinned peer must be rejected
+    const peerHome = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-r5-peer-'));
+    try {
+      const peerEng = new LocalOfflineEngine({ homeDir: peerHome, registry: memoryRegistry() });
+      pinTrust(h, peerEng.identity.device_id, peerEng.identity.public_key_spki_b64);
+      const badBundle = signCanonicalObject(peerEng.identity, {
+        version: 1 as const,
+        kind: 'prekey_bundle' as const,
+        device_id: peerEng.identity.device_id,
+        created_at: new Date().toISOString(),
+        prekeys: [{ id: '../bad', pub_b64: 'abc' }],
+        signer_device_id: peerEng.identity.device_id,
+      });
+      const kdir = path.join(h, 'keywrap');
+      fs.mkdirSync(kdir, { recursive: true });
+      fs.writeFileSync(path.join(kdir, `prekey-bundle.${peerEng.identity.device_id}.bundle.json`), JSON.stringify(badBundle));
+      assert.equal(loadPeerBundle(h, peerEng.identity.device_id), null, 'malformed prekey id in peer bundle must be rejected');
+    } finally {
+      fs.rmSync(peerHome, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});
