@@ -315,9 +315,25 @@ let cachedDirSyncExe: string | undefined;
 function windowsDirSyncExe(): string {
   if (cachedDirSyncExe) return cachedDirSyncExe;
   const srcHash = sha256Hex(WINDOWS_DIR_SYNC_CS).slice(0, 16);
-  const cacheDir = path.join(os.tmpdir(), 'mnesic-dirsync');
+  const identity = currentWindowsUserIdentity();
+  const sidHash = sha256Hex(identity.sid).slice(0, 12);
+  const sidAliases = windowsUserSidAliases(identity);
+  const cacheDir = path.join(os.tmpdir(), `mnesic-dirsync-${sidHash}`);
+  ensureExclusiveAcl(cacheDir, 'dir');
   const exe = path.join(cacheDir, `DirSync-${srcHash}.exe`);
-  if (!fs.existsSync(exe)) {
+  let needsCompile = !fs.existsSync(exe);
+  if (!needsCompile) {
+    try {
+      const snap = readWindowsAclSnapshot(exe);
+      if (!isOwnerExclusiveWindowsAcl(snap, 'file', identity.sid, sidAliases)) {
+        fs.rmSync(exe, { force: true });
+        needsCompile = true;
+      }
+    } catch {
+      needsCompile = true;
+    }
+  }
+  if (needsCompile) {
     fs.mkdirSync(cacheDir, { recursive: true });
     const srcPath = path.join(cacheDir, `DirSync-${srcHash}.cs`);
     if (!fs.existsSync(srcPath)) {
@@ -349,6 +365,7 @@ function windowsDirSyncExe(): string {
     execFileSync(csc, ['-nologo', `-out:${tmpExe}`, srcPath], { timeout: 30_000, windowsHide: true });
     try {
       fs.renameSync(tmpExe, exe);
+      ensureExclusiveAcl(exe, 'file');
     } catch (error) {
       // A concurrent compiler won the race and published first — its content is identical
       // (same source hash), so losing is benign as long as the target now exists.

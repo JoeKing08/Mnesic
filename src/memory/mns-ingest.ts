@@ -14,8 +14,10 @@ import path from 'node:path';
 import { sha256Hex } from '../core/canonical.js';
 import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
 import { MemoryBank } from './bank.js';
+import { loadDelegation } from './delegate-init.js';
 import { memoryRegistry } from './schema.js';
 import { distillEventStreams } from './distiller.js';
+import { appendProvenanceRecord } from './provenance-index.js';
 import { CanonicalEventStream, CommittedBeaconRecord, EVENT_IR_SCHEMA } from './event-ir.js';
 import { StreamStore } from './stream-store.js';
 import {
@@ -450,10 +452,12 @@ async function main(): Promise<void> {
     const batchId = `ing_${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}_${crypto.randomBytes(2).toString('hex')}`;
     const engine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });
     const bank = new MemoryBank(engine);
+    const delegation = loadDelegation(homeDir) ?? undefined;
     const committedBeacons = loadCommittedBeacons(homeDir);
     const results = await distillEventStreams(bank, verifiedStreams, {
       originTags: [`batch:${batchId}`],
       committedBeacons,
+      ...(delegation ? { delegation } : {}),
     });
     const writtenIds = results.flatMap((r) => r.result.written);
     const updatedIds = results.flatMap((r) => r.result.updated);
@@ -471,6 +475,18 @@ async function main(): Promise<void> {
         archived_beacons: archivedBeacons,
         rejected_count: rejected,
       });
+      if (writtenIds.length > 0 || updatedIds.length > 0 || closedIds.length > 0) {
+        try {
+          appendProvenanceRecord(homeDir, {
+            origin: 'distill',
+            beacon: archivedBeacons[0] ?? batchId,
+            space: 'bank',
+            born_ids: writtenIds,
+            updated_ids: [...updatedIds, ...closedIds],
+            source_entry_ids: [],
+          });
+        } catch { /* best-effort provenance */ }
+      }
     }
     for (const [absPath, fileHash] of pendingCursorUpdates) cursor[absPath] = fileHash;
     saveCursor(homeDir, cursor);

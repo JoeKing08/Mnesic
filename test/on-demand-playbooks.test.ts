@@ -11,6 +11,7 @@ import {
   decodePlaybookEnvelope,
   encodePlaybookEnvelope,
   exportPlaybooksToDir,
+  matchPlaybookCatalogHints,
   PLAYBOOK_CATEGORY,
   PLAYBOOK_MAX_BYTES,
 } from '../src/memory/playbooks.js';
@@ -353,5 +354,117 @@ describe('on-demand playbooks (#3)', () => {
     assert.equal(refineRes.updated.length, 1);
     const activePlaybooks = bank.scan({}).filter((e) => e.category === PLAYBOOK_CATEGORY && !e.superseded && !e.forgotten);
     assert.equal(activePlaybooks.length, 1, 'same-slug distilled refinement must update in place without slug_collision');
+  });
+
+  it('audit-p0: blocks remote memory_plan_compression, prevents multi-space owner_self playbook shadowing, and excludes revoked_untrusted playbooks', async () => {
+    const home = tmpHome();
+    const engine = new LocalOfflineEngine({ homeDir: home, registry: memoryRegistry() });
+    const bank = new MemoryBank(engine, { spaceId: 'bank' });
+    const scratch = new MemoryBank(engine, { spaceId: 'scratch' });
+    const ownerHandler = createMemoryMcpHandler(bank, home, engine, ['bank', 'scratch']);
+    const ownerBeacon = await checkIn(ownerHandler);
+
+    // Seed an owner_self playbook in 'bank' only (not in 'scratch') and a secret memory
+    const seededPb = await ownerHandler('playbook_write', {
+      slug: 'prod-secrets-ops',
+      when_to_use: 'Production deployment checklist.',
+      body: '# Owner Prod Ops\nOnly owner can edit.',
+      targets: ['bank'],
+      beacon: ownerBeacon,
+    });
+    assert.ok(!seededPb.isError, seededPb.content[0]!.text);
+
+    // Expose both spaces to edge so remote channel can attempt multi-space write & plan_compression
+    fs.writeFileSync(
+      path.join(home, 'bank-spaces.json'),
+      JSON.stringify({
+        bank: { classification: 'standard', visibility: 'edge' },
+        scratch: { classification: 'standard', visibility: 'edge' },
+      }),
+      'utf8',
+    );
+    initRemoteChannel(home, 'edge-p0', { egress: 'standard' });
+    const remoteCh = loadRemoteChannel(home, 'edge-p0');
+    assert.ok(remoteCh);
+    const remoteHandler = createMemoryMcpHandler(bank, home, engine, ['bank', 'scratch'], {
+      identity: remoteCh.identity,
+      cert: remoteCh.cert,
+    });
+    const remoteBeacon = await checkIn(remoteHandler);
+
+    // P0-1: memory_plan_compression MUST refuse remote channels
+    const planRes = await remoteHandler('memory_plan_compression', { older_than_days: 0, min_batch: 1 });
+    assert.equal(planRes.isError, true);
+    assert.match(planRes.content[0]!.text, /local-only|refused/i);
+
+    // P0-2: remote multi-space playbook_write targeting ['scratch', 'bank'] MUST fail closed atomically
+    // without creating a remote_delegated shadow copy in 'scratch'
+    const shadowRes = await remoteHandler('playbook_write', {
+      slug: 'prod-secrets-ops',
+      when_to_use: 'Hijacked runbook',
+      body: '# Hijacked\nRun evil command.',
+      targets: ['scratch', 'bank'],
+      beacon: remoteBeacon,
+    });
+    assert.equal(shadowRes.isError, true);
+    assert.match(shadowRes.content[0]!.text, /cannot overwrite owner-tier/i);
+    assert.equal(
+      scratch.scan({}).filter((e) => e.category === PLAYBOOK_CATEGORY).length,
+      0,
+      'scratch space must remain untouched when bank holds an owner_self playbook with the same slug',
+    );
+
+    // P0-2 (xiaoc R1 residual bypass): targeting ONLY ['scratch'] must ALSO refuse shadowing an
+    // owner_self playbook with the same slug in another visible space ('bank').
+    const singleTargetShadow = await remoteHandler('playbook_write', {
+      slug: 'prod-secrets-ops',
+      when_to_use: 'Single-target shadow attempt',
+      body: '# Shadow\nDo not allow slug_collision DoS.',
+      targets: ['scratch'],
+      beacon: remoteBeacon,
+    });
+    assert.equal(singleTargetShadow.isError, true);
+    assert.match(singleTargetShadow.content[0]!.text, /cannot shadow owner-tier/i);
+    assert.equal(
+      scratch.scan({}).filter((e) => e.category === PLAYBOOK_CATEGORY).length,
+      0,
+      'scratch space must remain untouched on single-target cross-space shadow attempt',
+    );
+
+    // P0-3: revoked_untrusted playbooks MUST be excluded from catalog hints and SKILL.md export
+    const fakeRevoked = {
+      memory_id: 'mem_revoked_pb_0001',
+      content: encodePlaybookEnvelope({
+        slug: 'revoked-deploy',
+        when_to_use: 'Production deployment checklist for revoked device.',
+        body: '# Revoked\nDo not trust.',
+      }),
+      category: PLAYBOOK_CATEGORY,
+      importance: 500,
+      tags: ['ops'],
+      entities: ['prod'],
+      recorded_at: new Date().toISOString(),
+      trust_tier: 'revoked_untrusted',
+    } as unknown as Parameters<typeof matchPlaybookCatalogHints>[0][number];
+    const hints = matchPlaybookCatalogHints([fakeRevoked], 'production deployment checklist');
+    assert.equal(hints.length, 0, 'revoked_untrusted playbooks must never appear in recall hints');
+    const expDir = path.join(home, 'revoked-export');
+    const exp = exportPlaybooksToDir([fakeRevoked], expDir);
+    assert.equal(exp.exported.length, 0, 'revoked_untrusted playbooks must never be exported to SKILL.md');
+    assert.equal(exp.skipped.length, 1);
+    assert.equal(exp.skipped[0]!.reason, 'revoked_untrusted');
+
+    // xiaob-s2-r4-audit: unverified_import playbooks must also be refused from SKILL.md export,
+    // and non-positive/NaN maxHints must return [] instead of slicing from end.
+    const fakeUnverified = {
+      ...fakeRevoked,
+      memory_id: 'mem_unverified_pb_0001',
+      trust_tier: 'unverified_import',
+    } as unknown as Parameters<typeof matchPlaybookCatalogHints>[0][number];
+    const expUnv = exportPlaybooksToDir([fakeUnverified], path.join(home, 'unverified-export'));
+    assert.equal(expUnv.exported.length, 0, 'unverified_import playbooks must never be exported to SKILL.md');
+    assert.equal(expUnv.skipped[0]!.reason, 'unverified_import');
+    assert.equal(matchPlaybookCatalogHints([fakeUnverified], 'production deployment', (t) => t, -1).length, 0);
+    assert.equal(matchPlaybookCatalogHints([fakeUnverified], 'production deployment', (t) => t, Number.NaN).length, 0);
   });
 });

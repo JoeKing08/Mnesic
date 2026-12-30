@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { canonicalJson } from '../core/canonical.js';
 import { signCanonicalObject, verifyCanonicalObjectSignature, loadTrustedDeviceKeys, type LocalDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
+import { inboxDigestPath, ledgerArtifactPaths } from './rewrap.js';
 
 export const PREKEY_POOL_TARGET = 100;
 export const PREKEY_REPLENISH_WATERLINE = 20;
@@ -35,6 +36,7 @@ export interface PrekeyBundle {
   version: 1;
   kind: 'prekey_bundle';
   device_id: string;
+  seq?: number;
   created_at: string;
   prekeys: Array<{ id: string; pub_b64: string }>;
   signer_device_id: string;
@@ -98,8 +100,9 @@ export function loadConsumed(homeDir: string): Array<{ prekey_id: string; wrap_m
   let raw: string;
   try {
     raw = fs.readFileSync(consumedPath(homeDir), 'utf8');
-  } catch {
-    return [];
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
   }
   const out: Array<{ prekey_id: string; wrap_memory_id: string; consumed_at: string }> = [];
   for (const line of raw.split('\n')) {
@@ -159,8 +162,27 @@ export function erasePrekey(homeDir: string, prekeyId: string, memoryId: string)
   fs.appendFileSync(consumedPath(homeDir), entry, { mode: 0o600 });
 }
 
+function nextBundleSeq(homeDir: string, deviceId: string): number {
+  const dir = path.join(homeDir, 'keywrap');
+  const prefix = `prekey-bundle.${deviceId}.seq`;
+  const suffix = '.bundle.json';
+  let maxSeq = 0;
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.startsWith(prefix) || !f.endsWith(suffix)) continue;
+      const n = Number.parseInt(f.slice(prefix.length, -suffix.length), 10);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  } catch { /* keywrap dir absent yet */ }
+  return maxSeq + 1;
+}
+
 /** publish the signed bundle of all live prekey publics — rides replication as born_sealed */
-export function publishBundle(homeDir: string, identity: LocalDeviceIdentity): PrekeyBundle | null {
+export function publishBundle(
+  homeDir: string,
+  identity: LocalDeviceIdentity,
+  options?: { versioned?: boolean },
+): PrekeyBundle | null {
   const live: Array<{ id: string; pub_b64: string }> = [];
   let files: string[];
   try {
@@ -180,56 +202,113 @@ export function publishBundle(homeDir: string, identity: LocalDeviceIdentity): P
     }
   }
   if (live.length === 0) return null;
+  const dir = path.join(homeDir, 'keywrap');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const seq = options?.versioned ? nextBundleSeq(homeDir, identity.device_id) : undefined;
   const unsigned = {
     version: 1 as const,
     kind: 'prekey_bundle' as const,
     device_id: identity.device_id,
+    ...(seq !== undefined ? { seq } : {}),
     created_at: new Date().toISOString(),
     prekeys: live,
     signer_device_id: identity.device_id,
   };
   const signed = signCanonicalObject(identity, unsigned) as unknown as PrekeyBundle;
-  const dir = path.join(homeDir, 'keywrap');
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const fp = path.join(dir, `prekey-bundle.${identity.device_id}.bundle.json`);
+  const fp = seq !== undefined
+    ? path.join(dir, `prekey-bundle.${identity.device_id}.seq${seq}.bundle.json`)
+    : path.join(dir, `prekey-bundle.${identity.device_id}.bundle.json`);
   writeFileAtomic(fp, JSON.stringify(signed, null, 2));
   return signed;
+}
+
+/**
+ * Idempotent B14 ignition: ensure the local device has a populated one-time prekey
+ * pool and at least one versioned signed bundle published under keywrap/ so replication
+ * distributes it on the very first cycle. Safe to call on every init/pair/after-cycle.
+ */
+export function ensurePrekeyPoolPublished(homeDir: string, identity: LocalDeviceIdentity): PrekeyBundle | null {
+  const size = prekeyPoolSize(homeDir);
+  let replenished = false;
+  if (size < PREKEY_REPLENISH_WATERLINE) {
+    mintPrekeys(homeDir, PREKEY_POOL_TARGET - size);
+    replenished = true;
+  }
+  const hasVersioned = nextBundleSeq(homeDir, identity.device_id) > 1;
+  if (!replenished && hasVersioned) return null;
+  return publishBundle(homeDir, identity, { versioned: true });
+}
+
+function isPeerBundleName(name: string, peerDeviceId: string): boolean {
+  if (name === `prekey-bundle.${peerDeviceId}.bundle.json`) return true;
+  const prefix = `prekey-bundle.${peerDeviceId}.seq`;
+  const suffix = '.bundle.json';
+  if (!name.startsWith(prefix) || !name.endsWith(suffix)) return false;
+  const seqStr = name.slice(prefix.length, -suffix.length);
+  return /^\d+$/.test(seqStr);
 }
 
 /** load + verify a peer's replicated bundle — signature pinned to trusted device keys, forgery refuses */
 export function loadPeerBundle(homeDir: string, peerDeviceId: string): PrekeyBundle | null {
   if (!isSafeDeviceId(peerDeviceId)) return null;
-  const fp = path.join(homeDir, 'keywrap', `prekey-bundle.${peerDeviceId}.bundle.json`);
-  let bundle: PrekeyBundle;
+  const candidates: string[] = [];
+  const localDir = path.join(homeDir, 'keywrap');
   try {
-    bundle = JSON.parse(fs.readFileSync(fp, 'utf8')) as PrekeyBundle;
-  } catch {
-    return null;
+    for (const f of fs.readdirSync(localDir)) {
+      if (isPeerBundleName(f, peerDeviceId)) candidates.push(path.join(localDir, f));
+    }
+  } catch { /* local keywrap dir may not exist */ }
+  for (const ap of ledgerArtifactPaths(homeDir, 'keywrap/')) {
+    const base = ap.slice('keywrap/'.length);
+    if (isPeerBundleName(base, peerDeviceId)) {
+      candidates.push(inboxDigestPath(homeDir, ap));
+    }
   }
-  if (!bundle || typeof bundle !== 'object' || bundle.kind !== 'prekey_bundle' || bundle.device_id !== peerDeviceId) return null;
-  if (
-    !Array.isArray(bundle.prekeys) ||
-    !bundle.prekeys.every(
-      (p) =>
-        p &&
-        typeof p === 'object' &&
-        typeof p.id === 'string' &&
-        /^[a-f0-9]+$/.test(p.id) &&
-        typeof p.pub_b64 === 'string' &&
-        p.pub_b64.length > 0,
-    )
-  ) {
-    return null;
-  }
+  if (candidates.length === 0) return null;
+
   const trusted = loadTrustedDeviceKeys(homeDir).keys;
-  const signerKey = trusted.find((k) => k.device_id === bundle.signer_device_id && k.status === 'active');
-  if (!signerKey || bundle.signer_device_id !== peerDeviceId) return null;
-  if (!verifyCanonicalObjectSignature(bundle, signerKey.public_key_spki_b64)) {
-    console.error(`prekey-store: REJECTED bundle for '${peerDeviceId}' — signature verification failed (forgery or tampering), loud`);
-    return null;
+  if (trusted.some((k) => k.device_id === peerDeviceId && k.status === 'revoked')) return null;
+  const activeSigners = trusted.filter((k) => k.device_id === peerDeviceId && k.status === 'active');
+  if (activeSigners.length === 0) return null;
+
+  let best: PrekeyBundle | null = null;
+  for (const fp of candidates) {
+    let bundle: PrekeyBundle;
+    try {
+      bundle = JSON.parse(fs.readFileSync(fp, 'utf8')) as PrekeyBundle;
+    } catch {
+      continue;
+    }
+    if (!bundle || typeof bundle !== 'object' || bundle.kind !== 'prekey_bundle' || bundle.device_id !== peerDeviceId) continue;
+    if (
+      !Array.isArray(bundle.prekeys) ||
+      !bundle.prekeys.every(
+        (p) =>
+          p &&
+          typeof p === 'object' &&
+          typeof p.id === 'string' &&
+          /^[a-f0-9]+$/.test(p.id) &&
+          typeof p.pub_b64 === 'string' &&
+          p.pub_b64.length > 0,
+      )
+    ) {
+      continue;
+    }
+    if (bundle.signer_device_id !== peerDeviceId) continue;
+    const validSig = activeSigners.some((k) => verifyCanonicalObjectSignature(bundle, k.public_key_spki_b64));
+    if (!validSig) {
+      console.error(`prekey-store: REJECTED bundle for '${peerDeviceId}' — signature verification failed (forgery or tampering), loud`);
+      continue;
+    }
+    const seq = typeof bundle.seq === 'number' && Number.isFinite(bundle.seq) ? bundle.seq : 0;
+    const bestSeq = best && typeof best.seq === 'number' && Number.isFinite(best.seq) ? best.seq : -1;
+    if (!best || seq > bestSeq || (seq === bestSeq && String(bundle.created_at) > String(best.created_at))) {
+      best = bundle;
+    }
   }
+  if (!best) return null;
   markBundleSeen(homeDir, peerDeviceId); // the seen-ledger: absence-after-seen is a downgrade surface, never migration-priced
-  return bundle;
+  return best;
 }
 
 /** sender-side ledger of prekeys this device has already consumed from a peer's pool */
@@ -237,13 +316,14 @@ function loadUsedByMe(homeDir: string, peerDeviceId: string): Set<string> {
   if (!isSafeDeviceId(peerDeviceId)) return new Set();
   try {
     return new Set(fs.readFileSync(path.join(usedDir(homeDir), `${peerDeviceId}.jsonl`), 'utf8').split('\n').filter(Boolean));
-  } catch {
-    return new Set();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
+    throw err;
   }
 }
 
 export function markPrekeyUsed(homeDir: string, peerDeviceId: string, prekeyId: string): void {
-  if (!isSafeDeviceId(peerDeviceId)) return;
+  if (!isSafeDeviceId(peerDeviceId) || !/^[a-f0-9]+$/.test(prekeyId)) return;
   ensureDirs(homeDir);
   // birth-cert: replication=never-replicated (device-local sender prekey-selection cache); closure=bounded by peer prekey bundle rotation (receiver consumed-ledger arbitrates collisions); ignition=sender ECIES keywrap (markPrekeyUsed)
   fs.appendFileSync(path.join(usedDir(homeDir), `${peerDeviceId}.jsonl`), prekeyId + '\n', { mode: 0o600 });
@@ -295,11 +375,14 @@ export function markBundleSeen(homeDir: string, peerDeviceId: string): void {
   fs.appendFileSync(seenPath(homeDir), JSON.stringify({ peer: peerDeviceId, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
 }
 export function bundleSeenBefore(homeDir: string, peerDeviceId: string): boolean {
+  let raw: string;
   try {
-    return fs.readFileSync(seenPath(homeDir), 'utf8').split('\n').some((l) => {
-      try { return (JSON.parse(l) as { peer?: string }).peer === peerDeviceId; } catch { return false; }
-    });
-  } catch {
-    return false;
+    raw = fs.readFileSync(seenPath(homeDir), 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
   }
+  return raw.split('\n').some((l) => {
+    try { return (JSON.parse(l) as { peer?: string }).peer === peerDeviceId; } catch { return false; }
+  });
 }

@@ -11,6 +11,7 @@
  *     --tokens ~/.mns/remote-tokens.json
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +19,12 @@ import { fileURLToPath } from 'node:url';
 import { createMcpHttpDispatcher } from './mcp-http.js';
 import { RelayTunnelClient } from './relay-tunnel.js';
 import { loadOrCreateDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
+import { pollRelayMailboxOnce } from './cluster-net.js';
+import { Orchestrator } from '../profile/local-offline/orchestration.js';
+import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
+import { memoryAfterCycleFactory } from './after-cycle.js';
+import { MemoryBank } from './bank.js';
+import { memoryRegistry } from './schema.js';
 
 export interface TunnelCliArgs {
   readonly verb: string;
@@ -26,6 +33,7 @@ export interface TunnelCliArgs {
   readonly relayToken: string;
   readonly tokensPath: string;
   readonly deviceId?: string;
+  readonly keepaliveMs: number;
   readonly allowInsecurePlaintext: boolean;
 }
 
@@ -45,17 +53,28 @@ function isLoopbackHost(hostname: string): boolean {
 export function parseTunnelCliArgs(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): TunnelCliArgs {
   const verb = argv[0] ?? 'help';
   const homeDir = getFlag(argv, 'home') ?? env.MNESIC_HOME ?? path.join(os.homedir(), '.mns');
-  const relayUrl = getFlag(argv, 'relay-url') ?? env.MNS_RELAY_TUNNEL_URL ?? '';
+  const relayUrl =
+    getFlag(argv, 'relay-url') ??
+    getFlag(argv, 'worker-url') ??
+    getFlag(argv, 'url') ??
+    env.MNS_RELAY_TUNNEL_URL ??
+    '';
   const relayTokenEnv = getFlag(argv, 'relay-token-env');
   const relayToken =
     getFlag(argv, 'relay-token') ??
+    getFlag(argv, 'token') ??
     (relayTokenEnv ? env[relayTokenEnv] : undefined) ??
     env.MNS_RELAY_TOKEN ??
     '';
   const tokensPath = getFlag(argv, 'tokens') ?? path.join(homeDir, 'remote-tokens.json');
   const deviceId = getFlag(argv, 'device-id');
+  const rawKeepalive = getFlag(argv, 'keepalive-ms');
+  const parsedKeepalive = rawKeepalive !== undefined ? Number(rawKeepalive) : 25_000;
+  const keepaliveMs = Number.isSafeInteger(parsedKeepalive) && parsedKeepalive >= 0 && parsedKeepalive <= 300_000
+    ? parsedKeepalive
+    : 25_000;
   const allowInsecurePlaintext = argv.includes('--allow-insecure-plaintext');
-  return { verb, homeDir, relayUrl, relayToken, tokensPath, deviceId, allowInsecurePlaintext };
+  return { verb, homeDir, relayUrl, relayToken, tokensPath, deviceId, keepaliveMs, allowInsecurePlaintext };
 }
 
 const FORBIDDEN_TOKEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -76,17 +95,74 @@ export function loadTokenMap(tokensPath: string): Record<string, string> {
   return out;
 }
 
+async function syncRelayMailboxBeforeReady(homeDir: string, deviceId: string, log: (m: string) => void): Promise<void> {
+  try {
+    const landed = await pollRelayMailboxOnce(homeDir, deviceId, log);
+    const hasFed = fs.existsSync(path.join(homeDir, 'federation.json'));
+    if (landed > 0 || hasFed) {
+      if (hasFed) {
+        new Orchestrator(homeDir).runCycle();
+      }
+      const after = memoryAfterCycleFactory(homeDir, (h) => {
+        const engine = new LocalOfflineEngine({ homeDir: h, registry: memoryRegistry() });
+        return { engine, bank: new MemoryBank(engine) };
+      });
+      after();
+      if (landed > 0) {
+        log(`pre-ready sync pulled & activated ${landed} mailbox item(s)`);
+      }
+    }
+  } catch (err) {
+    log(`pre-ready mailbox sync skipped (will retry in cluster loop): ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 export async function runTunnelCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const args = parseTunnelCliArgs(argv, env);
   if (args.verb === 'help' || args.verb === '--help' || args.verb === '-h') {
     console.log(
       'mns tunnel connect --home <dir> --relay-url <wss://.../tunnel/connect> ' +
-        '[--relay-token <tok> | --relay-token-env <VAR>] [--tokens <path>] [--device-id <id>] [--allow-insecure-plaintext]',
+        '[--relay-token <tok> | --relay-token-env <VAR>] [--tokens <path>] [--device-id <id>] [--allow-insecure-plaintext]\n' +
+      'mns tunnel print-setup --home <dir> [--relay-url <https://...workers.dev>] [--label <name>]',
     );
     return 0;
   }
+  if (args.verb === 'print-setup') {
+    const identity = loadOrCreateDeviceIdentity(args.homeDir);
+    const deviceId = args.deviceId ?? identity.device_id;
+    const relayToken = args.relayToken || crypto.randomBytes(24).toString('hex');
+    const routeId = crypto.randomBytes(16).toString('hex');
+    const label = getFlag(argv, 'label') ?? 'default';
+    let mcpToken = '';
+    try {
+      const existing = loadTokenMap(args.tokensPath);
+      mcpToken = existing[label] ?? Object.values(existing)[0] ?? '';
+    } catch { /* tokens file not created yet */ }
+    if (!mcpToken) mcpToken = crypto.randomBytes(24).toString('hex');
+    const baseHttp = (args.relayUrl || 'https://<your-worker>.workers.dev')
+      .replace(/^wss:\/\//i, 'https://')
+      .replace(/^ws:\/\//i, 'http://')
+      .replace(/\/tunnel\/connect\/?$/i, '')
+      .replace(/\/+$/, '');
+    const wsUrl = baseHttp.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://') + '/tunnel/connect';
+    console.log(JSON.stringify({
+      device_id: deviceId,
+      wrangler_secrets: {
+        MNS_DEVICES_JSON: JSON.stringify({ [deviceId]: relayToken }),
+        MNS_DEVICE_PUBKEYS_JSON: JSON.stringify({ [deviceId]: identity.public_key_spki_b64 }),
+        MNS_TUNNEL_ROUTES_JSON: JSON.stringify({ [routeId]: deviceId }),
+      },
+      connector_url: `${baseHttp}/mcp/${routeId}`,
+      connector_bearer_token: mcpToken,
+      capability_url: `${baseHttp}/mcp/${routeId}/${label}/${mcpToken}`,
+      remote_tokens_json_entry: { [label]: mcpToken },
+      relay_client_json: { url: baseHttp, token: relayToken },
+      connect_command: `mns tunnel connect --home "${args.homeDir}" --relay-url "${wsUrl}" --relay-token "${relayToken}" --tokens "${args.tokensPath}"`,
+    }, null, 2));
+    return 0;
+  }
   if (args.verb !== 'connect') {
-    console.error(`mns tunnel: unknown subcommand '${args.verb}' (expected 'connect')`);
+    console.error(`mns tunnel: unknown subcommand '${args.verb}' (expected 'connect' or 'print-setup')`);
     return 1;
   }
   if (!args.relayUrl) {
@@ -122,10 +198,12 @@ export async function runTunnelCli(argv: readonly string[], env: NodeJS.ProcessE
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let backoffMs = 1000;
 
-  const scheduleReconnect = (): void => {
+  const scheduleReconnect = (fastEpochStale = false): void => {
     if (stopping || reconnectTimer !== null) return;
-    const delay = backoffMs;
-    backoffMs = Math.min(30_000, backoffMs * 2);
+    const delay = fastEpochStale ? 50 : backoffMs;
+    if (!fastEpochStale) {
+      backoffMs = Math.min(30_000, backoffMs * 2);
+    }
     console.error(`[mns-tunnel] disconnected; reconnecting in ${delay}ms (epoch ${client.currentEpoch + 1})`);
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
@@ -136,8 +214,9 @@ export async function runTunnelCli(argv: readonly string[], env: NodeJS.ProcessE
           console.error(`[mns-tunnel] reconnected READY (epoch=${client.currentEpoch})`);
         })
         .catch((err) => {
-          console.error(`[mns-tunnel] reconnect failed: ${err instanceof Error ? err.message : String(err)}`);
-          scheduleReconnect();
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(`[mns-tunnel] reconnect failed: ${msg}`);
+          scheduleReconnect(msg.includes('epoch_stale'));
         });
     }, delay);
   };
@@ -148,13 +227,25 @@ export async function runTunnelCli(argv: readonly string[], env: NodeJS.ProcessE
     relayToken: args.relayToken,
     privateKeyPkcs8B64: identity.private_key_pkcs8_b64,
     dispatcher,
+    keepaliveIntervalMs: args.keepaliveMs,
+    onSyncBeforeReady: () => syncRelayMailboxBeforeReady(args.homeDir, deviceId, (m) => console.error(`[mns-tunnel] ${m}`)),
     onDisconnect: () => {
       scheduleReconnect();
     },
     log: (m) => console.error(`[mns-tunnel] ${m}`),
   });
 
-  await client.connect();
+  try {
+    await client.connect();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('epoch_stale')) {
+      console.error(`[mns-tunnel] initial epoch stale; retrying takeover at epoch ${client.currentEpoch + 1}`);
+      await client.connect(client.currentEpoch + 1);
+    } else {
+      throw err;
+    }
+  }
   console.log(`mns tunnel: READY (device=${deviceId}, relay=${args.relayUrl}, labels=${dispatcher.labels.join(',')})`);
 
   await new Promise<void>((resolve) => {

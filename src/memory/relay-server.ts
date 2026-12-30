@@ -67,9 +67,26 @@ function mailboxDir(home: string, device: string): string {
 }
 
 function safeName(name: string): boolean {
-  // filenames are replication-relative paths (may contain '/') — traversal is refused loudly
-  return typeof name === 'string' && name.length > 0 && name.length <= 512
-    && !name.includes('..') && !name.startsWith('/') && !/^[a-zA-Z]:/.test(name) && !name.includes('\\');
+  // filenames are replication-relative paths (may contain '/') — traversal, control chars,
+  // empty/dot segments, and '.tmp-' (reserved for in-flight atomic staging & skipped by list/sweep)
+  // are refused loudly so a sender cannot leak mailbox quota with invisible '.tmp-' objects.
+  if (
+    typeof name !== 'string' ||
+    name.length === 0 ||
+    name.length > 512 ||
+    /[\x00-\x1f\x7f]/.test(name) ||
+    name.includes('..') ||
+    name.includes('//') ||
+    name.startsWith('/') ||
+    name.endsWith('/') ||
+    /^[a-zA-Z]:/.test(name) ||
+    name.includes('\\') ||
+    name.includes('.tmp-')
+  ) {
+    return false;
+  }
+  const segs = name.split('/');
+  return segs.every((s) => s.length > 0 && s !== '.');
 }
 
 function dirBytes(dir: string): number {
@@ -96,10 +113,23 @@ export function startRelayServer(
   const quotaBytes = (config.quota_mb ?? 64) * 1024 * 1024;
   const ackCapBytes = (config.ack_cap_mb ?? 1) * 1024 * 1024;
   const ttlMs = (config.ttl_days ?? 7) * 24 * 3600 * 1000;
-  const tokenToDevice = new Map<string, string>();
+  const tokenEntries: Array<{ device: string; buf: Buffer }> = [];
   for (const [dev, tok] of Object.entries(config.devices ?? {})) {
-    if (typeof tok === 'string' && tok.length > 0) tokenToDevice.set(tok, dev);
+    if (typeof tok === 'string' && tok.length > 0) {
+      tokenEntries.push({ device: dev, buf: Buffer.from(tok, 'utf8') });
+    }
   }
+  const matchTokenDevice = (tok: string): string | undefined => {
+    if (!tok) return undefined;
+    const candidate = Buffer.from(tok, 'utf8');
+    let matched: string | undefined;
+    for (const entry of tokenEntries) {
+      if (entry.buf.length === candidate.length && crypto.timingSafeEqual(entry.buf, candidate)) {
+        matched = entry.device;
+      }
+    }
+    return matched;
+  };
 
   // xiaoc implementation-round wound① fix: exact in-memory byte accounting — the relay
   // is the ONLY writer, so every delta is known exactly (put +n, ack -n, sweep -n);
@@ -239,8 +269,8 @@ export function startRelayServer(
       const op = String(h.op ?? '');
 
       if (op === 'put') {
-        const target = String(h.target_device ?? '');
-        const filename = String(h.filename ?? '');
+        const target = typeof h.target_device === 'string' ? h.target_device : '';
+        const filename = typeof h.filename === 'string' ? h.filename : '';
         if (!target || !Object.hasOwn(config.devices ?? {}, target)) return fail('unknown target device');
         if (!safeName(filename)) return fail('filename refuses traversal shapes — loudly');
         // xiaoc implementation-round kill(3) fix: sender-prefix enforcement — the tmp+rename
@@ -381,7 +411,7 @@ export function startRelayServer(
           const hdr = parsed as Record<string, unknown>;
           // (1) token verification AT HEADER ARRIVAL — before one payload byte is buffered
           const tok = typeof hdr.token === 'string' ? hdr.token : '';
-          const asDevice = tok ? tokenToDevice.get(tok) : undefined;
+          const asDevice = matchTokenDevice(tok);
           if (!asDevice) return fail('unknown token — destroyed at header arrival, never after payload buffering');
           const need = hdr.op === 'put' ? Number(hdr.size ?? -1) : 0;
           if (hdr.op === 'put' && (!Number.isSafeInteger(need) || need < 0 || need > PAYLOAD_CAP)) {
@@ -432,6 +462,9 @@ export function startRelayServer(
   } else {
     throw new Error('mns-relay refuses to start: TLS required (hygiene so the anti-abuse token survives the wire); pass tls_key/tls_cert or the loud dev flag');
   }
+  server.on('error', (err) => {
+    log(`mns-relay: server error — ${err.message}`);
+  });
   server.on('close', () => {
     clearInterval(sweepTimer);
   });

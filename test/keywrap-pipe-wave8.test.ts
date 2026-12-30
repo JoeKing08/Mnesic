@@ -532,3 +532,185 @@ test('xiaob-r7-audit: unwrapMemoryKey rejects null/array wraps, empty prekey_id,
     fs.rmSync(h, { recursive: true, force: true });
   }
 });
+
+test('xiaob-s2-r4-audit: activeRewrapRequests refuses revoked peers and unpinned strangers when trust anchors exist, and rebroadcastRewrapNeed rejects NaN', () => {
+  const hA = homeOf('s2r4a');
+  const hB = homeOf('s2r4b');
+  const hStranger = homeOf('s2r4s');
+  try {
+    const engA = engineOf(hA);
+    const engB = engineOf(hB);
+    const engS = engineOf(hStranger);
+    assert.equal(rebroadcastRewrapNeed(hB, engB.identity as never, Number.NaN), null, 'NaN undecryptableCount must not broadcast');
+
+    // Pin B as active in hA
+    pinTrustedDeviceKey(hA, {
+      device_id: engB.identity.device_id,
+      namespace_id: 'memory',
+      space_id: 'bank',
+      public_key_spki_b64: engB.identity.public_key_spki_b64,
+      status: 'active',
+    } as never);
+    const reqB = rebroadcastRewrapNeed(hB, engB.identity as never, 1)!;
+    const reqS = rebroadcastRewrapNeed(hStranger, engS.identity as never, 1)!;
+    const dirA = path.join(hA, 'rewrap');
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.writeFileSync(path.join(dirA, `${engB.identity.device_id}.seq000001.json`), JSON.stringify(reqB));
+    fs.writeFileSync(path.join(dirA, `${engS.identity.device_id}.seq000001.json`), JSON.stringify(reqS));
+
+    // Only pinned active B is admitted; unpinned stranger is refused fail-closed
+    const admitted = activeRewrapRequests(hA, engA.identity.device_id);
+    assert.equal(admitted.length, 1);
+    assert.equal(admitted[0]!.requester_device_id, engB.identity.device_id);
+
+    // Revoke B in trusted-device-keys.json -> B is now refused too
+    const regPath = path.join(hA, 'trusted-device-keys.json');
+    const reg = JSON.parse(fs.readFileSync(regPath, 'utf8')) as { keys: Array<{ status: string }> };
+    reg.keys[0]!.status = 'revoked';
+    fs.writeFileSync(regPath, JSON.stringify(reg, null, 2));
+    assert.equal(activeRewrapRequests(hA, engA.identity.device_id).length, 0, 'revoked peer must never receive fresh key wraps');
+  } finally {
+    fs.rmSync(hA, { recursive: true, force: true });
+    fs.rmSync(hB, { recursive: true, force: true });
+    fs.rmSync(hStranger, { recursive: true, force: true });
+  }
+});
+
+test('xiaoc-s2-r5-audit: key-rotation multi-entry trust in stream-forget/rewrap/presence and atomic delegate-identity write', async () => {
+  const nodeCrypto = await import('node:crypto');
+  const { streamForgetTrustDecision } = await import('../src/memory/stream-forget.js');
+  const { initDelegate } = await import('../src/memory/delegate-init.js');
+  const { scanLiveness, beatPresence } = await import('../src/memory/presence.js');
+  const { bootstrapInstance } = await import('../src/memory/instance-cert.js');
+
+  const hA = homeOf('s2r5a');
+  const hB = homeOf('s2r5b');
+  try {
+    const engA = engineOf(hA);
+    const engB = engineOf(hB);
+    const oldKp = nodeCrypto.generateKeyPairSync('ed25519');
+    const oldPub = Buffer.from(oldKp.publicKey.export({ type: 'spki', format: 'der' })).toString('base64');
+    const oldPriv = Buffer.from(oldKp.privateKey.export({ type: 'pkcs8', format: 'der' })).toString('base64');
+    const oldDeviceId = {
+      device_id: engB.identity.device_id,
+      public_key_spki_b64: oldPub,
+      private_key_pkcs8_b64: oldPriv,
+      created_at: '2026-01-01T00:00:00.000Z',
+    };
+
+    // Registry with retired old key FIRST, then active rotated key for same device_id
+    const regPath = path.join(hA, 'trusted-device-keys.json');
+    fs.writeFileSync(regPath, JSON.stringify({
+      schema_version: 1,
+      keys: [
+        { device_id: engB.identity.device_id, namespace_id: 'memory', space_id: 'bank', public_key_spki_b64: oldPub, status: 'retired', pinned_at: '2026-01-01T00:00:00.000Z' },
+        { device_id: engB.identity.device_id, namespace_id: 'memory', space_id: 'bank', public_key_spki_b64: engB.identity.public_key_spki_b64, status: 'active', pinned_at: '2026-01-02T00:00:00.000Z' },
+      ],
+    }, null, 2));
+
+    // 1. stream-forget: rotated active key admitted past earlier retired entry; retired key refused
+    const activeArt = { schema_version: 1, batch_id: 'b1', device_id: engB.identity.device_id, public_key_spki_b64: engB.identity.public_key_spki_b64, entries: [], created_at: '2026-01-02T00:00:00.000Z', signature_b64: '' } as never;
+    const retiredArt = { schema_version: 1, batch_id: 'b2', device_id: engB.identity.device_id, public_key_spki_b64: oldPub, entries: [], created_at: '2026-01-02T00:00:00.000Z', signature_b64: '' } as never;
+    assert.equal(streamForgetTrustDecision(hA, activeArt).admitted, true, 'rotated active key must not be shadowed by earlier retired entry');
+    assert.equal(streamForgetTrustDecision(hA, retiredArt).admitted, false, 'retired key must remain refused');
+
+    // 2. rewrap: rotated active key admitted when earlier key is retired
+    const reqB = rebroadcastRewrapNeed(hB, engB.identity as never, 1)!;
+    const dirA = path.join(hA, 'rewrap');
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.writeFileSync(path.join(dirA, `${engB.identity.device_id}.seq000001.json`), JSON.stringify(reqB));
+    assert.equal(activeRewrapRequests(hA, engA.identity.device_id).length, 1, 'rewrap must admit rotated active key when older key is retired');
+
+    // 3. presence: conflicting active + retired entries for same (device_id, pub) -> fail-closed
+    const oldInst = bootstrapInstance(oldDeviceId);
+    beatPresence(hA, oldDeviceId, 1, undefined, oldInst);
+    // Add duplicate active entry for oldPub alongside retired entry -> retired/revoked must win
+    const reg2 = JSON.parse(fs.readFileSync(regPath, 'utf8')) as { keys: Array<Record<string, unknown>> };
+    reg2.keys.push({ device_id: engB.identity.device_id, namespace_id: 'memory', space_id: 'bank', public_key_spki_b64: oldPub, status: 'active', pinned_at: '2026-01-03T00:00:00.000Z' });
+    fs.writeFileSync(regPath, JSON.stringify(reg2, null, 2));
+    assert.equal(streamForgetTrustDecision(hA, retiredArt).admitted, false, 'duplicate active entry must never override retired/revoked entry for same key');
+    const live = scanLiveness(hA, new Set([oldInst.identity.instance_id]));
+    const oldLive = live.find((l) => l.instance_id === oldInst.identity.instance_id);
+    assert.equal(oldLive?.quarantined ?? true, true, 'presence must quarantine/reject key with any retired/revoked entry even if active entry also exists');
+
+    // 4. initDelegate atomic exclusive write leaves no .tmp- debris
+    initDelegate(hA, { days: 7 });
+    const delegateDir = path.join(hA, 'delegate');
+    assert.equal(fs.existsSync(path.join(delegateDir, 'delegate-identity.json')), true);
+    const tmpLeft = fs.readdirSync(delegateDir).filter((f) => f.includes('.tmp-'));
+    assert.equal(tmpLeft.length, 0, 'delegate-init must not leave .tmp- files behind');
+  } finally {
+    fs.rmSync(hA, { recursive: true, force: true });
+    fs.rmSync(hB, { recursive: true, force: true });
+  }
+});
+
+test('proactive Duty-2b respects federation bank routing, skips retired device keys, and records proactive_sent against prekey re-burn', () => {
+  const hA = homeOf('proact-a');
+  const hB = homeOf('proact-b');
+  try {
+    const engA = engineOf(hA);
+    const engB = engineOf(hB);
+    const idB = engB.identity.device_id;
+
+    // Pair B in cluster-peers.json + trusted-device-keys.json, but federate ONLY 'bank' (not 'private-vault')
+    fs.writeFileSync(
+      path.join(hA, 'cluster-peers.json'),
+      JSON.stringify({
+        peers: [
+          {
+            peer_device_id: idB,
+            public_key_spki_b64: engB.identity.public_key_spki_b64,
+            encryption_public_key_spki_b64: engB.identity.encryption_public_key_spki_b64,
+            pairing_secret_b64: 'x',
+          },
+        ],
+      }, null, 2),
+    );
+    writeFed(hA, [{ peer_device_id: idB, egress_dir: path.join(hB, 'federation-ingress', engA.identity.device_id), banks: ['bank'] }]);
+    pinTrustedDeviceKey(hA, {
+      device_id: idB,
+      namespace_id: 'memory',
+      space_id: 'bank',
+      public_key_spki_b64: engB.identity.public_key_spki_b64,
+      status: 'active',
+    } as never);
+
+    const bankShared = new MemoryBank(engA, { spaceId: 'bank' });
+    const bankPrivate = new MemoryBank(engA, { spaceId: 'private-vault' });
+    const sharedMem = bankShared.write({ content: 'shared proactive fact', category: 'fact', importance: 600 });
+    const privateMem = bankPrivate.write({ content: 'private unrouted secret', category: 'fact', importance: 600 });
+
+    const afterA = memoryAfterCycleFactory(hA, () => ({ engine: engA, bank: bankShared }));
+    afterA();
+
+    const wrapDir = path.join(hA, 'keywrap');
+    const emitted1 = fs.existsSync(wrapDir) ? fs.readdirSync(wrapDir).filter((f) => f.endsWith('.wrap.json')) : [];
+    assert.equal(emitted1.includes(`${sharedMem.memory_id}.${idB}.wrap.json`), true, 'federated bank memory must get proactive wrap');
+    assert.equal(emitted1.includes(`${privateMem.memory_id}.${idB}.wrap.json`), false, 'unrouted private-vault memory must never leak proactive wrap');
+
+    // Simulate keywrap/ cleanup after delivery: re-running afterCycle must NOT re-emit wraps for proactive_sent IDs
+    for (const f of emitted1) fs.unlinkSync(path.join(wrapDir, f));
+    afterA();
+    const emitted2 = fs.readdirSync(wrapDir).filter((f) => f.endsWith('.wrap.json'));
+    assert.equal(emitted2.length, 0, 'proactive_sent tracking must prevent re-emitting wraps and burning one-time prekeys');
+
+    // Retire B's key in trusted-device-keys.json -> new memories must NOT be proactively wrapped to retired key
+    const regPath = path.join(hA, 'trusted-device-keys.json');
+    const reg = JSON.parse(fs.readFileSync(regPath, 'utf8')) as { keys: Array<{ status: string }> };
+    reg.keys[0]!.status = 'retired';
+    fs.writeFileSync(regPath, JSON.stringify(reg, null, 2));
+
+    const postRetireMem = bankShared.write({ content: 'written after B retired', category: 'fact', importance: 600 });
+    afterA();
+    const emitted3 = fs.readdirSync(wrapDir).filter((f) => f.endsWith('.wrap.json'));
+    assert.equal(
+      emitted3.includes(`${postRetireMem.memory_id}.${idB}.wrap.json`),
+      false,
+      'retired device key must never receive proactive wraps',
+    );
+  } finally {
+    fs.rmSync(hA, { recursive: true, force: true });
+    fs.rmSync(hB, { recursive: true, force: true });
+  }
+});

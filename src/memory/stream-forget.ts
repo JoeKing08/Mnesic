@@ -133,15 +133,17 @@ export function streamForgetTrustDecision(homeDir: string, artifact: StreamForge
   try {
     registry = loadTrustedDeviceKeys(homeDir) as never;
   } catch { /* absent registry — zero pinned devices */ }
-  const entry = registry.keys.find((k) => k.device_id === artifact.device_id);
-  if (!entry) {
+  const deviceEntries = registry.keys.filter((k) => k.device_id === artifact.device_id);
+  if (deviceEntries.length === 0) {
     return { admitted: false, reason: `signer device ${artifact.device_id} not out-of-band pinned — foreign mass-destruction evidence from unpinned devices is refused by default` };
   }
-  if (entry.public_key_spki_b64 !== artifact.public_key_spki_b64) {
+  const keyMatches = deviceEntries.filter((k) => k.public_key_spki_b64 === artifact.public_key_spki_b64);
+  if (keyMatches.length === 0) {
     return { admitted: false, reason: `public key mismatch for device ${artifact.device_id} — pinned key rotation or forgery, fail-closed` };
   }
-  if (entry.status !== 'active') {
-    return { admitted: false, reason: `TRUST CONFLICT: device ${artifact.device_id} key status ${entry.status} — revocation/retirement nullifies mass-destruction evidence exactly when incident response matters; artifact ${artifact.batch_id} convicting ${artifact.entries.length} entries REFUSED, operator attention required` };
+  const nonActive = keyMatches.find((k) => k.status !== 'active');
+  if (nonActive) {
+    return { admitted: false, reason: `TRUST CONFLICT: device ${artifact.device_id} key status ${nonActive.status} — revocation/retirement nullifies mass-destruction evidence exactly when incident response matters; artifact ${artifact.batch_id} convicting ${artifact.entries.length} entries REFUSED, operator attention required` };
   }
   return { admitted: true, reason: 'pinned active signer' };
 }

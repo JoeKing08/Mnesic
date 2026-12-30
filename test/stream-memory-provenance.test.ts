@@ -4,12 +4,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { LocalOfflineEngine } from '../src/profile/local-offline/txn-engine.js';
+import { Orchestrator } from '../src/profile/local-offline/orchestration.js';
+import { pinTrustedDeviceKey } from '../src/profile/local-offline/crypto-keys.js';
 import { memoryRegistry } from '../src/memory/schema.js';
 import { MemoryBank } from '../src/memory/bank.js';
 import { createMemoryMcpHandler } from '../src/memory/mcp-server.js';
 import { StreamStore } from '../src/memory/stream-store.js';
 import { relocateLedgerPath, relocateMemory, resumeRelocations } from '../src/memory/relocate.js';
 import { initRemoteChannel, loadRemoteChannel } from '../src/memory/delegate-init.js';
+import { recordGenesisCeremony } from '../src/memory/activation.js';
+import { memoryAfterCycleFactory } from '../src/memory/after-cycle.js';
 import {
   appendProvenanceRecord,
   exportProvenanceSyncTuples,
@@ -337,5 +341,93 @@ describe('bidirectional stream-memory provenance (#4)', () => {
     const resumed = resumeRelocations(engine);
     assert.equal(resumed.failed.length, 0, `expected zero failed resumes, got ${JSON.stringify(resumed.failed)}`);
     assert.equal(resumed.resumed, 1);
+  });
+
+  it('replicates per-space provenance-mirror snapshots cleanly over Orchestrator without ENOENT or private-space leakage', () => {
+    const hA = tmpHome();
+    const hB = tmpHome();
+    try {
+      const engA = new LocalOfflineEngine({ homeDir: hA, registry: memoryRegistry() });
+      const engB = new LocalOfflineEngine({ homeDir: hB, registry: memoryRegistry() });
+      const bankSharedA = new MemoryBank(engA, { spaceId: 'bank' });
+      const bankPrivateA = new MemoryBank(engA, { spaceId: 'private-vault' });
+      const bankSharedB = new MemoryBank(engB, { spaceId: 'bank' });
+
+      const sharedMem = bankSharedA.write({ content: 'shared provenance memory', category: 'project', importance: 600 });
+      const privateMem = bankPrivateA.write({ content: 'private unshared provenance memory', category: 'project', importance: 600 });
+
+      const beacon = 'mns-sid-' + 'd'.repeat(32);
+      appendProvenanceRecord(
+        hA,
+        {
+          origin: 'direct_write',
+          beacon,
+          space: 'bank',
+          born_ids: [sharedMem.memory_id],
+          updated_ids: [],
+          source_entry_ids: ['se-shared-1'],
+        },
+        { compactThreshold: 1 },
+      );
+      appendProvenanceRecord(
+        hA,
+        {
+          origin: 'direct_write',
+          beacon,
+          space: 'private-vault',
+          born_ids: [privateMem.memory_id],
+          updated_ids: [],
+          source_entry_ids: ['se-private-1'],
+        },
+        { compactThreshold: 1 },
+      );
+
+      const idA = engA.identity.device_id;
+      const idB = engB.identity.device_id;
+      fs.writeFileSync(
+        path.join(hA, 'federation.json'),
+        JSON.stringify({ peers: [{ peer_device_id: idB, egress_dir: path.join(hB, 'federation-ingress', idA), banks: ['bank'] }] }, null, 2),
+      );
+      fs.writeFileSync(
+        path.join(hB, 'federation.json'),
+        JSON.stringify({ peers: [{ peer_device_id: idA, egress_dir: path.join(hA, 'federation-ingress', idB), banks: ['bank'] }] }, null, 2),
+      );
+      pinTrustedDeviceKey(hB, {
+        device_id: idA,
+        namespace_id: 'memory',
+        space_id: 'bank',
+        public_key_spki_b64: engA.identity.public_key_spki_b64,
+        status: 'active',
+      } as never);
+      pinTrustedDeviceKey(hA, {
+        device_id: idB,
+        namespace_id: 'memory',
+        space_id: 'bank',
+        public_key_spki_b64: engB.identity.public_key_spki_b64,
+        status: 'active',
+      } as never);
+      recordGenesisCeremony(hA, { consent_only: true } as never);
+      recordGenesisCeremony(hB, { consent_only: true } as never);
+
+      for (let i = 0; i < 6; i += 1) {
+        const resA = new Orchestrator(hA).runCycle();
+        assert.deepEqual(resA.errors, [], 'Orchestrator cycle on A must not hit ENOENT on stream-provenance.jsonl');
+        const resB = new Orchestrator(hB).runCycle();
+        assert.deepEqual(resB.errors, [], 'Orchestrator cycle on B must have zero errors');
+      }
+
+      const afterB = memoryAfterCycleFactory(hB, () => ({ engine: engB, bank: bankSharedB }));
+      afterB();
+
+      const sharedOnB = lookupByMemory(hB, ['bank'], sharedMem.memory_id);
+      assert.ok(sharedOnB.born_from, 'shared bank provenance must replicate and import onto peer B');
+      assert.equal(sharedOnB.born_from.beacon, beacon);
+
+      const privateOnB = lookupByMemory(hB, ['bank', 'private-vault'], privateMem.memory_id);
+      assert.equal(privateOnB.born_from, null, 'unrouted private-vault provenance must never replicate or leak to peer B');
+    } finally {
+      fs.rmSync(hA, { recursive: true, force: true });
+      fs.rmSync(hB, { recursive: true, force: true });
+    }
   });
 });

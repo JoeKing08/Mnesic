@@ -286,6 +286,20 @@ describe('mns-relay reverse MCP tunnel (#5)', () => {
         });
         let upgraded = false;
         let rx = Buffer.alloc(0);
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          sock.destroy();
+          reject(new Error('timeout waiting for 1002 close frame'));
+        }, 2000);
+        const done = (code: number) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          sock.destroy();
+          resolve(code);
+        };
         sock.on('data', (chunk) => {
           rx = Buffer.concat([rx, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
           if (!upgraded) {
@@ -306,16 +320,25 @@ describe('mns-relay reverse MCP tunnel (#5)', () => {
               if (len >= 126) break;
               if (rx.length - off < 2 + len) break;
               if (op === 0x8 && len >= 2) {
-                resolve(rx.readUInt16BE(off + 2));
-                sock.destroy();
+                done(rx.readUInt16BE(off + 2));
                 return;
               }
               off += 2 + len;
             }
           }
         });
-        sock.on('error', reject);
-        setTimeout(() => { sock.destroy(); reject(new Error('timeout waiting for 1002 close frame')); }, 2000);
+        sock.on('error', (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        });
+        sock.on('close', () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error('socket closed before 1002 close frame'));
+        });
       });
       assert.equal(closeCode, 1002);
 
@@ -323,6 +346,7 @@ describe('mns-relay reverse MCP tunnel (#5)', () => {
       let got429 = false;
       for (let i = 0; i < 15; i += 1) {
         const statusLine = await new Promise<string>((resolve, reject) => {
+          let settled = false;
           const sock = net.createConnection({ host: '127.0.0.1', port }, () => {
             const wsKey = crypto.randomBytes(16).toString('base64');
             sock.write(
@@ -335,14 +359,24 @@ describe('mns-relay reverse MCP tunnel (#5)', () => {
             );
           });
           let head = '';
+          const finish = (val: string) => {
+            if (settled) return;
+            settled = true;
+            sock.destroy();
+            resolve(val);
+          };
           sock.on('data', (c) => {
             head += c.toString('utf8');
             if (head.includes('\r\n')) {
-              sock.destroy();
-              resolve(head.split('\r\n')[0]!);
+              finish(head.split('\r\n')[0]!);
             }
           });
-          sock.on('error', reject);
+          sock.on('close', () => finish(head.split('\r\n')[0] ?? ''));
+          sock.on('error', (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err);
+          });
         });
         if (statusLine.includes('429')) {
           got429 = true;
@@ -368,5 +402,108 @@ describe('mns-relay reverse MCP tunnel (#5)', () => {
       bodyText: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
     });
     assert.equal(protoResp.status, 401);
+  });
+
+  it('xiaob-r2: supports tunnel:ping/pong keepalive, syncs epoch on epoch_stale, and round-trips provenance sync tuples', async () => {
+    const homeA = tmpHome();
+    const homeB = tmpHome();
+    initRemoteChannel(homeA, 'ka-edge', { egress: 'standard' });
+    const dispatcher = createMcpHttpDispatcher(homeA, { 'ka-edge': 'tok_ka_edge_1234567890' });
+    const routeId = crypto.randomBytes(18).toString('hex');
+    const tunnelSrv = startRelayTunnelServer({
+      port: 0,
+      host: '127.0.0.1',
+      allow_insecure_plaintext: true,
+      devices: { 'dev-ka': 'relay-tok-ka' },
+      tunnel_routes: { [routeId]: 'dev-ka' },
+      heartbeat_interval_ms: 60_000,
+    }, { log: () => {} });
+
+    if (!tunnelSrv.server.listening) {
+      await new Promise<void>((r) => tunnelSrv.server.once('listening', () => r()));
+    }
+    const addr = tunnelSrv.server.address() as net.AddressInfo;
+    const client1 = new RelayTunnelClient({
+      relayTunnelUrl: `ws://127.0.0.1:${addr.port}/tunnel/connect`,
+      deviceId: 'dev-ka',
+      relayToken: 'relay-tok-ka',
+      dispatcher,
+      initialEpoch: 5,
+      keepaliveIntervalMs: 30,
+    });
+    const client2 = new RelayTunnelClient({
+      relayTunnelUrl: `ws://127.0.0.1:${addr.port}/tunnel/connect`,
+      deviceId: 'dev-ka',
+      relayToken: 'relay-tok-ka',
+      dispatcher,
+      initialEpoch: 2,
+    });
+
+    try {
+      await client1.connect();
+      assert.equal(client1.currentState, 'READY');
+      // Let at least 2 tunnel:ping -> tunnel:pong cycles fire cleanly
+      await new Promise((r) => setTimeout(r, 90));
+      assert.equal(client1.currentState, 'READY');
+
+      // Stale client2 (epoch 2 <= 5) is refused with epoch_stale and learns currentEpoch=5
+      await assert.rejects(() => client2.connect(), /epoch_stale/);
+      assert.equal(client2.currentEpoch, 5, 'epoch_stale must sync client epoch to server current_epoch');
+
+      // Reconnecting with synced epoch + 1 takes over cleanly
+      await client2.connect(client2.currentEpoch + 1);
+      assert.equal(client2.currentState, 'READY');
+      assert.equal(client2.currentEpoch, 6);
+
+      // Provenance sync tuples round-trip idempotently without leaking local paths
+      const { appendProvenanceRecord, exportProvenanceSyncTuples, importProvenanceSyncTuples } = await import('../src/memory/provenance-index.js');
+      appendProvenanceRecord(homeA, {
+        at: new Date().toISOString(),
+        origin: 'distill',
+        beacon: 'mns-sid-0123456789abcdef0123456789abcdef',
+        space: 'bank',
+        born_ids: ['mem_prov_001'],
+        updated_ids: [],
+        source_entry_ids: ['se_001'],
+      });
+      const tuples = exportProvenanceSyncTuples(homeA, ['bank']);
+      assert.equal(tuples.length, 1);
+      assert.equal(JSON.stringify(tuples).includes(homeA), false, 'sync tuples must carry zero local paths');
+      const imp1 = importProvenanceSyncTuples(homeB, tuples);
+      assert.deepEqual(imp1, { imported: 1, skipped: 0 });
+      const imp2 = importProvenanceSyncTuples(homeB, tuples);
+      assert.deepEqual(imp2, { imported: 0, skipped: 1 });
+
+      // Malformed / oversized provenance tuples are skipped cleanly
+      const badImp = importProvenanceSyncTuples(homeB, [
+        { space: '   ', memory_id: 'm1', beacon: 'b1', entry_id: 'e1', origin: 'distill', at: '2026-01-01T00:00:00Z', kind: 'born' },
+        { space: 'bank', memory_id: 'm2', beacon: 'b1', entry_id: 'e1', origin: 'distill', at: '2026-01-01T00:00:00Z', kind: 'bogus' as 'born' },
+        { space: 'bank', memory_id: 'x'.repeat(200), beacon: 'b1', entry_id: 'e1', origin: 'distill', at: '2026-01-01T00:00:00Z', kind: 'born' },
+      ]);
+      assert.deepEqual(badImp, { imported: 0, skipped: 3 });
+
+      // MobileNodeController auto-recovers from epoch_stale on restart (initial epoch=1 vs active epoch=6)
+      const { MobileNodeController } = await import('../src/memory/mobile-runtime.js');
+      const mobile = new MobileNodeController({
+        homeDir: homeA,
+        deviceId: 'dev-ka',
+        mcpTokens: { 'ka-edge': 'tok_ka_edge_1234567890' },
+        relayTunnelUrl: `ws://127.0.0.1:${addr.port}/tunnel/connect`,
+        relayToken: 'relay-tok-ka',
+        keepaliveIntervalMs: 30,
+        log: () => {},
+      });
+      try {
+        const st = await mobile.start({ enableTunnel: true });
+        assert.equal(st.tunnelState, 'READY');
+        assert.equal(st.tunnelEpoch, 7, 'MobileNodeController must auto-bump past active server epoch 6 to 7');
+      } finally {
+        await mobile.stop();
+      }
+    } finally {
+      client1.close();
+      client2.close();
+      await tunnelSrv.close();
+    }
   });
 });

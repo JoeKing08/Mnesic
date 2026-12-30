@@ -99,8 +99,8 @@ export function buildExtractionPrompt(
     'NEVER extract AI-only proposals that lack explicit human ratification, and NEVER cherry-pick a positive substring from a negated clause (e.g. do not quote "Option A" from "not Option A").',
   ];
   const schemaLine = requireAnchor
-    ? 'Return STRICT JSON array only, no prose: [{"action":"add|update|close","target_id":"(update/close only)","content":"...","category":"...","importance":0-1000,"tags":["..."],"entities":["..."],"evidence_mode":"direct|proposal_ratification","evidence_event_id":"...","proposal_event_id":"(proposal_ratification only)","human_quote":"(direct only)","ai_proposal_quote":"(proposal_ratification only)","human_ratification_quote":"(proposal_ratification only)"}]'
-    : 'Return STRICT JSON array only, no prose: [{"action":"add|update|close","target_id":"(update/close only)","content":"...","category":"...","importance":0-1000,"tags":["..."],"entities":["..."]}]';
+    ? 'Return STRICT JSON array only, no prose: [{"action":"add|update|close","target_id":"(update/close only)","content":"...","category":"...","slug":"(playbook only)","when_to_use":"(playbook only)","importance":0-1000,"tags":["..."],"entities":["..."],"evidence_mode":"direct|proposal_ratification","evidence_event_id":"...","proposal_event_id":"(proposal_ratification only)","human_quote":"(direct only)","ai_proposal_quote":"(proposal_ratification only)","human_ratification_quote":"(proposal_ratification only)"}]'
+    : 'Return STRICT JSON array only, no prose: [{"action":"add|update|close","target_id":"(update/close only)","content":"...","category":"...","slug":"(playbook only)","when_to_use":"(playbook only)","importance":0-1000,"tags":["..."],"entities":["..."]}]';
   return [
     'You are a memory extraction filter. Read the conversation transcript below and extract',
     'ONLY facts worth persisting long-term about the user or their projects: durable preferences,',
@@ -327,9 +327,22 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
   // precision-tolerant retrieval: the extraction LLM judges relevance itself, so the context
   // net casts wider than recall injection would (lower minScore, larger topK) — missing a
   // related memory here means a blind duplicate or an unclosed stale fact upstream.
-  const contextMemories = rankForInput(bank.scan({}), capped, { topK: 8, minScore: 0.02 })
+  const allScannedForCtx = bank.scan({});
+  const contextMemories = rankForInput(allScannedForCtx, capped, { topK: 8, minScore: 0.02 })
     .filter((hit) => hit.entry.content)
     .map((hit) => ({ memory_id: hit.entry.memory_id, content: (hit.entry.content as string).slice(0, 200) }));
+  // Also include up to 4 active playbooks (rankForInput excludes category==='playbook') so the
+  // distiller can update/close existing playbooks instead of minting duplicates.
+  const seenCtxIds = new Set(contextMemories.map((m) => m.memory_id));
+  for (const pb of allScannedForCtx) {
+    if (pb.category !== PLAYBOOK_CATEGORY || !pb.content || seenCtxIds.has(pb.memory_id)) continue;
+    if ((pb as { undecryptable?: boolean }).undecryptable) continue;
+    const dec = decodePlaybookEnvelope(pb.content);
+    const label = `[playbook slug=${dec.slug ?? pb.memory_id} when_to_use=${dec.when_to_use}] ${dec.body}`;
+    contextMemories.push({ memory_id: pb.memory_id, content: label.slice(0, 200) });
+    seenCtxIds.add(pb.memory_id);
+    if (contextMemories.length >= 12) break;
+  }
   const { status, candidates: rawCandidates } = options.extractor
     ? await options.extractor(capped, contextMemories)
     : await callExtractionEndpoint(capped, contextMemories, { requireEvidenceAnchor: options.requireEvidenceAnchor });
@@ -397,10 +410,11 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
   let candidateIndex = 0;
   for (const c of candidates) {
     candidateIndex += 1;
-    if (typeof c.content === 'string' && c.content.length > 0) {
-      const secretHits = secretScan.scanForSecrets(c.content);
+    const secretTexts = [c.content, c.when_to_use].filter((s): s is string => typeof s === 'string' && s.length > 0);
+    if (secretTexts.length > 0) {
+      const secretHits = [...new Set(secretTexts.flatMap((s) => secretScan.scanForSecrets(s)))];
       if (secretHits.length > 0) {
-        result.rejected.push({ content: c.content.slice(0, 60), reason: `secret-pattern carrier (${secretHits.join('/')}) — memory content is encrypted beyond the redactor's reach, so secrets never enter the store through ANY path` });
+        result.rejected.push({ content: (c.content || c.when_to_use || '').slice(0, 60), reason: `secret-pattern carrier (${secretHits.join('/')}) — memory content is encrypted beyond the redactor's reach, so secrets never enter the store through ANY path` });
         continue;
       }
     }
@@ -499,6 +513,8 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
         .find(
           (e) =>
             e.category === PLAYBOOK_CATEGORY &&
+            typeof e.content === 'string' &&
+            e.trust_tier !== 'revoked_untrusted' &&
             !e.superseded &&
             !(e as { forgotten?: boolean }).forgotten &&
             decodePlaybookEnvelope(e.content).slug === c.slug,
@@ -552,6 +568,13 @@ export async function distillTranscript(bank: MemoryBank, transcript: string, op
           ? Math.max(0, Math.min(Math.round(c.importance), importanceCap))
           : Math.min(400, importanceCap);
         if (dup.importance > 500 || !mutationAllowedByChannel(dupTier, dupChannelClass)) {
+          if (c.category === PLAYBOOK_CATEGORY && dup.category === PLAYBOOK_CATEGORY && !mutationAllowedByChannel(dupTier, dupChannelClass)) {
+            result.rejected.push({
+              content: c.content.slice(0, 60),
+              reason: `playbook dup-coexist refused — remote-channel extraction cannot shadow owner-tier playbook '${c.slug ?? dup.memory_id}'`,
+            });
+            continue;
+          }
           if (result.written.length >= ADD_VOLUME_CAP) {
             result.rejected.push({ content: c.content.slice(0, 60), reason: `add volume cap ${ADD_VOLUME_CAP}/session exceeded (dup-coexist) — overflow held for human review` });
             continue;

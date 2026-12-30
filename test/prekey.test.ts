@@ -327,3 +327,23 @@ test('xiaob-r5-audit: publishBundle survives a corrupt private key file and load
     fs.rmSync(h, { recursive: true, force: true });
   }
 });
+
+test('xiaob-s2-r3-audit: loadConsumed and bundleSeenBefore fail closed on non-ENOENT errors (EISDIR)', () => {
+  const h = mkHome('mns-pk-s2r3-');
+  try {
+    fs.mkdirSync(path.join(h, 'prekey-store', 'consumed.jsonl'), { recursive: true });
+    assert.throws(
+      () => arbitrateConsumption(h, 'a'.repeat(32), 'mem-1'),
+      /EISDIR|EPERM|EACCES/i,
+      'unreadable consumed.jsonl must fail closed instead of allowing prekey replay',
+    );
+    fs.mkdirSync(path.join(h, 'prekey-store', 'bundles-seen.jsonl'), { recursive: true });
+    assert.throws(
+      () => bundleSeenBefore(h, 'peer-a'),
+      /EISDIR|EPERM|EACCES/i,
+      'unreadable bundles-seen.jsonl must fail closed instead of downgrading forward-secrecy ratchet',
+    );
+  } finally {
+    fs.rmSync(h, { recursive: true, force: true });
+  }
+});

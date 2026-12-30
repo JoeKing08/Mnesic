@@ -112,3 +112,34 @@ test('xiaob-r8-audit: assertOutboundEgressSafe blocks malformed blobs with Egres
   assert.equal(out.redactedCount >= 1, true);
   assert.equal(out.sanitized.includes('CUSTOM_SECRET_TOKEN_R8'), false);
 });
+
+test('xiaoc-s2-r3-audit: secrets straddling 1024-char chunk boundary never leak trailing tail in plaintext', () => {
+  const redactor = new SlidingWindowRedactor();
+  const pad = 'x'.repeat(994) + ' ';
+  const bearerTail = 'TAIL_SECRET_LEAK_MARKER_99999999999999999999';
+  const bearerText = `${pad}Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA${bearerTail} end`;
+  const r1 = redactor.sanitizeText(bearerText);
+  assert.equal(r1.sanitized.includes(bearerTail), false, `bearer tail leaked across chunk seam: ${r1.sanitized.slice(980)}`);
+  assert.equal(r1.sanitized.includes('[REDACTED:bearer_token]'), true);
+
+  const kvTail = 'KV_TAIL_SECRET_MARKER_88888888888888';
+  const kvText = `${pad}db_password=AAAAAAAAAAAA${kvTail} end`;
+  const r2 = redactor.sanitizeText(kvText);
+  assert.equal(r2.sanitized.includes(kvTail), false, `kv_secret tail leaked across chunk seam: ${r2.sanitized.slice(980)}`);
+
+  const skTail = 'SK_TAIL_LEAK_77777777777777777777';
+  const r3 = redactor.sanitizeStreamChunks([`${pad}sk-proj-1234567890abcdef`, `${skTail} done`], 256);
+  assert.equal(r3.sanitized.includes(skTail), false, `openai_like_key tail leaked across stream chunks`);
+});
+
+test('xiaob-s2-r3-audit: >64KB deferred secret at offset 0 still flushes redacted and respects 64KB buffer cap', () => {
+  const redactor = new SlidingWindowRedactor();
+  // Stream 80KB of an unspaced Bearer secret starting at offset 0
+  const chunks: string[] = ['Bearer ' + 'A'.repeat(1017)];
+  for (let i = 0; i < 79; i++) chunks.push('A'.repeat(1024));
+  chunks.push(' tail');
+  const out = redactor.sanitizeStreamChunks(chunks, 256);
+  assert.equal(out.redactedCount >= 1, true);
+  assert.equal(out.sanitized.includes('Bearer AAAAAAAAAA'), false, 'raw >64KB secret prefix must not leak unredacted');
+  assert.equal(out.sanitized.includes('[REDACTED:bearer_token]'), true);
+});

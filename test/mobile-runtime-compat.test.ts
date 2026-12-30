@@ -220,4 +220,110 @@ describe('mobile runtime compatibility & Tier-2 node controller (#5)', () => {
     assert.equal(controller.getStatus().tunnelEnabled, false);
     await controller.stop();
   });
+
+  it('prints aligned CF Worker secret names/URLs in print-setup and hot-reloads MobileNodeController config via update_config IPC', async () => {
+    const home = tmpDir('mns-tunnel-setup-hot-');
+    const identity = loadOrCreateDeviceIdentity(home);
+    initRemoteChannel(home, 'mobile-edge', { egress: 'standard' });
+
+    const logged: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => {
+      logged.push(args.map((a) => String(a)).join(' '));
+    };
+    try {
+      const code = await runTunnelCli([
+        'print-setup',
+        '--home', home,
+        '--worker-url', 'https://mns-edge.example.workers.dev',
+        '--token', 'rly_fixed_secret_123',
+        '--label', 'mobile-edge',
+      ]);
+      assert.equal(code, 0);
+    } finally {
+      console.log = origLog;
+    }
+
+    const setup = JSON.parse(logged.join('\n')) as {
+      device_id: string;
+      wrangler_secrets: Record<string, string>;
+      connector_url: string;
+      connector_bearer_token: string;
+      capability_url: string;
+    };
+    assert.equal(setup.device_id, identity.device_id);
+    assert.ok(setup.wrangler_secrets.MNS_DEVICES_JSON, 'must emit MNS_DEVICES_JSON matching worker.js');
+    assert.ok(setup.wrangler_secrets.MNS_DEVICE_PUBKEYS_JSON, 'must emit MNS_DEVICE_PUBKEYS_JSON matching worker.js');
+    assert.ok(setup.wrangler_secrets.MNS_TUNNEL_ROUTES_JSON, 'must emit MNS_TUNNEL_ROUTES_JSON matching worker.js');
+    assert.match(setup.connector_url, /^https:\/\/mns-edge\.example\.workers\.dev\/mcp\/[0-9a-f]{32}$/);
+    assert.equal(setup.capability_url, `${setup.connector_url}/mobile-edge/${setup.connector_bearer_token}`);
+
+    // Hot config reload on live MobileNodeController over tunnel
+    const tok1 = 'mns_tok_v1_' + crypto.randomBytes(12).toString('hex');
+    const tok2 = 'mns_tok_v2_' + crypto.randomBytes(12).toString('hex');
+    const routeId = crypto.randomBytes(16).toString('hex');
+    const relayToken = 'rly_' + crypto.randomBytes(12).toString('hex');
+    const tunnelSrv = startRelayTunnelServer(
+      {
+        port: 0,
+        host: '127.0.0.1',
+        allow_insecure_plaintext: true,
+        devices: { [identity.device_id]: relayToken },
+        device_pubkeys: { [identity.device_id]: identity.public_key_spki_b64 },
+        tunnel_routes: { [routeId]: identity.device_id },
+      },
+      { log: () => {} },
+    );
+    await new Promise<void>((resolve) => {
+      if (tunnelSrv.server.listening) resolve();
+      else tunnelSrv.server.once('listening', () => resolve());
+    });
+    const port = (tunnelSrv.server.address() as AddressInfo).port;
+    const baseHttp = `http://127.0.0.1:${port}`;
+    const wsUrl = `ws://127.0.0.1:${port}/tunnel/connect`;
+
+    const controller = new MobileNodeController({
+      homeDir: home,
+      deviceId: identity.device_id,
+      mcpTokens: { 'mobile-edge': tok1 },
+      relayTunnelUrl: wsUrl,
+      relayToken,
+      privateKeyPkcs8B64: identity.private_key_pkcs8_b64,
+    });
+    const handleIpc = createMobileIpcHandler(controller);
+    try {
+      await handleIpc(JSON.stringify({ id: 's1', cmd: 'start', enableTunnel: true }));
+      const resOldOk = await fetch(`${baseHttp}/mcp/${routeId}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tok1}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+      assert.equal(resOldOk.status, 200);
+
+      // Hot-update mcpTokens without restarting process
+      const upd = await handleIpc(JSON.stringify({
+        id: 'u1',
+        cmd: 'update_config',
+        patch: { mcpTokens: { 'mobile-edge': tok2 } },
+      }));
+      assert.equal(upd.ok, true);
+
+      const resOldRevoked = await fetch(`${baseHttp}/mcp/${routeId}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tok1}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+      });
+      assert.equal(resOldRevoked.status, 401, 'old token must stop working immediately after update_config');
+
+      const resNewOk = await fetch(`${baseHttp}/mcp/${routeId}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tok2}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }),
+      });
+      assert.equal(resNewOk.status, 200, 'new token must work live without controller restart');
+    } finally {
+      await controller.stop();
+      await tunnelSrv.close();
+    }
+  });
 });

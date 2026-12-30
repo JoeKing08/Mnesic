@@ -53,6 +53,9 @@ export class SessionRegistry {
     if (!/^[A-Za-z0-9._-]{1,128}$/.test(processKey) || processKey.includes('..')) {
       throw new Error(`SessionRegistry: invalid processKey '${processKey}'`);
     }
+    if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+      throw new Error(`SessionRegistry: ttlMs must be a positive finite number (got ${String(ttlMs)})`);
+    }
     this.processKey = processKey;
     this.ttlMs = ttlMs;
     this.dir = homeDir ? path.join(homeDir, 'session-registry') : null;
@@ -87,9 +90,17 @@ export class SessionRegistry {
         const raw = lines[i];
         if (!raw.trim()) continue;
         try {
-          const parsed = JSON.parse(raw) as RegistryLine;
-          if (typeof parsed.token === 'string' && typeof parsed.at === 'number' && typeof parsed.op === 'string') {
-            out.push(parsed);
+          const parsed: unknown = JSON.parse(raw);
+          if (
+            parsed &&
+            typeof parsed === 'object' &&
+            !Array.isArray(parsed) &&
+            typeof (parsed as RegistryLine).token === 'string' &&
+            typeof (parsed as RegistryLine).at === 'number' &&
+            Number.isFinite((parsed as RegistryLine).at) &&
+            typeof (parsed as RegistryLine).op === 'string'
+          ) {
+            out.push(parsed as RegistryLine);
           }
         } catch {
           // torn-tail/malformed — append-only artifacts never edit history, just skip

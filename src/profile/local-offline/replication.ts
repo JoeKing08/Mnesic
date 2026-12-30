@@ -197,7 +197,9 @@ export function classifyArtifact(relPath: string): { kind: ArtifactKind; born_se
   if (/^stream-forget\/.+\.json$/.test(relPath)) return { kind: 'stream_forget', born_sealed: true };
   // round-18 self-attack repair: the provenance ledger must replicate — attribution that
   // dies at the device boundary is the round-4 genus all over (federation face forgotten
-  // in the repair). Audit data, never urgent.
+  // in the repair). Per-space immutable snapshots under provenance-mirror/ preserve
+  // S35 per-(bank,peer) closed-set routing and survive home-ledger compaction/relocate.
+  if (/^provenance-mirror\/.+\.json$/.test(relPath)) return { kind: 'stream_provenance', born_sealed: true };
   if (/^stream-provenance\.jsonl$/.test(relPath)) return { kind: 'stream_provenance', born_sealed: false };
   return null;
 }
@@ -236,6 +238,148 @@ export function mirrorTrustEvidence(homeDir: string, spaceRootDir: string): numb
   };
   walk(srcRoot);
   return mirrored;
+}
+
+const MAX_PROVENANCE_MIRROR_READ_BYTES = 16 * 1024 * 1024;
+const MAX_PROVENANCE_MIRROR_FANOUT = 64;
+const MAX_PROVENANCE_MIRROR_TUPLES = 10_000;
+
+/**
+ * Mirrors opaque provenance tuples belonging strictly to `spaceId` from
+ * `<homeDir>/stream-provenance.jsonl` into `<spaceRootDir>/provenance-mirror/prov-<hash>.json`.
+ *
+ * Content-addressed & immutable (`born_sealed: true`):
+ *  - Enforces S35 per-(bank, peer) closed-set isolation (peers never receive
+ *    provenance for unshared private spaces).
+ *  - Survives atomic compaction and `rebindProvenanceSpace` rewrites of the home
+ *    ledger without breaking byte-offset replication waterlines.
+ *  - Bounds disk read size and Cartesian fan-out per record.
+ */
+export function mirrorSpaceProvenance(homeDir: string, spaceRootDir: string, spaceId: string): number {
+  const srcPath = path.join(homeDir, 'stream-provenance.jsonl');
+  const mirrorDir = path.join(spaceRootDir, 'provenance-mirror');
+  if (!fs.existsSync(srcPath)) return 0;
+
+  let raw = '';
+  try {
+    const st = fs.statSync(srcPath);
+    if (st.size <= 0) return 0;
+    if (st.size <= MAX_PROVENANCE_MIRROR_READ_BYTES) {
+      raw = fs.readFileSync(srcPath, 'utf8');
+    } else {
+      const fd = fs.openSync(srcPath, 'r');
+      try {
+        const buf = Buffer.alloc(MAX_PROVENANCE_MIRROR_READ_BYTES);
+        const start = st.size - MAX_PROVENANCE_MIRROR_READ_BYTES;
+        const got = fs.readSync(fd, buf, 0, buf.length, start);
+        const slice = buf.subarray(0, Math.max(0, got)).toString('utf8');
+        const nl = slice.indexOf('\n');
+        raw = nl >= 0 ? slice.slice(nl + 1) : '';
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+  } catch {
+    return 0;
+  }
+
+  const validOrigins = new Set(['distill', 'direct_write', 'direct_update', 'projection']);
+  const seen = new Set<string>();
+  const tuples: Array<{
+    space: string;
+    memory_id: string;
+    beacon: string;
+    entry_id: string;
+    origin: string;
+    at: string;
+    kind: 'born' | 'updated';
+  }> = [];
+
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let obj: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      obj = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const recSpace = typeof obj.space === 'string' && obj.space.trim().length > 0 ? obj.space.trim() : 'bank';
+    if (recSpace !== spaceId) continue;
+    const origin = typeof obj.origin === 'string' && validOrigins.has(obj.origin) ? obj.origin : 'distill';
+    const at = typeof obj.at === 'string' && obj.at.length > 0 && obj.at.length <= 64 ? obj.at : new Date(0).toISOString();
+    const beacon = typeof obj.beacon === 'string' && obj.beacon.length <= 128 ? obj.beacon : '';
+    const rawBorn = Array.isArray(obj.born_ids) ? obj.born_ids : (Array.isArray(obj.memory_ids) ? obj.memory_ids : []);
+    const rawUpdated = Array.isArray(obj.updated_ids) ? obj.updated_ids : [];
+    const rawSources = Array.isArray(obj.source_entry_ids) ? obj.source_entry_ids : [];
+    const bornIds = rawBorn.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 128).slice(0, MAX_PROVENANCE_MIRROR_FANOUT);
+    const updatedIds = rawUpdated.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 128).slice(0, MAX_PROVENANCE_MIRROR_FANOUT);
+    const sourceIds = rawSources.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 128).slice(0, MAX_PROVENANCE_MIRROR_FANOUT);
+    const entryIds = sourceIds.length > 0 ? sourceIds : [''];
+
+    for (const mid of bornIds) {
+      for (const eid of entryIds) {
+        const k = `${spaceId}:born:${mid}:${beacon}:${eid}:${origin}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        tuples.push({ space: spaceId, memory_id: mid, beacon, entry_id: eid, origin, at, kind: 'born' });
+      }
+    }
+    for (const mid of updatedIds) {
+      for (const eid of entryIds) {
+        const k = `${spaceId}:updated:${mid}:${beacon}:${eid}:${origin}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        tuples.push({ space: spaceId, memory_id: mid, beacon, entry_id: eid, origin, at, kind: 'updated' });
+      }
+    }
+  }
+
+  const boundedTuples = tuples.length > MAX_PROVENANCE_MIRROR_TUPLES
+    ? tuples.slice(tuples.length - MAX_PROVENANCE_MIRROR_TUPLES)
+    : tuples;
+
+  if (boundedTuples.length === 0) {
+    try {
+      if (fs.existsSync(mirrorDir)) {
+        for (const f of fs.readdirSync(mirrorDir)) {
+          if (f.startsWith('prov-') && f.endsWith('.json')) {
+            fs.rmSync(path.join(mirrorDir, f), { force: true });
+          }
+        }
+      }
+    } catch { /* best-effort mirror cleanup */ }
+    return 0;
+  }
+
+  const bodyBuf = Buffer.from(
+    JSON.stringify({ schema: 'mnesic.provenance-sync.1', space: spaceId, tuples: boundedTuples }),
+    'utf8',
+  );
+  const hash24 = sha256HexBytes(bodyBuf).slice(0, 24);
+  const targetName = `prov-${hash24}.json`;
+  const dst = path.join(mirrorDir, targetName);
+  if (fs.existsSync(dst)) return 0;
+
+  fs.mkdirSync(mirrorDir, { recursive: true, mode: 0o700 });
+  const tmp = path.join(mirrorDir, `.prov-${hash24}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+  try {
+    fs.writeFileSync(tmp, bodyBuf, { mode: 0o600 });
+    fs.renameSync(tmp, dst);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+  try {
+    for (const f of fs.readdirSync(mirrorDir)) {
+      if (f !== targetName && f.startsWith('prov-') && f.endsWith('.json')) {
+        fs.rmSync(path.join(mirrorDir, f), { force: true });
+      }
+    }
+  } catch { /* best-effort old snapshot cleanup */ }
+  return 1;
 }
 
 /**
@@ -777,7 +921,11 @@ export function scanArtifacts(spaceRootDir: string, homeDir?: string): Discovere
     // wave-8 signed v0.3: key-distribution artifacts walk exactly like presence —
     // home-level residence, locally-originated ONLY (arrivals live in rep-inbox and
     // never re-emit; the loop-proofing is the same construction).
-    for (const [dirName, suffix, kind] of [['rewrap', '.json', 'rewrap_request'], ['keywrap', '.wrap.json', 'key_wrap']] as const) {
+    for (const [dirName, suffix, kind] of [
+      ['rewrap', '.json', 'rewrap_request'],
+      ['keywrap', '.wrap.json', 'key_wrap'],
+      ['keywrap', '.bundle.json', 'key_wrap'],
+    ] as const) {
       const root = path.join(homeDir, dirName);
       const walkKd = (dir: string): void => {
         let entries: fs.Dirent[];
@@ -831,7 +979,19 @@ export class ReplicationSender {
     waterlines: ReadonlyMap<string, number>,
     sealedPaths: ReadonlySet<string>,
   ): RepFrame[] {
-    if (this.trustEvidenceHomeDir) mirrorTrustEvidence(this.trustEvidenceHomeDir, this.spaceRootDir);
+    if (this.trustEvidenceHomeDir) {
+      mirrorTrustEvidence(this.trustEvidenceHomeDir, this.spaceRootDir);
+      if (this.spaceId !== 'device-global') {
+        mirrorSpaceProvenance(this.trustEvidenceHomeDir, this.spaceRootDir, this.spaceId);
+      }
+    } else if (
+      this.spaceId !== 'device-global' &&
+      path.basename(path.dirname(this.spaceRootDir)) === 'spaces' &&
+      path.basename(path.resolve(this.spaceRootDir, '..', '..', '..')) === 'namespaces'
+    ) {
+      const inferredHome = path.resolve(this.spaceRootDir, '..', '..', '..', '..');
+      mirrorSpaceProvenance(inferredHome, this.spaceRootDir, this.spaceId);
+    }
     const artifacts = scanArtifacts(this.spaceRootDir, this.trustEvidenceHomeDir);
     const frames: RepFrame[] = [];
     // C2-3 sender-side scheduling (round-2 xiaoc): priority must implement the signed
@@ -849,7 +1009,13 @@ export class ReplicationSender {
       if (art.size <= water && (!art.born_sealed || sealedPaths.has(art.artifact_path))) continue;
       // presence artifacts resolve against homeDir, not the space root — the second
       // walk root scans where heartbeats actually live (wave-5 direction-b)
-      const abs = (art.kind === 'presence_stream' || art.kind === 'ctl_ack' || art.kind === 'key_wrap' || art.kind === 'rewrap_request') && this.trustEvidenceHomeDir
+      const isHomeScopedArt =
+        art.kind === 'presence_stream' ||
+        art.kind === 'ctl_ack' ||
+        art.kind === 'key_wrap' ||
+        art.kind === 'rewrap_request' ||
+        (art.kind === 'stream_provenance' && !art.artifact_path.startsWith('provenance-mirror/'));
+      const abs = isHomeScopedArt && this.trustEvidenceHomeDir
         ? path.join(this.trustEvidenceHomeDir, ...art.artifact_path.split('/'))
         : path.join(this.spaceRootDir, ...art.artifact_path.split('/'));
       const announce: RepAnnounce = {

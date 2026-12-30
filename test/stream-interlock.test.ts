@@ -1433,7 +1433,7 @@ test('R17-L1 (round-17 green): provenance ledger binds products to source entrie
     await new Promise((r) => setTimeout(r, 1200));
     const fp = path.join(home, 'stream-provenance.jsonl');
     assert.ok(fs.existsSync(fp), 'provenance ledger exists after a productive distillation');
-    const lines = fs.readFileSync(fp, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as { memory_ids: string[]; source_entry_ids: string[]; beacon: string });
+    const lines = fs.readFileSync(fp, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as { born_ids?: string[]; updated_ids?: string[]; memory_ids?: string[]; source_entry_ids: string[]; beacon: string });
     const binding = lines.find((l) => l.source_entry_ids.length > 0);
     assert.ok(binding, 'a window binding products to source entries exists');
     const { beaconForSession: bfs } = await import('../src/memory/beacons.js');
@@ -1444,7 +1444,8 @@ test('R17-L1 (round-17 green): provenance ledger binds products to source entrie
     const srcEntry = entries.find((e) => binding!.source_entry_ids.includes(e.entry_id));
     assert.ok(srcEntry, 'source entry ids mechanically resolve to real stream entries (forward: memory → verbatim turns)');
     // reverse direction: what did this entry become — same line answers it
-    assert.ok(binding!.memory_ids.length > 0, 'reverse direction answerable: the turns name their products (verbatim turns → memory)');
+    const producedIds = [...(binding!.born_ids ?? []), ...(binding!.updated_ids ?? []), ...(binding!.memory_ids ?? [])];
+    assert.ok(producedIds.length > 0, 'reverse direction answerable: the turns name their products (verbatim turns → memory)');
   } finally {
     delete process.env.MNS_MEMORY_DISTILL_URL;
     sink.close();

@@ -14,6 +14,8 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { openMemoryContext } from './mcp-server.js';
 import { scanAcrossBanks } from './bank.js';
+import { decodePlaybookEnvelope, PLAYBOOK_CATEGORY } from './playbooks.js';
+import { StreamStore } from './stream-store.js';
 import { lookupByMemory, lookupByStream } from './provenance-index.js';
 
 /** single-source escape — every rendered byte of memory content passes through here */
@@ -40,51 +42,86 @@ export function serveMemoryGui(home: string, port = 8720): http.Server {
   const ctx = openMemoryContext(home);
 
   const server = http.createServer((req, res) => {
+    const baseSecHeaders = {
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'cache-control': 'no-store',
+    };
+    const sendPlain = (status: number, text: string, extra?: Record<string, string>) => {
+      res.writeHead(status, {
+        'content-type': 'text/plain; charset=utf-8',
+        ...baseSecHeaders,
+        ...extra,
+      });
+      res.end(text);
+    };
     (async () => {
-      const hostHeader = String(req.headers.host ?? '');
-      if (!/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(hostHeader)) {
-        res.writeHead(403);
-        res.end('forbidden');
+      const hostHeader = String(req.headers.host ?? '').trim();
+      if (!/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(hostHeader)) {
+        sendPlain(403, 'forbidden');
         return;
       }
-      if (req.headers.origin && !/^(https?:\/\/)?(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(req.headers.origin))) {
-        res.writeHead(403);
-        res.end('forbidden');
+      if (req.headers.origin && !/^(https?:\/\/)?(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(String(req.headers.origin).trim())) {
+        sendPlain(403, 'forbidden');
         return;
       }
       if (req.method !== 'GET') {
         // read-only is constructive: write verbs have no route, no handler, no future
-        res.writeHead(404);
-        res.end('not found');
+        sendPlain(404, 'not found');
         return;
       }
-      const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+      let url: URL;
+      try {
+        url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+      } catch {
+        sendPlain(400, 'bad request');
+        return;
+      }
       const segs = url.pathname.split('/');
       const reqToken = segs[1] ?? '';
       const tokA = Buffer.from(token);
       const tokB = Buffer.from(reqToken);
       if (tokA.length !== tokB.length || !crypto.timingSafeEqual(tokA, tokB)) {
-        res.writeHead(404);
-        res.end('not found');
+        sendPlain(404, 'not found');
         return;
       }
       const csp = "default-src 'self'; script-src 'none'; style-src 'unsafe-inline'";
       const html = (body: string) => {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': csp });
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': csp,
+          ...baseSecHeaders,
+        });
         res.end(body);
       };
       const route = url.pathname.slice(token.length + 1) || '/';
       const q = (url.searchParams.get('q') ?? '').toLowerCase();
 
       const entries = scanAcrossBanks(ctx.engine, ctx.scanSpaces, { view: 'projected' }).filter((e) => !e.forgotten && !e.superseded);
-      const filtered = q ? entries.filter((e) => (e.content ?? '').toLowerCase().includes(q) || (e.tags ?? []).join(' ').toLowerCase().includes(q)) : entries;
+      const filtered = q ? entries.filter((e) => {
+        const display = e.category === PLAYBOOK_CATEGORY && e.content
+          ? (() => { const d = decodePlaybookEnvelope(e.content); return `${d.slug ?? ''} ${d.when_to_use} ${d.body}`; })()
+          : (e.content ?? '');
+        return display.toLowerCase().includes(q) || (e.tags ?? []).join(' ').toLowerCase().includes(q);
+      }) : entries;
       filtered.sort((a, b) => (b.importance ?? 0) - (a.importance ?? 0));
+      let cachedStore: StreamStore | null = null;
+      try {
+        cachedStore = new StreamStore(home);
+      } catch {
+        cachedStore = null;
+      }
 
       if (route === '/' || route === '') {
         const rows = filtered.slice(0, 200).map((e) => {
-          const content = (e.content ?? '').replace(/\s+/g, ' ').slice(0, 120);
+          let rawDisplay = e.content ?? '';
+          if (e.category === PLAYBOOK_CATEGORY && rawDisplay) {
+            const dec = decodePlaybookEnvelope(rawDisplay);
+            rawDisplay = `[playbook:${dec.slug ?? e.memory_id}] ${dec.when_to_use || dec.body}`;
+          }
+          const content = rawDisplay.replace(/\s+/g, ' ').slice(0, 120);
           const mid = e.memory_id ?? '';
-          const prov = mid ? lookupByMemory(home, ctx.scanSpaces, mid) : { born_from: null, updated_from: [] };
+          const prov = mid ? lookupByMemory(home, ctx.scanSpaces, mid, { store: cachedStore }) : { born_from: null, updated_from: [] };
           const provLabel = prov.born_from
             ? `${prov.born_from.origin}${prov.updated_from.length > 0 ? ` (+${prov.updated_from.length})` : ''}`
             : prov.updated_from.length > 0
@@ -105,11 +142,13 @@ ${filtered.length > 200 ? `<small>showing first 200 of ${filtered.length}</small
         const mid = (url.searchParams.get('memory_id') ?? '').trim();
         const beacon = (url.searchParams.get('beacon') ?? '').trim();
         const entryId = (url.searchParams.get('entry_id') ?? '').trim();
-        const activeIds = new Set(entries.map((e) => e.memory_id));
-        const statusResolver = (_space: string, id: string): 'active' | 'forgotten' =>
-          activeIds.has(id) ? 'active' : 'forgotten';
+        // Use non-projected scan so compressed/covered originals remain 'active' rather than falsely 'forgotten'.
+        const rawLive = scanAcrossBanks(ctx.engine, ctx.scanSpaces, {}).filter((e) => !e.forgotten && !e.superseded);
+        const activeBySpace = new Set(rawLive.map((e) => `${e.space_id ?? 'bank'}\0${e.memory_id}`));
+        const statusResolver = (space: string, id: string): 'active' | 'forgotten' =>
+          activeBySpace.has(`${space}\0${id}`) ? 'active' : 'forgotten';
         if (mid) {
-          const res = lookupByMemory(home, ctx.scanSpaces, mid);
+          const res = lookupByMemory(home, ctx.scanSpaces, mid, { store: cachedStore });
           const fmtRef = (label: string, r: { origin: string; at: string; beacon: string; space: string; source_entries: readonly { entry_id: string; status: string }[] }) => {
             const beaconLink = r.beacon
               ? `<a href="/${esc(token)}/provenance?beacon=${esc(encodeURIComponent(r.beacon))}">${esc(r.beacon)}</a>`
@@ -144,16 +183,19 @@ ${filtered.length > 200 ? `<small>showing first 200 of ${filtered.length}</small
           return;
         }
       }
-      res.writeHead(404, { 'content-security-policy': csp });
-      res.end('not found');
+      sendPlain(404, 'not found', { 'content-security-policy': csp });
     })().catch((err) => {
+      if (res.headersSent || res.writableEnded) return;
       // hunt-s2 round-3: error reflection without a content-type header leaves the
       // browser free to sniff text/html — a memory-content-carrying error message
       // would render as markup. Pin text/plain: errors are data, never layout.
-      res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end(String((err as Error).message).slice(0, 200));
+      sendPlain(500, String(err instanceof Error ? err.message : err).slice(0, 200));
     });
   });
+
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 35_000;
+  server.keepAliveTimeout = 5_000;
 
   server.listen(port, '127.0.0.1', () => {
     const bound = (server.address() as { port: number }).port;

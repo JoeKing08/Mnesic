@@ -362,3 +362,54 @@ test('xiaoc-r6-audit: cluster rejects NaN expires_at, traversal device_id, weak 
     fs.rmSync(homeB, { recursive: true, force: true });
   }
 });
+
+test('xiaoc-s2-r2-audit: cluster-net rejects non-string filename coercion and fails closed when e2e ratchet is unreadable', async () => {
+  const netMod = await import('node:net');
+  const { startClusterServer } = await import('../src/memory/cluster-net.js');
+  const { loadClusterPeers, handshakeProof } = await import('../src/memory/cluster.js');
+  const homeA = mkHome('s2r2a');
+  const homeB = mkHome('s2r2b');
+  pairTwoHomes(homeA, homeB);
+  const devA = JSON.parse(fs.readFileSync(path.join(homeA, 'device-identity', 'device-key.json'), 'utf8')).device_id as string;
+  const peerAOnB = loadClusterPeers(homeB).peers.find((p) => p.peer_device_id === devA)!;
+  const port = 48700 + Math.floor(Math.random() * 100);
+  const server = startClusterServer(homeB, port);
+  await new Promise<void>((r) => server.once('listening', () => r()));
+
+  const sendRaw = (hdr: Record<string, unknown>, payload: Buffer) => new Promise<void>((resolve) => {
+    const h = Buffer.from(JSON.stringify(hdr), 'utf8');
+    const len = Buffer.alloc(4);
+    len.writeUInt32LE(h.length, 0);
+    const sock = netMod.createConnection({ host: '127.0.0.1', port }, () => {
+      sock.end(Buffer.concat([len, h, payload]));
+    });
+    sock.on('close', () => resolve());
+    sock.on('error', () => resolve());
+  });
+
+  try {
+    // 1. Missing filename must NOT coerce undefined -> "undefined" and land a file
+    const ts1 = Date.now();
+    await sendRaw(
+      { device_id: devA, ts: ts1, proof: handshakeProof(peerAOnB.pairing_secret_b64, devA, ts1), size: 2 },
+      Buffer.from('{}'),
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    const ingressDir = path.join(homeB, 'federation-ingress', devA);
+    assert.equal(fs.existsSync(path.join(ingressDir, 'undefined')), false, 'missing filename must not land "undefined"');
+
+    // 2. Non-ENOENT ratchet read failure (directory at ratchet path -> EISDIR) must fail closed on plaintext batch
+    fs.mkdirSync(path.join(homeB, 'cluster-e2e-ratchet.jsonl'));
+    const ts2 = Date.now();
+    await sendRaw(
+      { device_id: devA, ts: ts2, proof: handshakeProof(peerAOnB.pairing_secret_b64, devA, ts2), filename: 'plain.batch.json', size: 2 },
+      Buffer.from('{}'),
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(fs.existsSync(path.join(ingressDir, 'plain.batch.json')), false, 'unreadable ratchet must fail closed on plaintext batch');
+  } finally {
+    server.close();
+    fs.rmSync(homeA, { recursive: true, force: true });
+    fs.rmSync(homeB, { recursive: true, force: true });
+  }
+});

@@ -45,11 +45,17 @@ test('GUI-R1: memory content renders escaped end-to-end — positive control the
       assert.ok(body.includes('&lt;script&gt;'), 'payload present but entity-escaped');
       assert.equal(body.includes('onerror=alert'), true, 'text of payload visible as inert text');
       assert.equal(body.includes('<img src=x'), false, 'img tag never survives');
-      // CSP header present
+      // CSP & hardening headers present (referrer-policy prevents bearer token leak)
       assert.match(page1.headers.get('content-security-policy') ?? '', /script-src 'none'/, 'CSP zero-script posture');
+      assert.equal(page1.headers.get('referrer-policy'), 'no-referrer', 'referrer-policy suppresses token leakage');
+      assert.equal(page1.headers.get('x-content-type-options'), 'nosniff', 'nosniff header present');
+      assert.equal(page1.headers.get('cache-control'), 'no-store', 'no-store prevents disk caching of bank content');
+      assert.equal(srv.headersTimeout, 15_000, 'headersTimeout configured');
+      assert.equal(srv.requestTimeout, 35_000, 'requestTimeout configured');
       // negative controls on the gates
       const noToken = await fetch(`http://127.0.0.1:${port}/`);
       assert.equal(noToken.status, 404, 'no-token path refused');
+      assert.equal(noToken.headers.get('x-content-type-options'), 'nosniff', '404 carries nosniff');
       // hunt-s2 probe-harness lesson: undici fetch silently DROPS the host header
       // (forbidden-header list) — the first version of this probe was vacuum-green
       // against the host gate. Raw http.request is the honest harness.
@@ -63,6 +69,7 @@ test('GUI-R1: memory content renders escaped end-to-end — positive control the
       });
       assert.equal(await rawGet({ host: 'evil.com' }), 403, 'foreign host header rejected even with valid token');
       assert.equal(await rawGet({ host: '127.0.0.1:' + String(port) }), 200, 'positive control: legitimate host passes the gate');
+      assert.equal(await rawGet({ host: 'LOCALHOST:' + String(port), origin: 'http://LocalHost:' + String(port) }), 200, 'case-insensitive loopback host/origin accepted');
       assert.equal(await rawGet({ origin: 'https://evil.com' }), 403, 'cross-origin rejected');
       const post = await fetch(`http://127.0.0.1:${port}/${token}/`, { method: 'POST' });
       assert.equal(post.status, 404, 'write verbs constructively absent');

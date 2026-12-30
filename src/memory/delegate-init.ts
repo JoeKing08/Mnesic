@@ -16,19 +16,36 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadOrCreateDeviceIdentity, pinTrustedDeviceKey, updateTrustedDeviceKeyStatus, loadTrustedDeviceKeys } from '../profile/local-offline/crypto-keys.js';
+import { ensureExclusiveAcl } from '../profile/local-offline/acl-and-fs.js';
 import { canonicalJson, newId } from '../core/canonical.js';
 import type { DelegationCertificate, MemoryTrustTier } from './trust.js';
 import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
 import { MemoryBank } from './bank.js';
 import { memoryRegistry } from './schema.js';
 
-function writeFileAtomic(filePath: string, data: string): void {
+function writeFileAtomic(filePath: string, data: string, exclusive = false): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(8).toString('hex')}`;
+  const bytes = Buffer.from(data, 'utf8');
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  let closed = false;
   try {
-    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    let written = 0;
+    while (written < bytes.length) {
+      const n = fs.writeSync(fd, bytes, written, bytes.length - written, written);
+      if (n <= 0) throw new Error(`short write for ${path.basename(filePath)} (${written}/${bytes.length} bytes)`);
+      written += n;
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    closed = true;
+    if (exclusive) ensureExclusiveAcl(tmp, 'file');
     fs.renameSync(tmp, filePath);
+    if (exclusive) ensureExclusiveAcl(filePath, 'file');
   } catch (err) {
+    if (!closed) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
     try { fs.rmSync(tmp, { force: true }); } catch { /* ignore cleanup failure */ }
     throw err;
   }
@@ -123,7 +140,7 @@ export function initDelegate(homeDir: string, options: {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const identityPath = path.join(dir, 'delegate-identity.json');
   const certPath = path.join(dir, 'delegate-cert.json');
-  writeFileAtomic(identityPath, JSON.stringify(delegateIdentity, null, 2));
+  writeFileAtomic(identityPath, JSON.stringify(delegateIdentity, null, 2), true);
   writeFileAtomic(certPath, JSON.stringify(cert, null, 2));
 
   // r4 endorsement ruling: commit the owner-signed mem:endorse record as part of the
@@ -249,7 +266,7 @@ export function initRemoteChannel(homeDir: string, label: string, options: {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const identityPath = path.join(dir, `remote-mcp-${label}-identity.json`);
   const certPath = path.join(dir, `remote-mcp-${label}-cert.json`);
-  writeFileAtomic(identityPath, JSON.stringify(delegateIdentity, null, 2));
+  writeFileAtomic(identityPath, JSON.stringify(delegateIdentity, null, 2), true);
   writeFileAtomic(certPath, JSON.stringify(cert, null, 2));
 
   const engine = new LocalOfflineEngine({ homeDir, registry: memoryRegistry() });

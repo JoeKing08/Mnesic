@@ -294,6 +294,14 @@ function connectPage(body) {
         <div class="status"><b>② Capability URL（兜底，仅不支持自定义 Header 的宿主使用）：</b></div>
         <div id="conn-url" class="status" style="margin-top:4px;word-break:break-all">服务未运行——总览页启动后此处显示</div>
       </div>
+    </div>
+    <div class="card">
+      <h1>固定域名 Reverse MCP Tunnel（Cloudflare Workers，免费永久 URL）</h1>
+      <p class="status">不想每次重启都换临时 URL？部署仓库内置的 <code>deploy/cf-worker/</code> 到你的 Cloudflare Workers 账号，然后用 <code>mns tunnel</code> 反向连上去，即可获得永久不变的 <code>https://&lt;your-worker&gt;.workers.dev/mcp/&lt;route_id&gt;</code> 接入地址。</p>
+      <ol>
+        <li style="margin:4px 0">打印本机配置与 Wrangler Secret 清单：<code>mns tunnel print-setup --relay-url https://&lt;your-worker&gt;.workers.dev</code></li>
+        <li style="margin:4px 0">启动反向隧道守护进程：<code>mns tunnel connect --relay-url wss://&lt;your-worker&gt;.workers.dev/tunnel/connect --relay-token &lt;RELAY_TOKEN&gt;</code></li>
+      </ol>
     </div>`;
   function renderConnStatus(st) {
     const epEl = body.querySelector('#conn-endpoint');
@@ -381,9 +389,18 @@ function browsePage(body) {
     const out = body.querySelector('#browse-out');
     if (!r.ok) { out.innerHTML = `<span class="status">${esc(r.error || '读取失败')}</span>`; return; }
     if (r.entries.length === 0) { out.innerHTML = '<span class="status">无匹配记忆</span>'; return; }
-    out.innerHTML = '<table><tr><th>重要度</th><th>类别</th><th>内容</th><th>tier</th></tr>' + r.entries.slice(0, 100).map((e) =>
-      `<tr><td>${esc(String(e.importance ?? ''))}</td><td>${esc(e.category || '')}</td><td>${esc((e.content || '').slice(0, 120))}</td><td class="tier">${esc(e.trust_tier || '')}</td></tr>`
-    ).join('') + '</table>';
+    out.innerHTML = '<table><tr><th>重要度</th><th>类别</th><th>内容</th><th>tier</th></tr>' + r.entries.slice(0, 100).map((e) => {
+      let display = e.content || '';
+      if (e.category === 'playbook' && display.startsWith('{')) {
+        try {
+          const env = JSON.parse(display);
+          if (env && (env.mns_playbook === 1 || env.schema === 'mnesic.playbook.1')) {
+            display = `[playbook:${env.slug || e.memory_id || ''}] ${env.when_to_use || env.body || ''}`;
+          }
+        } catch { /* fallback to raw */ }
+      }
+      return `<tr><td>${esc(String(e.importance ?? ''))}</td><td>${esc(e.category || '')}</td><td>${esc(display.slice(0, 120))}</td><td class="tier">${esc(e.trust_tier || '')}</td></tr>`;
+    }).join('') + '</table>';
   }
   body.querySelector('#btn-q').addEventListener('click', run);
   run();

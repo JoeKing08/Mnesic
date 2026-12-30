@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { canonicalJson } from '../core/canonical.js';
-import type { LocalDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
+import { loadTrustedDeviceKeys, type LocalDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
 import { loadClusterPeers } from './cluster.js';
 
 export interface RewrapRequest {
@@ -71,12 +71,12 @@ function signPayload(identity: LocalDeviceIdentity, payload: Record<string, unkn
   return crypto.sign(null, Buffer.from(canonicalJson(payload), 'utf8'), privKey).toString('base64');
 }
 
-function inboxDigestPath(homeDir: string, artifactPath: string): string {
+export function inboxDigestPath(homeDir: string, artifactPath: string): string {
   const digest = crypto.createHash('sha256').update(artifactPath).digest('hex').slice(0, 32);
   return path.join(homeDir, 'rep-inbox', digest);
 }
 
-function* ledgerArtifactPaths(homeDir: string, prefix: string): Generator<string> {
+export function* ledgerArtifactPaths(homeDir: string, prefix: string): Generator<string> {
   let raw: string;
   try {
     raw = fs.readFileSync(path.join(homeDir, 'rep-waterline-ledger.jsonl'), 'utf8');
@@ -105,7 +105,7 @@ export function rebroadcastRewrapNeed(
   identity: LocalDeviceIdentity,
   undecryptableCount: number,
 ): RewrapRequest | null {
-  if (undecryptableCount <= 0) return null; // silence is the receipt — never broadcast health
+  if (!Number.isFinite(undecryptableCount) || undecryptableCount <= 0) return null; // silence is the receipt — never broadcast health
   if (!/^[A-Za-z0-9_-]+$/.test(identity.device_id)) throw new Error('device id unsafe charset');
   const dir = rewrapDir(homeDir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -178,16 +178,41 @@ export function activeRewrapRequests(homeDir: string, ownDeviceId: string): Rewr
       pinnedPubByPeer.set(peer.peer_device_id, peer.public_key_spki_b64);
     }
   }
+  const activeTrustedPubs = new Map<string, Set<string>>();
+  const revokedDevices = new Set<string>();
+  const retiredPubs = new Set<string>();
+  let trustedCount = 0;
+  try {
+    const reg = loadTrustedDeviceKeys(homeDir);
+    for (const k of reg.keys) {
+      trustedCount++;
+      if (k.status === 'revoked') {
+        revokedDevices.add(k.device_id);
+      } else if (k.status === 'retired') {
+        if (k.public_key_spki_b64) retiredPubs.add(`${k.device_id}\0${k.public_key_spki_b64}`);
+      } else if (k.status === 'active' && k.public_key_spki_b64) {
+        const set = activeTrustedPubs.get(k.device_id) ?? new Set<string>();
+        set.add(k.public_key_spki_b64);
+        activeTrustedPubs.set(k.device_id, set);
+      }
+    }
+  } catch { /* absent or unreadable trusted registry handled below */ }
+  const hasTrustAnchors = pinnedPubByPeer.size > 0 || trustedCount > 0;
   const latestByRequester = new Map<string, RewrapRequest>();
   for (const src of rewrapArtifactSources(homeDir)) {
     try {
       const req = JSON.parse(fs.readFileSync(src, 'utf8')) as RewrapRequest;
       if (req.type !== 'rewrap-needed') continue;
       if (req.requester_device_id === ownDeviceId) continue; // never answer yourself
-      if (req.undecryptable_count <= 0) continue;
+      if (!Number.isFinite(req.undecryptable_count) || req.undecryptable_count <= 0) continue;
       if (!verifyRewrapRequest(req)) continue; // forged/unsigned/signer-mismatch refused
+      if (revokedDevices.has(req.requester_device_id)) continue; // revoked device never receives fresh wraps
+      if (retiredPubs.has(`${req.requester_device_id}\0${req.public_key_spki_b64}`)) continue; // retired key never receives fresh wraps
       const pinned = pinnedPubByPeer.get(req.requester_device_id);
       if (pinned && pinned !== req.public_key_spki_b64) continue; // pinned peer key mismatch refused
+      const trustedSet = activeTrustedPubs.get(req.requester_device_id);
+      if (trustedSet && !trustedSet.has(req.public_key_spki_b64)) continue; // trusted-key pubkey mismatch refused
+      if (hasTrustAnchors && !pinned && !trustedSet) continue; // fail-closed: unpinned stranger refused when trust anchors exist
       const cur = latestByRequester.get(req.requester_device_id);
       if (!cur || req.seq > cur.seq) latestByRequester.set(req.requester_device_id, req);
     } catch { /* unreadable/malformed — skipped, never fatal */ }
@@ -205,11 +230,80 @@ export function activeRewrapRequests(homeDir: string, ownDeviceId: string): Rewr
  *  3. CONSUME — wrap artifacts targeting this device import; consumed copies destroy
  *     locally (overwrite+unlink); failures survive for diagnosis.
  */
+const REWRAP_FRESH_WRAP_COOLDOWN_MS = 60_000;
+
+interface RewrapLocalState {
+  seqs: Record<string, number>;
+  peer_has: Record<string, string[]>;
+  proactive_sent: Record<string, string[]>;
+}
+
+function answeredSeqsPath(homeDir: string): string {
+  return path.join(homeDir, 'rewrap-answered.json');
+}
+
+function loadRewrapLocalState(homeDir: string): RewrapLocalState {
+  const empty = (): RewrapLocalState => ({
+    seqs: Object.create(null) as Record<string, number>,
+    peer_has: Object.create(null) as Record<string, string[]>,
+    proactive_sent: Object.create(null) as Record<string, string[]>,
+  });
+  const fp = answeredSeqsPath(homeDir);
+  try {
+    if (!fs.existsSync(fp)) return empty();
+    const parsed = JSON.parse(fs.readFileSync(fp, 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty();
+    const obj = parsed as Record<string, unknown>;
+    const out = empty();
+    const rawSeqs = (obj.seqs && typeof obj.seqs === 'object' && !Array.isArray(obj.seqs))
+      ? (obj.seqs as Record<string, unknown>)
+      : obj;
+    for (const [k, v] of Object.entries(rawSeqs)) {
+      if (SAFE_REWRAP_ID_RE.test(k) && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        out.seqs[k] = v;
+      }
+    }
+    if (obj.peer_has && typeof obj.peer_has === 'object' && !Array.isArray(obj.peer_has)) {
+      for (const [k, v] of Object.entries(obj.peer_has as Record<string, unknown>)) {
+        if (!SAFE_REWRAP_ID_RE.test(k) || !Array.isArray(v)) continue;
+        const clean = v.filter((x): x is string => typeof x === 'string' && /^[A-Za-z0-9._-]+$/.test(x) && !x.includes('..'));
+        if (clean.length > 0) out.peer_has[k] = clean;
+      }
+    }
+    if (obj.proactive_sent && typeof obj.proactive_sent === 'object' && !Array.isArray(obj.proactive_sent)) {
+      for (const [k, v] of Object.entries(obj.proactive_sent as Record<string, unknown>)) {
+        if (!SAFE_REWRAP_ID_RE.test(k) || !Array.isArray(v)) continue;
+        const clean = v.filter((x): x is string => typeof x === 'string' && /^[A-Za-z0-9._-]+$/.test(x) && !x.includes('..'));
+        if (clean.length > 0) out.proactive_sent[k] = clean;
+      }
+    }
+    return out;
+  } catch {
+    return empty();
+  }
+}
+
+function saveRewrapLocalState(homeDir: string, state: RewrapLocalState): void {
+  try {
+    // birth-cert: replication=never-replicated (device-local rewrap dedupe & peer-has cache); closure=bounded by paired peers and active memory keys; ignition=keyDistributionCycle (rewrap.ts)
+    writeFileAtomic(answeredSeqsPath(homeDir), JSON.stringify(state, null, 2));
+  } catch { /* best-effort local dedupe state */ }
+}
+
 export function keyDistributionCycle(params: {
   homeDir: string;
   identity: LocalDeviceIdentity;
   scanUndecryptableCount: () => number;
-  exportWraps: (targetDeviceId: string, recipientEncryptionPubB64: string) => unknown[];
+  exportWraps: (
+    targetDeviceId: string,
+    recipientEncryptionPubB64: string,
+    freshWrappedMemoryIds?: ReadonlySet<string>,
+  ) => unknown[];
+  exportProactiveWraps?: (
+    targetDeviceId: string,
+    recipientEncryptionPubB64: string,
+    alreadyWrappedMemoryIds: ReadonlySet<string>,
+  ) => unknown[];
   importWraps: (wraps: unknown[]) => { imported: string[]; identical: string[] };
 }): { signaled: boolean; answered: number; consumed: number } {
   const { homeDir, identity } = params;
@@ -217,27 +311,117 @@ export function keyDistributionCycle(params: {
   // duty 1
   const need = params.scanUndecryptableCount();
   out.signaled = rebroadcastRewrapNeed(homeDir, identity, need) !== null;
-  // duty 2
+  // duty 2 — answer explicit rewrap requests (deduped by requester seq + fresh-wrap cooldown
+  // so lingering rep-inbox requests never burn one-time prekeys in a loop)
   const requests = activeRewrapRequests(homeDir, identity.device_id);
   const wrapDir = path.join(homeDir, 'keywrap');
+  const answeredPeers = new Set<string>();
+  const localState = loadRewrapLocalState(homeDir);
+  const answeredSeqs = localState.seqs;
+  let localStateDirty = false;
+  let existingWrapFiles: string[] = [];
+  try {
+    existingWrapFiles = fs.readdirSync(wrapDir);
+  } catch { /* keywrap dir absent yet */ }
+  const nowMs = Date.now();
   for (const req of requests) {
     if (!req.encryption_public_key_spki_b64) continue;
-    const wraps = params.exportWraps(req.requester_device_id, req.encryption_public_key_spki_b64) as Array<{ memory_id: string }>;
+    const prevSeq = answeredSeqs[req.requester_device_id] ?? 0;
+    if (req.seq <= prevSeq) continue;
+    answeredPeers.add(req.requester_device_id);
+    const peerSuffix = `.${req.requester_device_id}.wrap.json`;
+    const freshWrapped = new Set<string>();
+    for (const f of existingWrapFiles) {
+      if (!f.endsWith(peerSuffix)) continue;
+      try {
+        const st = fs.statSync(path.join(wrapDir, f));
+        if (nowMs - st.mtimeMs < REWRAP_FRESH_WRAP_COOLDOWN_MS) {
+          freshWrapped.add(f.slice(0, -peerSuffix.length));
+        }
+      } catch { /* ignore stat race */ }
+    }
+    const wraps = params.exportWraps(req.requester_device_id, req.encryption_public_key_spki_b64, freshWrapped) as Array<{ memory_id: string }>;
     if (wraps.length > 0) fs.mkdirSync(wrapDir, { recursive: true, mode: 0o700 });
     for (const w of wraps) {
       if (typeof w.memory_id !== 'string' || !/^[A-Za-z0-9._-]+$/.test(w.memory_id) || w.memory_id.includes('..')) continue;
-      const fp = path.join(wrapDir, `${w.memory_id}.${req.requester_device_id}.wrap.json`);
+      const fname = `${w.memory_id}.${req.requester_device_id}.wrap.json`;
+      const fp = path.join(wrapDir, fname);
       const bytes = JSON.stringify(w, null, 2);
       out.answered++;
       try {
         if (fs.existsSync(fp) && fs.readFileSync(fp, 'utf8') === bytes) continue;
       } catch { /* rewrite */ }
       writeFileAtomic(fp, bytes);
+      if (!existingWrapFiles.includes(fname)) existingWrapFiles.push(fname);
+    }
+    answeredSeqs[req.requester_device_id] = req.seq;
+    localStateDirty = true;
+  }
+  // duty 2b — proactive wrap push for newly written memories to paired cluster peers
+  // (cuts hot-write convergence from 3 poll cycles to 1; explicit rewrap-needed remains fallback).
+  if (params.exportProactiveWraps) {
+    const revokedDevices = new Set<string>();
+    const retiredPubs = new Set<string>();
+    const activeTrustedPubs = new Map<string, Set<string>>();
+    const allRegisteredDevices = new Set<string>();
+    try {
+      for (const k of loadTrustedDeviceKeys(homeDir).keys) {
+        allRegisteredDevices.add(k.device_id);
+        if (k.status === 'revoked') {
+          revokedDevices.add(k.device_id);
+        } else if (k.status === 'retired') {
+          if (k.public_key_spki_b64) retiredPubs.add(`${k.device_id}\0${k.public_key_spki_b64}`);
+        } else if (k.status === 'active' && k.public_key_spki_b64) {
+          const set = activeTrustedPubs.get(k.device_id) ?? new Set<string>();
+          set.add(k.public_key_spki_b64);
+          activeTrustedPubs.set(k.device_id, set);
+        }
+      }
+    } catch { /* absent trusted registry */ }
+    for (const peer of loadClusterPeers(homeDir).peers) {
+      const peerId = peer.peer_device_id;
+      const encPub = peer.encryption_public_key_spki_b64;
+      if (!peerId || !encPub || peerId === identity.device_id) continue;
+      if (!SAFE_REWRAP_ID_RE.test(peerId)) continue;
+      if (revokedDevices.has(peerId) || answeredPeers.has(peerId)) continue;
+      if (peer.public_key_spki_b64 && retiredPubs.has(`${peerId}\0${peer.public_key_spki_b64}`)) continue;
+      if (allRegisteredDevices.has(peerId)) {
+        const activeSet = activeTrustedPubs.get(peerId);
+        if (!activeSet || (peer.public_key_spki_b64 && !activeSet.has(peer.public_key_spki_b64))) continue;
+      }
+      const peerSuffix = `.${peerId}.wrap.json`;
+      const proactiveList = localState.proactive_sent[peerId] ?? [];
+      const proactiveSet = new Set<string>(proactiveList);
+      const alreadyWrapped = new Set<string>([
+        ...(localState.peer_has[peerId] ?? []),
+        ...proactiveList,
+      ]);
+      for (const f of existingWrapFiles) {
+        if (f.endsWith(peerSuffix)) alreadyWrapped.add(f.slice(0, -peerSuffix.length));
+      }
+      const wraps = params.exportProactiveWraps(peerId, encPub, alreadyWrapped) as Array<{ memory_id: string }>;
+      if (wraps.length > 0) fs.mkdirSync(wrapDir, { recursive: true, mode: 0o700 });
+      for (const w of wraps) {
+        if (typeof w.memory_id !== 'string' || !/^[A-Za-z0-9._-]+$/.test(w.memory_id) || w.memory_id.includes('..')) continue;
+        const fname = `${w.memory_id}.${peerId}.wrap.json`;
+        const fp = path.join(wrapDir, fname);
+        if (!fs.existsSync(fp)) {
+          writeFileAtomic(fp, JSON.stringify(w, null, 2));
+          existingWrapFiles.push(fname);
+          out.answered++;
+        }
+        if (!proactiveSet.has(w.memory_id)) {
+          proactiveSet.add(w.memory_id);
+          proactiveList.push(w.memory_id);
+          localState.proactive_sent[peerId] = proactiveList;
+          localStateDirty = true;
+        }
+      }
     }
   }
   // duty 3 — sources: home-level keywrap/ (locally-emitted residue) AND rep-inbox
   // arrivals (the actual pipe delivery path — ledger artifact_path -> digest file).
-  type WrapSource = { memoryId: string; filePath: string };
+  type WrapSource = { memoryId: string; filePath: string; signerDeviceId?: string };
   const sources: WrapSource[] = [];
   const ownSuffix = `.${identity.device_id}.wrap.json`;
   if (fs.existsSync(wrapDir)) {
@@ -255,12 +439,15 @@ export function keyDistributionCycle(params: {
     const byMemory = new Map<string, WrapSource[]>();
     for (const src of sources) {
       try {
-        const parsed = JSON.parse(fs.readFileSync(src.filePath, 'utf8')) as { memory_id?: unknown };
+        const parsed = JSON.parse(fs.readFileSync(src.filePath, 'utf8')) as { memory_id?: unknown; signer_device_id?: unknown };
         if (!parsed || typeof parsed !== 'object') continue;
         mine.push(parsed);
         const keyMemId = typeof parsed.memory_id === 'string' && parsed.memory_id ? parsed.memory_id : src.memoryId;
+        const signer = typeof parsed.signer_device_id === 'string' && SAFE_REWRAP_ID_RE.test(parsed.signer_device_id)
+          ? parsed.signer_device_id
+          : undefined;
         const arr = byMemory.get(keyMemId) ?? [];
-        arr.push(src);
+        arr.push({ ...src, signerDeviceId: signer });
         byMemory.set(keyMemId, arr);
       } catch { /* unreadable/malformed — skip, evidence survives */ }
     }
@@ -270,9 +457,25 @@ export function keyDistributionCycle(params: {
       for (const [memoryId, srcs] of byMemory) {
         if (!consumed.has(memoryId)) continue;
         for (const src of srcs) {
+          if (src.signerDeviceId && src.signerDeviceId !== identity.device_id) {
+            const list = localState.peer_has[src.signerDeviceId] ?? [];
+            if (!list.includes(memoryId)) {
+              list.push(memoryId);
+              localState.peer_has[src.signerDeviceId] = list;
+              localStateDirty = true;
+            }
+          }
           try {
-            const size = fs.statSync(src.filePath).size;
-            fs.writeFileSync(src.filePath, crypto.randomBytes(size));
+            const st = fs.lstatSync(src.filePath);
+            if (st.isSymbolicLink() || !st.isFile()) continue;
+            if (st.size > 0) {
+              const fd = fs.openSync(src.filePath, 'r+');
+              try {
+                fs.writeSync(fd, crypto.randomBytes(st.size), 0, st.size, 0);
+              } finally {
+                fs.closeSync(fd);
+              }
+            }
             fs.unlinkSync(src.filePath);
             out.consumed++;
           } catch { /* next cycle retries — destruction best-effort-complete */ }
@@ -280,5 +483,6 @@ export function keyDistributionCycle(params: {
       }
     }
   }
+  if (localStateDirty) saveRewrapLocalState(homeDir, localState);
   return out;
 }

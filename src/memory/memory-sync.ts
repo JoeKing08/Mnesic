@@ -28,7 +28,7 @@ import { LocalOfflineEngine } from '../profile/local-offline/txn-engine.js';
 import { openSqliteDatabase } from '../profile/local-offline/sqlite-adapter.js';
 import { exportSyncPackage, importSyncPackage } from '../profile/local-offline/sync-package.js';
 import { runActivationScan, genesisAssessment, recordGenesisCeremony, activationIgnition } from './activation.js';
-import { memoryRegistry } from './schema.js';
+import { memoryRegistry, MEMORY_NAMESPACE } from './schema.js';
 import { erasurePetitionBinding, MemoryBank } from './bank.js';
 import { loadSpacesMeta } from './mcp-server.js';
 import { createInvite, consumeInvite, completePairing, loadClusterPeers , localEndpointCandidates } from './cluster.js';
@@ -37,6 +37,7 @@ import { keyDistributionCycle } from './rewrap.js';
 import { StreamStore } from './stream-store.js';
 import { relocateMemory, resumeRelocations } from './relocate.js';
 import { exportPlaybooksToDir } from './playbooks.js';
+import { exportProvenanceSyncTuples, importProvenanceSyncTuples, type ProvenanceSyncTuple } from './provenance-index.js';
 import { loadSpaceLocations, saveSpaceLocations } from '../profile/local-offline/space-locations.js';
 
 // ─── wave-8 hole-A: export-side wrap destruction obligation registry ──────────
@@ -126,6 +127,7 @@ function warnStaleObligations(homeDir: string): void {
 }
 
 import { pinTrustedDeviceKey, canonicalObjectHash, verifyCanonicalObjectSignature, loadOrCreateDeviceIdentity, loadTrustedDeviceKeys, saveTrustedDeviceKeys } from '../profile/local-offline/crypto-keys.js';
+import { ensurePrekeyPoolPublished } from './prekey-store.js';
 import { issueTrustTransition } from '../profile/local-offline/trust-evidence.js';
 import { pinTrustedAdminRoot } from '../profile/local-offline/trust-evidence.js';
 import type { WrappedMemoryKey } from './keywrap.js';
@@ -469,6 +471,7 @@ async function main(): Promise<void> {
 
   if (verb === 'invite') {
     const id = loadOrCreateDeviceIdentity(home);
+    ensurePrekeyPoolPublished(home, id);
     const roleArg = arg(args, 'role');
     if (roleArg && roleArg !== 'full' && roleArg !== 'read-only') fail('--role must be full|read-only');
     const inv = createInvite(home, {
@@ -496,6 +499,7 @@ async function main(): Promise<void> {
     const inviteFile = arg(args, 'invite') ?? fail('pair requires --invite <file>');
     const inv = JSON.parse(fs.readFileSync(inviteFile, 'utf8'));
     const id = loadOrCreateDeviceIdentity(home);
+    ensurePrekeyPoolPublished(home, id);
     const pairRoleArg = arg(args, 'role');
     if (pairRoleArg && pairRoleArg !== 'full' && pairRoleArg !== 'read-only') fail('--role must be full|read-only');
     const { response, peer } = consumeInvite(home, inv, {
@@ -524,6 +528,7 @@ async function main(): Promise<void> {
     const pending = JSON.parse(fs.readFileSync(pendingFile, 'utf8'));
     const response = JSON.parse(fs.readFileSync(responseFile, 'utf8'));
     const peer = completePairing(home, pending, response);
+    ensurePrekeyPoolPublished(home, loadOrCreateDeviceIdentity(home));
     pinPeerKey({ device_id: peer.peer_device_id, public_key_spki_b64: peer.public_key_spki_b64, encryption_public_key_spki_b64: peer.encryption_public_key_spki_b64 });
     wireFederationEntry(peer.peer_device_id);
     fs.rmSync(pendingFile, { force: true });
@@ -542,6 +547,7 @@ async function main(): Promise<void> {
     // any component death reports LOUD + exponential backoff restart + loud halt after
     // repeated death. one command raises the entire cluster face.
     const id = loadOrCreateDeviceIdentity(home);
+    ensurePrekeyPoolPublished(home, id);
     const port = parsePortArg(arg(args, 'port'), 47824);
     const registry = loadClusterPeers(home);
     const paired = registry.peers.map((x) => x.peer_device_id);
@@ -1338,6 +1344,7 @@ async function main(): Promise<void> {
     // I wire hosts. Zero new machinery here either — every step points at an existing
     // command; the wizard's job is ordering and copy-paste-ready output, not new verbs.
     const id = engine.identity;
+    ensurePrekeyPoolPublished(home, id);
     const pinFile = arg(args, 'pin-file');
     let pinned: string | null = null;
     if (pinFile) {
@@ -1397,7 +1404,8 @@ async function main(): Promise<void> {
   }
 
   if (verb === 'export') {
-    const out = arg(args, 'out') ?? fail('export requires --out');
+    const outRaw = arg(args, 'out') ?? fail('export requires --out');
+    const out = path.resolve(outRaw).replace(/[\\/]+$/, '') || path.resolve(outRaw);
     let skipArtifactPaths: string[] | undefined;
     const skipManifest = arg(args, 'skip-manifest');
     if (skipManifest) {
@@ -1429,7 +1437,27 @@ async function main(): Promise<void> {
       registerDestructionObligation(home, out + '-wraps', wrapCount);
       console.error('WRAP OBLIGATION REGISTERED: ' + out + '-wraps holds ' + wrapCount + ' live key copies. Once the recipient confirms import, close the ceremony: mns sync export-clean --home <this-home>. Until then these copies make forget reversible — timeout only WARNS, never blind-destroys (availability loss outranks leak risk).');
     }
-    console.log(JSON.stringify({ ...report, wrapped_keys: wrapCount }, null, 2));
+    const localSpaces = new Set<string>(['bank']);
+    try {
+      const spacesDir = path.join(home, 'namespaces', MEMORY_NAMESPACE, 'spaces');
+      if (fs.existsSync(spacesDir)) {
+        for (const ent of fs.readdirSync(spacesDir, { withFileTypes: true })) {
+          if (ent.isDirectory() && ent.name) localSpaces.add(ent.name);
+        }
+      }
+      for (const sp of Object.keys(loadSpaceLocations(home))) localSpaces.add(sp);
+    } catch { /* ignore */ }
+    const provTuples = exportProvenanceSyncTuples(home, [...localSpaces]);
+    let provFile: string | null = null;
+    if (provTuples.length > 0) {
+      provFile = out + '-provenance.json';
+      writeFileAtomic(
+        provFile,
+        JSON.stringify({ schema: 'mnesic.provenance-sync.1', tuples: provTuples }, null, 2),
+        0o600,
+      );
+    }
+    console.log(JSON.stringify({ ...report, wrapped_keys: wrapCount, provenance_exported: provTuples.length }, null, 2));
     return;
   }
 
@@ -1509,7 +1537,8 @@ async function main(): Promise<void> {
   }
 
   if (verb === 'import') {
-    const pkg = arg(args, 'pkg') ?? fail('import requires --pkg');
+    const pkgRaw = arg(args, 'pkg') ?? fail('import requires --pkg');
+    const pkg = path.resolve(pkgRaw).replace(/[\\/]+$/, '') || path.resolve(pkgRaw);
     const report = importSyncPackage(engine, 'memory', 'bank', pkg);
     // round-4: erasure follows forget evidence wherever sync carries it — replicas shred
     // resident keys for every forgotten memory the package evidences, before any wrap applies
@@ -1559,7 +1588,31 @@ async function main(): Promise<void> {
         }
       }
     }
-    console.log(JSON.stringify({ ...report, key_import: keyReport, forget_erasure_shredded: shreddedKeys, wraps_destroyed: wrapsDestroyed }, null, 2));
+    const explicitProv = arg(args, 'provenance');
+    const provPath = explicitProv ?? (pkg + '-provenance.json');
+    let provenanceImport: { imported: number; skipped: number } | null = null;
+    if (explicitProv && !fs.existsSync(provPath)) {
+      fail(`provenance sidecar not found: ${provPath}`);
+    }
+    if (fs.existsSync(provPath)) {
+      try {
+        const rawProv = JSON.parse(fs.readFileSync(provPath, 'utf8')) as { schema?: unknown; tuples?: unknown };
+        if (rawProv && typeof rawProv === 'object' && rawProv.schema === 'mnesic.provenance-sync.1' && Array.isArray(rawProv.tuples)) {
+          provenanceImport = importProvenanceSyncTuples(home, rawProv.tuples as ProvenanceSyncTuple[]);
+        } else {
+          console.error(`mns sync import: ignoring provenance sidecar ${provPath} — unexpected schema or missing tuples array`);
+        }
+      } catch (err) {
+        console.error(`mns sync import: ignoring malformed provenance sidecar ${provPath}: ${(err as Error).message}`);
+      }
+    }
+    console.log(JSON.stringify({
+      ...report,
+      key_import: keyReport,
+      forget_erasure_shredded: shreddedKeys,
+      wraps_destroyed: wrapsDestroyed,
+      ...(provenanceImport ? { provenance_import: provenanceImport } : {}),
+    }, null, 2));
     return;
   }
 

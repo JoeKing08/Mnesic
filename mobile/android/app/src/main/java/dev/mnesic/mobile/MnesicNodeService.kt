@@ -8,6 +8,9 @@ import android.app.Service
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Explicit user-toggled Foreground Service hosting the embedded Mnesic Node
@@ -23,17 +26,33 @@ class MnesicNodeService : Service() {
         const val ACTION_START = "dev.mnesic.mobile.ACTION_START"
         const val ACTION_STOP = "dev.mnesic.mobile.ACTION_STOP"
         const val ACTION_TOGGLE_TUNNEL = "dev.mnesic.mobile.ACTION_TOGGLE_TUNNEL"
+        const val ACTION_STATUS_BROADCAST = "dev.mnesic.mobile.ACTION_STATUS_BROADCAST"
         const val EXTRA_TUNNEL_ENABLED = "tunnel_enabled"
+        const val EXTRA_STATUS_JSON = "status_json"
     }
 
     private val sqliteBridge = AndroidSqliteBridge()
     private lateinit var nodeBridge: NodeBridge
     private var tunnelEnabled = false
+    @Volatile private var stopAckLatch: CountDownLatch? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
-        nodeBridge = NodeBridge(applicationContext, sqliteBridge)
+        nodeBridge = NodeBridge(applicationContext, sqliteBridge) { statusJson ->
+            try {
+                val obj = JSONObject(statusJson)
+                if (obj.optString("id") == "stop") {
+                    stopAckLatch?.countDown()
+                }
+            } catch (_: Exception) {
+            }
+            val broadcast = Intent(ACTION_STATUS_BROADCAST).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_STATUS_JSON, statusJson)
+            }
+            sendBroadcast(broadcast)
+        }
         val homeDir = java.io.File(filesDir, "mnesic-home").apply { mkdirs() }
         nodeBridge.ensureStarted(homeDir, "android-device")
     }
@@ -41,10 +60,18 @@ class MnesicNodeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                val latch = CountDownLatch(1)
+                stopAckLatch = latch
                 sendIpcCommand("""{"id":"stop","cmd":"stop"}""")
-                sqliteBridge.closeAll()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                Thread({
+                    try {
+                        latch.await(3, TimeUnit.SECONDS)
+                    } catch (_: InterruptedException) {
+                    }
+                    sqliteBridge.closeAll()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }, "mnesic-stop-drain").start()
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_TUNNEL -> {

@@ -2,7 +2,7 @@
 
 > 状态：**设计稿，未动工**。考古底座=`stdio-attribution-matrix.md`（签署版）。本稿回答考古留下的开放问题，
 > 签署后才动机制。攻击面邀请：小C 全量。
-> describes-truth-as-of: 0795112
+> describes-truth-as-of: 145f430
 
 ## 1. 问题重述（考古事实压缩）
 

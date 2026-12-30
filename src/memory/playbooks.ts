@@ -6,6 +6,7 @@
  * business semantics stay opaque outside the decrypted view.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { assertSafeIdentifier } from '../core/canonical.js';
@@ -189,13 +190,23 @@ export function matchPlaybookCatalogHints(
   redactFn: (text: string) => string = (t) => t,
   maxHints = 3,
 ): string[] {
+  const limit = Number.isFinite(maxHints) ? Math.floor(maxHints) : 0;
+  if (limit <= 0) return [];
   const queryTokens = tokenize(query);
   if (queryTokens.size === 0) return [];
   const inputLower = query.toLowerCase();
   const scored: Array<{ score: number; slug: string; when_to_use: string; memory_id: string }> = [];
 
   for (const entry of entries) {
-    if (entry.category !== PLAYBOOK_CATEGORY || entry.superseded || (entry as { forgotten?: boolean }).forgotten) {
+    const validToMs = typeof entry.valid_to === 'string' && entry.valid_to ? Date.parse(entry.valid_to) : NaN;
+    if (
+      entry.category !== PLAYBOOK_CATEGORY ||
+      entry.superseded ||
+      (entry as { forgotten?: boolean }).forgotten ||
+      (entry as { undecryptable?: boolean }).undecryptable ||
+      (Number.isFinite(validToMs) && validToMs <= Date.now()) ||
+      (entry as { trust_tier?: string }).trust_tier === 'revoked_untrusted'
+    ) {
       continue;
     }
     const decoded = decodePlaybookEnvelope(entry.content);
@@ -219,7 +230,7 @@ export function matchPlaybookCatalogHints(
   }
 
   scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.slug.localeCompare(b.slug)));
-  return scored.slice(0, maxHints).map((s) => {
+  return scored.slice(0, limit).map((s) => {
     const safeSlug = sanitizeForScaffolding(s.slug);
     const safeWhen = sanitizeForScaffolding(s.when_to_use);
     return `- [playbook hint] slug="${safeSlug}"${safeWhen ? ` — ${safeWhen}` : ''} (call playbook_read({ slug: "${safeSlug}" }) for full text)`;
@@ -260,8 +271,15 @@ export function exportPlaybooksToDir(
     if (t === 'remote_delegated') return 2;
     return 3;
   };
+  const nowMs = Date.now();
   const candidates = entries
-    .filter((e) => e.category === PLAYBOOK_CATEGORY && !e.superseded && !(e as { forgotten?: boolean }).forgotten)
+    .filter((e) => {
+      if (e.category !== PLAYBOOK_CATEGORY || e.superseded || (e as { forgotten?: boolean }).forgotten) return false;
+      if ((e as { undecryptable?: boolean }).undecryptable) return false;
+      const vt = typeof e.valid_to === 'string' && e.valid_to ? Date.parse(e.valid_to) : NaN;
+      if (Number.isFinite(vt) && vt <= nowMs) return false;
+      return true;
+    })
     .slice()
     .sort((a, b) => {
       const td = tierRank(a) - tierRank(b);
@@ -270,6 +288,11 @@ export function exportPlaybooksToDir(
     });
 
   for (const entry of candidates) {
+    const tier = (entry as { trust_tier?: string }).trust_tier;
+    if (tier === 'revoked_untrusted' || tier === 'unverified_import') {
+      skipped.push({ memory_id: entry.memory_id, reason: tier });
+      continue;
+    }
     const decoded = decodePlaybookEnvelope(entry.content);
     if (!decoded.slug) {
       skipped.push({ memory_id: entry.memory_id, reason: 'missing structured slug' });
@@ -292,9 +315,25 @@ export function exportPlaybooksToDir(
       skipped.push({ memory_id: entry.memory_id, reason: 'path containment check failed' });
       continue;
     }
+    try {
+      if (fs.lstatSync(targetDir).isSymbolicLink()) {
+        skipped.push({ memory_id: entry.memory_id, reason: 'refusing symlink target directory' });
+        continue;
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
     seenSlugs.set(slugCheck.slug, entry.memory_id);
     fs.mkdirSync(targetDir, { recursive: true });
     const skillPath = path.join(targetDir, 'SKILL.md');
+    try {
+      if (fs.lstatSync(skillPath).isSymbolicLink()) {
+        skipped.push({ memory_id: entry.memory_id, reason: 'refusing symlink SKILL.md target' });
+        continue;
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
     const frontmatter = [
       '---',
       `name: ${escapeYamlDoubleQuoted(slugCheck.slug)}`,
@@ -302,7 +341,14 @@ export function exportPlaybooksToDir(
       '---',
       '',
     ].join('\n');
-    fs.writeFileSync(skillPath, frontmatter + decoded.body + (decoded.body.endsWith('\n') ? '' : '\n'), 'utf8');
+    const tmpSkill = `${skillPath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    try {
+      fs.writeFileSync(tmpSkill, frontmatter + decoded.body + (decoded.body.endsWith('\n') ? '' : '\n'), { encoding: 'utf8', flag: 'wx' });
+      fs.renameSync(tmpSkill, skillPath);
+    } catch (err) {
+      try { fs.rmSync(tmpSkill, { force: true }); } catch { /* ignore */ }
+      throw err;
+    }
     exported.push({ slug: slugCheck.slug, memory_id: entry.memory_id, file: skillPath });
   }
 

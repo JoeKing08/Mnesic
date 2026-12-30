@@ -39,6 +39,8 @@ export interface MobileNodeConfig {
   readonly onSyncBeforeReady?: () => Promise<void>;
   /** Optional flush hook run on OS pause/background before closing the tunnel socket */
   readonly onPreSuspendFlush?: () => Promise<void>;
+  /** Optional client-side keepalive ping interval in ms (defaults to 25000ms for hibernated CF Workers DO) */
+  readonly keepaliveIntervalMs?: number;
   readonly log?: (msg: string) => void;
 }
 
@@ -62,8 +64,99 @@ export class MobileNodeController {
   private tunnelEpoch = 0;
   private resumeTunnelAfterPause = false;
   private cachedProbe: MobileRuntimeProbeResult | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private suspending = false;
+  private config: MobileNodeConfig;
 
-  constructor(private readonly config: MobileNodeConfig) {}
+  constructor(initialConfig: MobileNodeConfig) {
+    this.config = { ...initialConfig };
+  }
+
+  /**
+   * Hot-updates runtime configuration (e.g. after `save_config` on mobile) without
+   * requiring a native process restart. Refreshes the in-process MCP HTTP dispatcher
+   * when `mcpTokens` changes.
+   */
+  updateConfig(
+    patch: Partial<
+      Pick<
+        MobileNodeConfig,
+        'deviceId' | 'mcpTokens' | 'relayTunnelUrl' | 'relayToken' | 'privateKeyPkcs8B64' | 'keepaliveIntervalMs'
+      >
+    >,
+  ): MobileNodeStatus {
+    const prev = this.config;
+    this.config = {
+      ...this.config,
+      ...(typeof patch.deviceId === 'string' && patch.deviceId.trim() ? { deviceId: patch.deviceId.trim() } : {}),
+      ...(patch.mcpTokens && typeof patch.mcpTokens === 'object' ? { mcpTokens: { ...patch.mcpTokens } } : {}),
+      ...(typeof patch.relayTunnelUrl === 'string' ? { relayTunnelUrl: patch.relayTunnelUrl.trim() } : {}),
+      ...(typeof patch.relayToken === 'string' ? { relayToken: patch.relayToken } : {}),
+      ...(typeof patch.privateKeyPkcs8B64 === 'string' && patch.privateKeyPkcs8B64.trim()
+        ? { privateKeyPkcs8B64: patch.privateKeyPkcs8B64.trim() }
+        : {}),
+      ...(typeof patch.keepaliveIntervalMs === 'number' && Number.isFinite(patch.keepaliveIntervalMs)
+        ? { keepaliveIntervalMs: patch.keepaliveIntervalMs }
+        : {}),
+    };
+    if (this.running) {
+      if (this.config.mcpTokens && Object.keys(this.config.mcpTokens).length > 0) {
+        this.dispatcher = createMcpHttpDispatcher(this.config.homeDir, { ...this.config.mcpTokens });
+      } else {
+        this.dispatcher = null;
+      }
+      const tunnelConnChanged =
+        prev.deviceId !== this.config.deviceId ||
+        prev.relayTunnelUrl !== this.config.relayTunnelUrl ||
+        prev.relayToken !== this.config.relayToken ||
+        prev.privateKeyPkcs8B64 !== this.config.privateKeyPkcs8B64 ||
+        prev.keepaliveIntervalMs !== this.config.keepaliveIntervalMs;
+      if (tunnelConnChanged && this.tunnelEnabled && !this.suspending && this.dispatcher && this.config.relayTunnelUrl && this.config.relayToken) {
+        void this.toggleTunnel(true).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (this.running && !this.suspending) {
+            this.tunnelEnabled = true;
+            this.scheduleTunnelReconnect(msg);
+          }
+        });
+      }
+    }
+    return this.getStatus();
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleTunnelReconnect(reason: string): void {
+    if (!this.running || !this.tunnelEnabled || this.suspending) return;
+    if (this.reconnectTimer) return;
+    const isEpochStale = reason.includes('epoch_stale');
+    const delayMs = isEpochStale
+      ? 50
+      : Math.min(30_000, 1_000 * Math.pow(2, Math.min(this.reconnectAttempt, 5)));
+    if (!isEpochStale) this.reconnectAttempt += 1;
+    this.config.log?.(`mobile tunnel disconnected (${reason}); reconnecting in ${delayMs}ms`);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.running || !this.tunnelEnabled || this.suspending) return;
+      void this.toggleTunnel(true).then(() => {
+        this.reconnectAttempt = 0;
+      }).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        // Keep tunnelEnabled true so reconnect continues until stopped or paused.
+        if (this.running && !this.suspending) {
+          this.tunnelEnabled = true;
+          this.scheduleTunnelReconnect(msg);
+        }
+      });
+    }, delayMs);
+    this.reconnectTimer.unref?.();
+  }
 
   probe(): MobileRuntimeProbeResult {
     if (this.config.sqliteDriver) {
@@ -109,6 +202,7 @@ export class MobileNodeController {
       throw new Error('mobile node is not running — call start() first');
     }
     if (!enabled) {
+      this.clearReconnectTimer();
       this.tunnelEnabled = false;
       this.resumeTunnelAfterPause = false;
       if (this.tunnelClient) {
@@ -125,10 +219,29 @@ export class MobileNodeController {
       throw new Error('cannot enable Reverse MCP Tunnel without relayTunnelUrl and relayToken');
     }
 
+    this.clearReconnectTimer();
     if (this.tunnelClient) {
       this.tunnelClient.close();
       this.tunnelClient = null;
     }
+
+    const liveDispatcher: McpHttpDispatcher = {
+      get labels() {
+        return selfDispatcher()?.labels ?? [];
+      },
+      dispatch: (req) => {
+        const current = selfDispatcher();
+        if (!current) {
+          return Promise.resolve({
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ error: 'dispatcher_unavailable' }),
+          });
+        }
+        return current.dispatch(req);
+      },
+    };
+    const selfDispatcher = (): McpHttpDispatcher | null => this.dispatcher;
 
     this.tunnelEpoch += 1;
     const client = new RelayTunnelClient({
@@ -136,16 +249,36 @@ export class MobileNodeController {
       deviceId: this.config.deviceId,
       relayToken: this.config.relayToken,
       privateKeyPkcs8B64: this.config.privateKeyPkcs8B64,
-      dispatcher: this.dispatcher,
+      dispatcher: liveDispatcher,
       initialEpoch: this.tunnelEpoch,
+      keepaliveIntervalMs: this.config.keepaliveIntervalMs ?? 25_000,
       onSyncBeforeReady: this.config.onSyncBeforeReady,
+      onDisconnect: () => {
+        if (this.tunnelClient === client) {
+          this.tunnelClient = null;
+          this.tunnelEpoch = Math.max(this.tunnelEpoch, client.currentEpoch);
+          this.scheduleTunnelReconnect('socket_closed');
+        }
+      },
       log: this.config.log,
     });
     this.tunnelClient = client;
     this.tunnelEnabled = true;
     try {
-      await client.connect(this.tunnelEpoch);
+      try {
+        await client.connect(this.tunnelEpoch);
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        if (msg.includes('epoch_stale') && client.currentEpoch >= this.tunnelEpoch) {
+          this.tunnelEpoch = client.currentEpoch + 1;
+          await client.connect(this.tunnelEpoch);
+        } else {
+          throw firstErr;
+        }
+      }
+      this.reconnectAttempt = 0;
     } catch (err) {
+      this.tunnelEpoch = Math.max(this.tunnelEpoch, client.currentEpoch);
       this.tunnelEnabled = false;
       if (this.tunnelClient === client) {
         this.tunnelClient = null;
@@ -162,6 +295,8 @@ export class MobileNodeController {
    */
   async onLifecyclePause(): Promise<MobileNodeStatus> {
     if (!this.running) return this.getStatus();
+    this.suspending = true;
+    this.clearReconnectTimer();
     if (this.tunnelEnabled) {
       this.resumeTunnelAfterPause = true;
     }
@@ -180,6 +315,7 @@ export class MobileNodeController {
    */
   async onLifecycleResume(): Promise<MobileNodeStatus> {
     if (!this.running) return this.getStatus();
+    this.suspending = false;
     if (this.resumeTunnelAfterPause || this.tunnelEnabled) {
       try {
         const status = await this.toggleTunnel(true);
@@ -195,6 +331,8 @@ export class MobileNodeController {
   }
 
   async stop(): Promise<MobileNodeStatus> {
+    this.suspending = true;
+    this.clearReconnectTimer();
     this.tunnelEnabled = false;
     this.resumeTunnelAfterPause = false;
     if (this.tunnelClient) {
@@ -241,6 +379,7 @@ export type MobileIpcCommand =
   | { readonly id: string; readonly cmd: 'toggle_tunnel'; readonly enabled: boolean }
   | { readonly id: string; readonly cmd: 'lifecycle_pause' }
   | { readonly id: string; readonly cmd: 'lifecycle_resume' }
+  | { readonly id: string; readonly cmd: 'update_config'; readonly config: Record<string, unknown> }
   | { readonly id: string; readonly cmd: 'status' };
 
 export interface MobileIpcResponse {
@@ -280,6 +419,26 @@ export function createMobileIpcHandler(
           return { id, ok: true, result: await controller.onLifecyclePause() };
         case 'lifecycle_resume':
           return { id, ok: true, result: await controller.onLifecycleResume() };
+        case 'update_config': {
+          const rawCfg = parsed.config ?? parsed.patch;
+          const cfg = rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg)
+            ? (rawCfg as Record<string, unknown>)
+            : {};
+          return {
+            id,
+            ok: true,
+            result: controller.updateConfig({
+              ...(typeof cfg.deviceId === 'string' ? { deviceId: cfg.deviceId } : {}),
+              ...(cfg.mcpTokens && typeof cfg.mcpTokens === 'object' && !Array.isArray(cfg.mcpTokens)
+                ? { mcpTokens: cfg.mcpTokens as Record<string, string> }
+                : {}),
+              ...(typeof cfg.relayTunnelUrl === 'string' ? { relayTunnelUrl: cfg.relayTunnelUrl } : {}),
+              ...(typeof cfg.relayToken === 'string' ? { relayToken: cfg.relayToken } : {}),
+              ...(typeof cfg.privateKeyPkcs8B64 === 'string' ? { privateKeyPkcs8B64: cfg.privateKeyPkcs8B64 } : {}),
+              ...(typeof cfg.keepaliveIntervalMs === 'number' ? { keepaliveIntervalMs: cfg.keepaliveIntervalMs } : {}),
+            }),
+          };
+        }
         case 'status':
           return { id, ok: true, result: controller.getStatus() };
         default:

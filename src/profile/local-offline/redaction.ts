@@ -25,7 +25,9 @@ const BUILTIN_PATTERNS: SecretPattern[] = [
     // postgres/mongo/redis/mysql/amqp://user:PASSWORD@host shapes slip every key-name
     // pattern, and devops transcripts paste them constantly. Scheme + user + colon +
     // 6+ secret chars + @ is a high-precision low-false-positive shape.
-    regex: /[a-z][a-z0-9+.-]*:\/\/[^:/\s@]+:[^@\s/]{6,}@/gi,
+    // xiaob s2 round-3 (ReDoS fix): anchor scheme start with `\b` so long unspaced
+    // alphanumeric tokens do not trigger O(N^2) backtracking across every offset.
+    regex: /\b[a-z][a-z0-9+.-]*:\/\/[^:/\s@]+:[^@\s/]{6,}@/gi,
   },
   {
     name: 'jwt_bare',
@@ -56,7 +58,12 @@ const BUILTIN_PATTERNS: SecretPattern[] = [
     // is permanent data destruction of honest config. Token therefore requires its
     // secret-bearing compound forms (access/auth/refresh); bare `secret` stays because the
     // word itself is secret-bearing semantics (client_secret/secret_access_key shapes).
-    regex: /[A-Za-z0-9_]*(?:password|passwd|api[-_]?key|secret|(?:access|auth|refresh)[-_]?token)[A-Za-z0-9_]*['"]?\s*[:=]\s*(?:"(?!\[REDACTED:[A-Za-z0-9_]+\]")(?:\\.|[^"\\\r\n]){8,}"|'(?!\[REDACTED:[A-Za-z0-9_]+\]')(?:\\.|[^'\\\r\n]){8,}'|(?!\[REDACTED:)[A-Za-z0-9._~+/=-]{8,})/gi,
+    // xiaob s2 round-3 (ReDoS fix): anchor the identifier prefix with `\b` BEFORE
+    // `[A-Za-z0-9_]*` (still matching `db_password`, `_secret`, `aws_secret_access_key`
+    // because `_` is `\w` so `\b` fires once at the start of each identifier) — without
+    // `\b`, a long unspaced alphanumeric run (e.g. a large base64/Bearer blob) causes
+    // quadratic O(N^2) backtracking per chunk across every offset.
+    regex: /\b[A-Za-z0-9_]*(?:password|passwd|api[-_]?key|secret|(?:access|auth|refresh)[-_]?token)[A-Za-z0-9_]*['"]?\s*[:=]\s*(?:"(?!\[REDACTED:[A-Za-z0-9_]+\]")(?:\\.|[^"\\\r\n]){8,}"|'(?!\[REDACTED:[A-Za-z0-9_]+\]')(?:\\.|[^'\\\r\n]){8,}'|(?!\[REDACTED:)[A-Za-z0-9._~+/=-]{8,})/gi,
   },
 ];
 
@@ -113,22 +120,40 @@ export class SlidingWindowRedactor implements RedactionHook {
     let totalRedacted = 0;
     const ruleSet = new Set<string>();
 
-    for (const chunk of chunks) {
-      buffer += chunk;
-      const firstPass = this.applyPatterns(buffer);
+    for (let i = 0; i < chunks.length; i++) {
+      buffer += chunks[i];
+      const hasMoreChunks = i < chunks.length - 1;
+      const firstPass = this.applyPatterns(buffer, { skipTrailingEdge: hasMoreChunks });
       buffer = firstPass.text;
       totalRedacted += firstPass.count;
       for (const r of firstPass.rules) ruleSet.add(r);
 
-      if (buffer.length > overlapSize * 2) {
+      if (hasMoreChunks && buffer.length > overlapSize * 2) {
         // Hold buffer flush if an unclosed PEM private key header is present (up to 64KB bound)
+        // or if a secret match touches the right edge and may continue into the next chunk.
         const lastBegin = buffer.lastIndexOf('-----BEGIN ');
         const lastEnd = buffer.lastIndexOf('-----END ');
         const hasOpenPem = lastBegin !== -1 && (lastEnd === -1 || lastEnd < lastBegin);
-        if (!hasOpenPem || buffer.length > 65536) {
+        if (!hasOpenPem && firstPass.earliestDeferredStart === Infinity) {
           const flushLen = buffer.length - overlapSize;
-          emitted.push(buffer.slice(0, flushLen));
-          buffer = buffer.slice(flushLen);
+          if (flushLen > 0) {
+            emitted.push(buffer.slice(0, flushLen));
+            buffer = buffer.slice(flushLen);
+          }
+        } else if (buffer.length > 65536) {
+          // Hard 64KB memory bound: force-redact any deferred trailing match before flushing
+          // so an adversarial >64KB secret at offset 0 cannot stall flushLen at 0 or leak raw bytes.
+          if (firstPass.earliestDeferredStart < buffer.length - overlapSize) {
+            const forced = this.applyPatterns(buffer, { skipTrailingEdge: false });
+            buffer = forced.text;
+            totalRedacted += forced.count;
+            for (const r of forced.rules) ruleSet.add(r);
+          }
+          const flushLen = buffer.length - overlapSize;
+          if (flushLen > 0) {
+            emitted.push(buffer.slice(0, flushLen));
+            buffer = buffer.slice(flushLen);
+          }
         }
       }
     }
@@ -173,17 +198,31 @@ export class SlidingWindowRedactor implements RedactionHook {
     return matched;
   }
 
-  private applyPatterns(input: string): {
+  private applyPatterns(
+    input: string,
+    options: { skipTrailingEdge?: boolean } = {},
+  ): {
     text: string;
     count: number;
     rules: string[];
+    earliestDeferredStart: number;
   } {
     let text = input;
     let count = 0;
     const rules: string[] = [];
+    let earliestDeferredStart = Infinity;
+    const skipTrailingEdge = options.skipTrailingEdge === true;
     for (const pat of this.getAllPatterns()) {
       const re = new RegExp(pat.regex.source, pat.regex.flags);
-      text = text.replace(re, (match) => {
+      text = text.replace(re, (match, ...args) => {
+        // In String.prototype.replace, offset is the 2nd-to-last argument (before whole string)
+        // when there are no named groups (and none of BUILTIN_PATTERNS / customPatterns use them).
+        const wholeStr = args[args.length - 1] as string;
+        const offset = args[args.length - 2] as number;
+        if (skipTrailingEdge && offset + match.length === wholeStr.length) {
+          if (offset < earliestDeferredStart) earliestDeferredStart = offset;
+          return match;
+        }
         count += 1;
         if (!rules.includes(pat.name)) rules.push(pat.name);
         if (pat.name === 'kv_secret') {
@@ -202,7 +241,7 @@ export class SlidingWindowRedactor implements RedactionHook {
         return `[REDACTED:${pat.name}]`;
       });
     }
-    return { text, count, rules };
+    return { text, count, rules, earliestDeferredStart };
   }
 }
 

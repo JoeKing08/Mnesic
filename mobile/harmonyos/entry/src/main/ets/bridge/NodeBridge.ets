@@ -7,6 +7,11 @@ export interface MobileNodeStatusPayload {
   notificationTitle: string;
 }
 
+interface NativeNodeNapiBridge {
+  startNode?: (homeDir: string, onResponse: (line: string) => void) => void;
+  sendIpc?: (jsonLine: string) => void;
+}
+
 /**
  * ArkTS <-> embedded Node/NAPI IPC bridge for HarmonyOS.
  * Commands match `createMobileIpcHandler` in `src/memory/mobile-runtime.ts`.
@@ -24,21 +29,23 @@ export class NodeBridge {
     return NodeBridge.instance;
   }
 
-  ensureStarted(_context: common.UIAbilityContext): void {
+  private getNativeBridge(): NativeNodeNapiBridge | undefined {
+    return (globalThis as Record<string, Object | undefined>)['__mnesicNodeNapi'] as NativeNodeNapiBridge | undefined;
+  }
+
+  ensureStarted(context: common.UIAbilityContext): void {
     if (this.started) return;
     this.started = true;
+    const homeDir = `${context.filesDir}/mnesic-home`;
+    this.getNativeBridge()?.startNode?.(homeDir, (line: string) => {
+      this.handleIpcResponse(line);
+    });
     this.sendIpcCommand(JSON.stringify({ id: 'start', cmd: 'start', enableTunnel: false }));
   }
 
   toggleTunnel(enabled: boolean): void {
     this.tunnelEnabled = enabled;
     this.sendIpcCommand(JSON.stringify({ id: 'toggle', cmd: 'toggle_tunnel', enabled }));
-    this.emitStatus({
-      running: this.started,
-      tunnelEnabled: this.tunnelEnabled,
-      tunnelState: enabled ? 'READY' : 'OFFLINE',
-      notificationTitle: enabled ? 'Mnesic Node Online — Tap to Stop' : 'Mnesic Local Bank Active (Offline)',
-    });
   }
 
   onLifecyclePause(): void {
@@ -53,8 +60,21 @@ export class NodeBridge {
     this.statusListeners.push(listener);
   }
 
-  sendIpcCommand(_jsonLine: string): void {
-    // Dispatches JSON-line IPC into the bundled rawfile/nodejs-project/main.mjs NAPI host.
+  sendIpcCommand(jsonLine: string): void {
+    this.getNativeBridge()?.sendIpc?.(jsonLine);
+  }
+
+  private handleIpcResponse(raw: string): void {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, Object | undefined>;
+      const status = (parsed['result'] ?? parsed['status']) as MobileNodeStatusPayload | undefined;
+      if (status && typeof status === 'object' && typeof status.running === 'boolean') {
+        this.tunnelEnabled = Boolean(status.tunnelEnabled);
+        this.emitStatus(status);
+      }
+    } catch {
+      // ignore malformed IPC line
+    }
   }
 
   private emitStatus(status: MobileNodeStatusPayload): void {

@@ -189,7 +189,12 @@ export function verifyEvidenceAnchor(
     readonly priorContextEvents?: readonly CanonicalEvent[];
   } = {},
 ): EvidenceVerificationResult {
-  const maxWindow = options.maxProposalWindow ?? 3;
+  const maxWindow =
+    typeof options.maxProposalWindow === 'number' &&
+    Number.isFinite(options.maxProposalWindow) &&
+    options.maxProposalWindow > 0
+      ? Math.floor(options.maxProposalWindow)
+      : 3;
   const allowUnknown = options.allowUnknownActor === true;
   const isDirectActorAllowed = (kind: EventActorKind): boolean =>
     kind === 'human' || (allowUnknown && kind === 'unknown');

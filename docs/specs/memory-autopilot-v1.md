@@ -1,6 +1,6 @@
 # 记忆自动唤起 实现总结 v1.1：自动唤起召回与轮末存记忆（MCP + Skill）
 
-describes-truth-as-of: 0795112
+describes-truth-as-of: 145f430
 generation: 纲领蜕变 capstone——本文是**实现总结**不是纲领。真理源是 `src/memory/` 与 `test/`；行为声明锚定 probe 锁，超出覆盖处标注"推断"。lint `scripts/spec-probe-lint.mjs` 守护引用活性与新鲜度。
 
 > 历史注：前身为 PROTO-2 设计稿（2026-12-15）→ v1.0 生产纲领（2026-12-21 扶正毕业）。§7 对抗审查记录是设计史档案原样保留。蜕变时"本文档先于代码，任何实现偏离本文档的行为视为 bug"一句已**废除**——方向 inverted：代码是真理，文档是影子，实现偏离文档时先问文档是否过期。

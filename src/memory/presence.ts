@@ -191,6 +191,7 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
   // beats cannot impersonate a known/pinned device ID with an attacker-generated key.
   const pinnedActivePubByDevice = new Map<string, Set<string>>();
   const revokedOrRetiredDevices = new Set<string>();
+  const revokedOrRetiredPubs = new Set<string>();
   try {
     const idFile = path.join(homeDir, 'device-identity', 'device-key.json');
     if (fs.existsSync(idFile)) {
@@ -211,6 +212,7 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
         pinnedActivePubByDevice.set(k.device_id, s);
       } else {
         revokedOrRetiredDevices.add(k.device_id);
+        if (k.public_key_spki_b64) revokedOrRetiredPubs.add(`${k.device_id}\0${k.public_key_spki_b64}`);
       }
     }
   } catch { /* absent or unreadable trust registry */ }
@@ -333,6 +335,10 @@ export function scanLiveness(homeDir: string, knownInstanceIds: ReadonlySet<stri
           }
           authoritativeDeviceId = certVerdict.cert.issuer_device_id;
           presentedDevicePub = certVerdict.cert.issuer_public_key_spki_b64;
+        }
+        if (revokedOrRetiredPubs.has(`${authoritativeDeviceId}\0${presentedDevicePub}`)) {
+          forgerySeen = true;
+          continue;
         }
         const pinnedPubs = pinnedActivePubByDevice.get(authoritativeDeviceId);
         if (pinnedPubs) {

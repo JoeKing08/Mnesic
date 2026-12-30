@@ -219,6 +219,7 @@ export function appendProvenanceRecord(
     return;
   }
   const filePath = provenanceLedgerPath(homeDir);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const line = JSON.stringify(rec) + '\n';
   // birth-cert: replication=home-scoped-default-optional-opaque-id-tuples-low-qos; closure=atomic-compact-above-2000-lines; ignition=memory-write-update-playbook-distill
   fs.appendFileSync(filePath, line, { mode: 0o600 });
@@ -268,17 +269,20 @@ export function lookupByMemory(
   homeDir: string,
   visibleSpaces: readonly string[],
   memoryId: string,
+  options: { readonly store?: StreamStore | null } = {},
 ): MemoryProvenanceResult {
   const allowed = new Set(visibleSpaces);
   if (allowed.size === 0 || !memoryId) {
     return { born_from: null, updated_from: [] };
   }
   const { records } = loadLedger(homeDir);
-  let store: StreamStore | null = null;
-  try {
-    store = new StreamStore(homeDir);
-  } catch {
-    store = null;
+  let store: StreamStore | null = options.store !== undefined ? options.store : null;
+  if (options.store === undefined) {
+    try {
+      store = new StreamStore(homeDir);
+    } catch {
+      store = null;
+    }
   }
   const beaconCache = new Map<string, Set<string>>();
 
@@ -305,8 +309,14 @@ export function lookupByMemory(
 
     if (isBorn && bornFrom === null) {
       bornFrom = ref;
-    } else if (isUpdated || isBorn) {
+    } else if (isUpdated) {
       updatedFrom.push(ref);
+    } else if (isBorn && bornFrom !== null) {
+      // Multi-bank mirrored birth of the same memory_id shares origin+beacon; don't
+      // pollute updated_from with sibling bank copies of the original birth.
+      if (ref.origin !== bornFrom.origin || ref.beacon !== bornFrom.beacon) {
+        updatedFrom.push(ref);
+      }
     }
   }
 
@@ -440,37 +450,61 @@ export function importProvenanceSyncTuples(
       for (const eid of eids) existing.add(`${rec.space}:updated:${mid}:${rec.beacon}:${eid}:${rec.origin}`);
     }
   }
+  const newLines: string[] = [];
   let imported = 0;
   let skipped = 0;
   for (const t of tuples) {
+    const space = typeof t?.space === 'string' ? t.space.trim() : '';
     if (
       !t ||
-      typeof t.space !== 'string' ||
+      space.length === 0 ||
+      space.length > 64 ||
       typeof t.memory_id !== 'string' ||
+      t.memory_id.length === 0 ||
+      t.memory_id.length > 128 ||
       typeof t.beacon !== 'string' ||
+      t.beacon.length > 128 ||
       typeof t.entry_id !== 'string' ||
+      t.entry_id.length > 128 ||
+      (t.kind !== 'born' && t.kind !== 'updated') ||
       !VALID_ORIGINS.has(t.origin)
     ) {
       skipped += 1;
       continue;
     }
-    const kind = t.kind === 'updated' ? 'updated' : 'born';
-    const k = `${t.space}:${kind}:${t.memory_id}:${t.beacon}:${t.entry_id}:${t.origin}`;
+    const k = `${space}:${t.kind}:${t.memory_id}:${t.beacon}:${t.entry_id}:${t.origin}`;
     if (existing.has(k)) {
       skipped += 1;
       continue;
     }
     existing.add(k);
-    appendProvenanceRecord(homeDir, {
-      at: typeof t.at === 'string' && t.at ? t.at : new Date().toISOString(),
+    const rec: ProvenanceRecord = {
+      at: typeof t.at === 'string' && t.at.length > 0 && t.at.length <= 64 ? t.at : new Date().toISOString(),
       origin: t.origin,
       beacon: t.beacon,
-      space: t.space,
-      born_ids: kind === 'born' ? [t.memory_id] : [],
-      updated_ids: kind === 'updated' ? [t.memory_id] : [],
+      space,
+      born_ids: t.kind === 'born' ? [t.memory_id] : [],
+      updated_ids: t.kind === 'updated' ? [t.memory_id] : [],
       source_entry_ids: t.entry_id ? [t.entry_id] : [],
-    });
+    };
+    newLines.push(JSON.stringify(rec));
     imported += 1;
+  }
+  if (newLines.length > 0) {
+    const filePath = provenanceLedgerPath(homeDir);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+    fs.appendFileSync(filePath, newLines.join('\n') + '\n', { mode: 0o600 });
+    ledgerCache.delete(filePath);
+    const { lineCount } = loadLedger(homeDir);
+    const effectiveTrigger = Math.max(PROVENANCE_COMPACT_THRESHOLD, nextCompactAtLine.get(filePath) ?? PROVENANCE_COMPACT_THRESHOLD);
+    if (lineCount > effectiveTrigger) {
+      try {
+        const res = compactProvenanceLedger(homeDir);
+        nextCompactAtLine.set(filePath, Math.max(PROVENANCE_COMPACT_THRESHOLD, res.after + Math.floor(PROVENANCE_COMPACT_THRESHOLD / 4)));
+      } catch {
+        // compaction failure must never fail tuple import
+      }
+    }
   }
   return { imported, skipped };
 }

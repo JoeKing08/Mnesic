@@ -28,6 +28,12 @@ npm test
 
 **远程 MCP 接入**（wave-7，让网页端/远端宿主走 HTTP 而不是 stdio）：
 
+- **推荐（零 VPS / 固定永久 URL）**：部署 [`deploy/cf-worker/`](deploy/cf-worker/README.md) 到个人 Cloudflare Workers Free 账号（基于 SQLite Durable Object + WebSocket Hibernation，免绑卡、无需域名、无需每次重启更换 Connector URL）：
+  1. `cd deploy/cf-worker && npx wrangler login && npx wrangler deploy`
+  2. `npx wrangler secret put` 写入设备令牌 `MNS_DEVICES_JSON` 与路由 `MNS_TUNNEL_ROUTES_JSON`（可选 Ed25519 公钥 `MNS_DEVICE_PUBKEYS_JSON`）
+  3. 本地/移动端经出站反向隧道连向 `wss://<你的worker>.workers.dev/tunnel/connect`，网页端宿主一次性绑定 `https://<你的worker>.workers.dev/mcp/<route_id>/<label>/<cap_token>`
+- **自建 VPS / 本机直连**：自有服务器可运行零依赖 `src/memory/relay-server.ts`（同一套 Reverse MCP 协议），或直接前置 TLS 反代启动本机 HTTP 端点：
+
 ```bash
 node dist/src/memory/memory-sync.js remote-init --home ~/.mns --label default   # 每台主机一次
 node dist/src/memory/mcp-http-server.js --home ~/.mns --port 8710             # 启动远程端点

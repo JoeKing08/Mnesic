@@ -514,3 +514,36 @@ test('xiaob-r6-audit: relay-client rejects null JSON header and non-integer payl
   const floatSizeErr = await sendMockResponse(JSON.stringify({ ok: true, size: 1.5 }));
   assert.ok(floatSizeErr && /invalid relay response payload size/i.test(floatSizeErr.message), `expected invalid size error, got ${String(floatSizeErr)}`);
 });
+
+test('xiaob-s2-r3-audit: relay-server refuses .tmp- quota-leak filenames, control chars, and trailing/double slashes', async () => {
+  const relayHome = mkHome('mns-relay-s2r3-');
+  const { startRelayServer } = await import('../src/memory/relay-server.js');
+  const { relayPut } = await import('../src/memory/relay-client.js');
+  const srv = startRelayServer(relayHome, {
+    port: 0,
+    allow_insecure_plaintext: true,
+    devices: { 'dev-a': 'tok-a-secret', 'dev-b': 'tok-b-secret' },
+    quota_mb: 1,
+    ttl_days: 7,
+  }, { log: () => {} });
+  await new Promise((r) => setTimeout(r, 150));
+  const port = (srv.address() as { port: number }).port;
+  const ep = { host: '127.0.0.1', port };
+  try {
+    for (const badName of [
+      'dev-a/poison.tmp-1234',
+      'dev-a/sub//file.bin',
+      'dev-a/dir/',
+      'dev-a/./file.bin',
+      'dev-a/ctrl\nname.bin',
+    ]) {
+      const res = await relayPut(ep, 'tok-a-secret', 'dev-a', 'dev-b', badName, Buffer.from('x'));
+      assert.equal(res.ok, false, `bad filename '${badName}' must be refused`);
+    }
+    const okRes = await relayPut(ep, 'tok-a-secret', 'dev-a', 'dev-b', 'dev-a/legit.bin', Buffer.from('ok'));
+    assert.equal(okRes.ok, true, 'valid filename with matching token must succeed');
+  } finally {
+    srv.close();
+    fs.rmSync(relayHome, { recursive: true, force: true });
+  }
+});

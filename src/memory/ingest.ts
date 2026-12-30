@@ -12,6 +12,8 @@
 
 import dns from 'node:dns';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -143,28 +145,131 @@ export function assertSafePublicUrl(rawUrl: string): URL {
   return parsed;
 }
 
+interface ResolvedPublicTarget {
+  readonly url: URL;
+  readonly address: string;
+  readonly family: 4 | 6;
+}
+
+async function resolveSafePublicUrl(rawUrl: string): Promise<ResolvedPublicTarget> {
+  const parsed = assertSafePublicUrl(rawUrl);
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const ipKind = net.isIP(host);
+  if (ipKind === 4 || ipKind === 6) {
+    return { url: parsed, address: host, family: ipKind };
+  }
+  const records = await dns.promises.lookup(host, { all: true });
+  if (records.length === 0) {
+    throw new Error(`DNS lookup returned no addresses for ${host}`);
+  }
+  for (const rec of records) {
+    if (rec.family === 4 && isPrivateIpv4(rec.address)) {
+      throw new Error(`Blocked DNS resolution of ${host} to private/loopback IPv4 ${rec.address}`);
+    }
+    if (rec.family === 6 && isPrivateIpv6(rec.address)) {
+      throw new Error(`Blocked DNS resolution of ${host} to private/loopback IPv6 ${rec.address}`);
+    }
+  }
+  const first = records[0]!;
+  return {
+    url: parsed,
+    address: first.address,
+    family: first.family === 6 ? 6 : 4,
+  };
+}
+
 /**
  * Resolve DNS before connecting and verify no resolved IP belongs to private/loopback/CGNAT space,
  * blocking DNS rebinding and internal host aliases.
  */
 export async function assertSafePublicUrlResolved(rawUrl: string): Promise<URL> {
-  const parsed = assertSafePublicUrl(rawUrl);
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (net.isIP(host) === 0) {
-    const records = await dns.promises.lookup(host, { all: true });
-    if (records.length === 0) {
-      throw new Error(`DNS lookup returned no addresses for ${host}`);
-    }
-    for (const rec of records) {
-      if (rec.family === 4 && isPrivateIpv4(rec.address)) {
-        throw new Error(`Blocked DNS resolution of ${host} to private/loopback IPv4 ${rec.address}`);
+  return (await resolveSafePublicUrl(rawUrl)).url;
+}
+
+function pinnedHttpGet(
+  target: ResolvedPublicTarget,
+  timeoutMs: number,
+  maxBytes: number,
+): Promise<{ status: number; location: string | null; contentType: string; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const isHttps = target.url.protocol === 'https:';
+    const mod = isHttps ? https : http;
+    const hostname = target.url.hostname.replace(/^\[|\]$/g, '');
+    const pinnedLookup: http.RequestOptions['lookup'] = (_host, opts, cb) => {
+      const callback = typeof opts === 'function' ? opts : cb;
+      if (typeof opts === 'object' && opts !== null && (opts as { all?: boolean }).all) {
+        (callback as unknown as (err: null, addrs: Array<{ address: string; family: number }>) => void)(
+          null,
+          [{ address: target.address, family: target.family }],
+        );
+      } else {
+        (callback as (err: null, address: string, family: number) => void)(null, target.address, target.family);
       }
-      if (rec.family === 6 && isPrivateIpv6(rec.address)) {
-        throw new Error(`Blocked DNS resolution of ${host} to private/loopback IPv6 ${rec.address}`);
+    };
+    const reqOpts: https.RequestOptions = {
+      protocol: target.url.protocol,
+      hostname,
+      port: target.url.port ? Number(target.url.port) : (isHttps ? 443 : 80),
+      path: `${target.url.pathname}${target.url.search}`,
+      method: 'GET',
+      headers: {
+        host: target.url.host,
+        accept: 'text/html,application/json;q=0.9,*/*;q=0.8',
+      },
+      lookup: pinnedLookup,
+      ...(isHttps && net.isIP(hostname) === 0 ? { servername: hostname } : {}),
+    };
+
+    let settled = false;
+    const finish = (err: Error | null, res?: { status: number; location: string | null; contentType: string; body: Buffer }): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else if (res) resolve(res);
+    };
+
+    const req = mod.request(reqOpts, (res) => {
+      const status = res.statusCode ?? 0;
+      const rawLoc = res.headers.location;
+      const location = Array.isArray(rawLoc) ? (rawLoc[0] ?? null) : (rawLoc ?? null);
+      const rawCt = res.headers['content-type'];
+      const contentType = Array.isArray(rawCt) ? (rawCt[0] ?? '') : (rawCt ?? '');
+
+      if (status >= 300 && status < 400) {
+        res.resume();
+        finish(null, { status, location, contentType, body: Buffer.alloc(0) });
+        return;
       }
-    }
-  }
-  return parsed;
+
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      res.on('data', (chunk: Buffer | string) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.length;
+        if (totalBytes > maxBytes) {
+          res.destroy();
+          req.destroy();
+          finish(new Error(`Response body exceeded max byte limit (${maxBytes})`));
+          return;
+        }
+        chunks.push(buf);
+      });
+      res.on('end', () => {
+        finish(null, { status, location, contentType, body: Buffer.concat(chunks, totalBytes) });
+      });
+      res.on('error', (err) => finish(err));
+    });
+
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish(new Error(`Request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    timer.unref();
+
+    req.on('error', (err) => finish(err));
+    req.end();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1433,45 +1538,26 @@ export async function ingestPublicUrl(
   const maxBytes = options.maxBytes ?? 10 * 1024 * 1024;
   const timeoutMs = options.timeoutMs ?? 15000;
   let currentUrl = rawUrl;
-  let res: Response | null = null;
+  let finalResp: { status: number; location: string | null; contentType: string; body: Buffer } | null = null;
   for (let hop = 0; hop <= 3; hop += 1) {
-    const validated = await assertSafePublicUrlResolved(currentUrl);
-    const resp = await fetch(validated.href, {
-      redirect: 'manual',
-      headers: { accept: 'text/html,application/json;q=0.9,*/*;q=0.8' },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const target = await resolveSafePublicUrl(currentUrl);
+    const resp = await pinnedHttpGet(target, timeoutMs, maxBytes);
     if (resp.status >= 300 && resp.status < 400) {
-      const loc = resp.headers.get('location');
-      await resp.body?.cancel().catch(() => {});
-      if (!loc) throw new Error(`HTTP ${resp.status} redirect without Location header`);
-      currentUrl = new URL(loc, validated.href).href;
+      if (!resp.location) throw new Error(`HTTP ${resp.status} redirect without Location header`);
+      currentUrl = new URL(resp.location, target.url.href).href;
       if (hop === 3) throw new Error('Too many HTTP redirects (> 3)');
       continue;
     }
-    res = resp;
+    finalResp = resp;
     break;
   }
-  if (!res) throw new Error('Failed to fetch URL');
-  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${currentUrl}`);
-
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  if (res.body) {
-    const reader = res.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => {});
-        throw new Error(`Response body exceeded max byte limit (${maxBytes})`);
-      }
-      chunks.push(value);
-    }
+  if (!finalResp) throw new Error('Failed to fetch URL');
+  if (finalResp.status < 200 || finalResp.status >= 300) {
+    throw new Error(`HTTP ${finalResp.status} fetching ${currentUrl}`);
   }
-  const raw = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf8');
-  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+
+  const raw = finalResp.body.toString('utf8');
+  const contentType = finalResp.contentType.toLowerCase();
   const trimmed = raw.trimStart();
   const sessionSeed = sha256Hex(currentUrl).slice(0, 12);
 

@@ -46,12 +46,12 @@ export function relocateLedgerPath(homeDir: string): string {
 
 function readLedger(homeDir: string): RelocateIntent[] {
   const file = relocateLedgerPath(homeDir);
-  if (!fs.existsSync(file)) return [];
   let raw: string;
   try {
     raw = fs.readFileSync(file, 'utf8');
-  } catch {
-    return [];
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
   }
   const out: RelocateIntent[] = [];
   for (const line of raw.split('\n')) {
@@ -241,9 +241,11 @@ function executeIntent(engine: LocalOfflineEngine, intent: RelocateIntent, resum
     let tsProof: Record<string, unknown> | null = null;
     let tsPayloadObj: Record<string, unknown> | null = null;
     try {
-      const certPath = `${engine.getLayout('memory', intent.from_space).rootDir}/transactions/committed/${tsTxn}.finalized.json`;
-      const raw = JSON.parse(fs.readFileSync(certPath, 'utf8')) as { certificate?: { commit_intent_proof?: Record<string, unknown> } };
-      tsProof = raw.certificate?.commit_intent_proof ?? null;
+      if (typeof tsTxn === 'string' && tsTxn.length > 0 && !tsTxn.includes('/') && !tsTxn.includes('\\') && !tsTxn.includes('..')) {
+        const certPath = path.join(engine.getLayout('memory', intent.from_space).rootDir, 'transactions', 'committed', `${tsTxn}.finalized.json`);
+        const raw = JSON.parse(fs.readFileSync(certPath, 'utf8')) as { certificate?: { commit_intent_proof?: Record<string, unknown> } };
+        tsProof = raw.certificate?.commit_intent_proof ?? null;
+      }
     } catch { tsProof = null; }
     // tombstone payload reconstruction — the payload fields are deterministic given the inputs
     tsPayloadObj = {
@@ -309,9 +311,18 @@ export function relocateMemory(
   reason: string,
 ): RelocateResult {
   const homeDir = engine.homeDir;
-  // duplicate-intent guard: an open intent for the same memory resumes instead of forking
+  // duplicate-intent guard: an open intent for the same memory resumes only when
+  // from_space/to_space match; conflicting spaces fail closed instead of silently
+  // completing a different relocation route under the caller's request.
   const open = readLedger(homeDir).find((i) => i.memory_id === memoryId && i.phase !== 'done');
-  if (open) return executeIntent(engine, open, true);
+  if (open) {
+    if (open.from_space === fromSpace && open.to_space === toSpace) {
+      return executeIntent(engine, open, true);
+    }
+    throw new Error(
+      `relocate conflict: open intent ${open.op_id} already exists for ${memoryId} (${open.from_space} -> ${open.to_space}); resume it before relocating ${fromSpace} -> ${toSpace}`,
+    );
+  }
   const source = new MemoryBank(engine, { spaceId: fromSpace });
   const chainLen = source.scan({ include_history: true }).filter((e) => e.memory_id === memoryId && e.kind !== 'projection').length;
   const intent: RelocateIntent = {

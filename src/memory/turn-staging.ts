@@ -81,6 +81,9 @@ export class TurnStaging {
 
   ingest(sessionId: string, turn: Omit<StagedTurn, 'received_at'>): IngestResult {
     const b = this.getOrCreate(this.bucketKey(sessionId));
+    if (!Number.isSafeInteger(turn.turn_seq) || turn.turn_seq < 0) {
+      return { accepted: false, dedup: false, gap_recorded: false, bucket_turns: b.turns.length };
+    }
     const now = new Date().toISOString();
     b.last_seen = now;
 
@@ -115,10 +118,13 @@ export class TurnStaging {
   /** mechanical trigger evaluation — the ONLY three triggers the spec allows */
   dueForDistillation(nowMs: number, opts: { turnRhythm: number; idleMs: number }): Bucket[] {
     const due: Bucket[] = [];
+    const safeRhythm = Number.isFinite(opts.turnRhythm) && opts.turnRhythm > 0 ? opts.turnRhythm : Number.POSITIVE_INFINITY;
+    const safeIdleMs = Number.isFinite(opts.idleMs) && opts.idleMs >= 0 ? opts.idleMs : Number.POSITIVE_INFINITY;
     for (const b of this.buckets.values()) {
       if (b.distilled || b.permanent_failure || b.turns.length === 0) continue;
-      const idleFor = nowMs - Date.parse(b.last_seen);
-      if (b.closed || b.turns.length >= opts.turnRhythm || idleFor >= opts.idleMs) {
+      const lastSeenMs = Date.parse(b.last_seen);
+      const idleFor = Number.isFinite(lastSeenMs) && Number.isFinite(nowMs) ? nowMs - lastSeenMs : 0;
+      if (b.closed || b.turns.length >= safeRhythm || idleFor >= safeIdleMs) {
         due.push(b);
       }
     }

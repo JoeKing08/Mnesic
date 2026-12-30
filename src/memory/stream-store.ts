@@ -29,6 +29,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { encryptMemoryContent, decryptMemoryContent } from './keys.js';
 import { mintStreamForgetEvidence, scanStreamForgetEvidence, enforceStreamForgetEvidence } from './stream-forget.js';
+import { beaconLookup } from './beacons.js';
 import { loadOrCreateDeviceIdentity } from '../profile/local-offline/crypto-keys.js';
 
 const KEY_LEN = 32;
@@ -653,8 +654,15 @@ export function sweepStreamTtl(
   let immortalSkipped = 0;
   if (!(ttlDays > 0)) return { shredded, scanned, immortalSkipped };
   const ttlMs = ttlDays * 24 * 3600_000;
+  const isEdgeStreamBeacon = (beacon: string): boolean => {
+    if (beacon.startsWith('edge-')) return true;
+    const rec = beaconLookup(homeDir, beacon);
+    return typeof rec?.session_base === 'string' && rec.session_base.startsWith('edge-');
+  };
   const candidates: Array<{ entry_id: string; beacon: string }> = [];
-  for (const e of store.scanMetadata()) {
+  // destruction decisions must ride TRUTH, never projection: scanIndex() only validates
+  // segment byte-length and is blind to fixed-width same-size surgery (e.g. received_at edits).
+  for (const e of store.scanAll()) {
     scanned++;
     // collision-ledger entries: forensic artifacts ride a pure received_at clock —
     // consumption never comes BY DESIGN (they must never enter distillation), so the
@@ -671,7 +679,7 @@ export function sweepStreamTtl(
       // they ride the received_at clock instead (remote content loss is affordable — it is
       // not owner memory sovereignty, and force-distilling garbage would curate it INTO the
       // bank). Owner-domain unconsumed entries stay immortal until distillation owes them.
-      if (e.beacon.startsWith('edge-') && now.getTime() - Date.parse(e.received_at) > ttlMs) {
+      if (isEdgeStreamBeacon(e.beacon) && now.getTime() - Date.parse(e.received_at) > ttlMs) {
         candidates.push({ entry_id: e.entry_id, beacon: e.beacon });
       } else {
         immortalSkipped++;
@@ -682,25 +690,14 @@ export function sweepStreamTtl(
       candidates.push({ entry_id: e.entry_id, beacon: e.beacon });
     }
   }
-  // destruction decisions must ride TRUTH, never projection (irreversible-operation
-  // insurance): the index is a cost projection whose size-validation is blind to
-  // fixed-width same-size surgery. Before any key dies, re-read the entry's
-  // consumed_at from its segment — candidates are few by TTL design, the cost is
-  // negligible, and a stale projection must never back irreversible destruction.
   const truthCache = new Map<string, StreamEntry[]>();
   for (const c of candidates) {
     if (!truthCache.has(c.beacon)) truthCache.set(c.beacon, store.entriesOf(c.beacon));
     const truth = truthCache.get(c.beacon)!.find((x) => x.entry_id === c.entry_id);
     const isCollision = c.beacon.endsWith('--collision');
-    const edgeZombieTruth = truth !== undefined && truth.consumed_at === null && truth.beacon.startsWith('edge-');
+    const isEdgeBeacon = truth !== undefined && isEdgeStreamBeacon(truth.beacon);
+    const edgeZombieTruth = truth !== undefined && truth.consumed_at === null && isEdgeBeacon;
     if (!truth || (!isCollision && truth.consumed_at === null && !edgeZombieTruth)) continue; // truth says unconsumed owner-domain — projection lied, entry lives
-    // xiaob hunt round-9 (xiaoc mixed prescription): the consumption clock alone made zombie
-    // sessions immortal — never-closed sessions never distill, never consume, NaN-never-convict.
-    // Domain-split closure: EDGE-domain unconsumed entries ride the received_at clock (remote
-    // content loss is affordable — it is not owner memory sovereignty; force-distilling walked-
-    // away garbage would curate it INTO the bank). Owner-domain unconsumed entries stay immortal
-    // here — their closure is force-distillation via hourly zombie recovery, not destruction.
-    const isEdgeBeacon = truth.beacon.startsWith('edge-');
     const clockStart = isCollision ? truth.received_at : (truth.consumed_at ?? (isEdgeBeacon ? truth.received_at : null));
     if (clockStart === null) continue; // owner-domain undistilled — immortal until distillation, by doctrine
     if (now.getTime() - Date.parse(clockStart) > ttlMs) {

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(NodeMobile)
+import NodeMobile
+#endif
 
 /// Launches the embedded `nodejs-mobile` runtime inside the iOS app process
 /// (leaving the OS VPN Network Extension slot untouched) and connects two
@@ -7,6 +10,8 @@ final class NodeBridge {
     private let sqliteBridge = IosSqliteBridge()
     private var ipcWriteHandle: FileHandle?
     private var started = false
+    private let stopLock = NSLock()
+    private var stopAckSemaphore: DispatchSemaphore?
 
     func ensureStarted(homeDir: URL, deviceId: String, onStatusJson: @escaping (String) -> Void) {
         guard !started else { return }
@@ -26,6 +31,13 @@ final class NodeBridge {
         DispatchQueue.global(qos: .utility).async {
             let reader = FileHandle(fileDescriptor: ipcFromNode[0], closeOnDealloc: true)
             self.readLines(from: reader) { line in
+                if let data = line.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   (obj["id"] as? String) == "stop" {
+                    self.stopLock.lock()
+                    self.stopAckSemaphore?.signal()
+                    self.stopLock.unlock()
+                }
                 onStatusJson(line)
             }
         }
@@ -65,16 +77,26 @@ final class NodeBridge {
     }
 
     func shutdown() {
+        let sem = DispatchSemaphore(value: 0)
+        stopLock.lock()
+        stopAckSemaphore = sem
+        stopLock.unlock()
         sendIpcCommand(#"{"id":"stop","cmd":"stop"}"#)
-        sqliteBridge.closeAll()
+        DispatchQueue.global(qos: .utility).async {
+            _ = sem.wait(timeout: .now() + 3.0)
+            self.stopLock.lock()
+            self.stopAckSemaphore = nil
+            self.stopLock.unlock()
+            self.sqliteBridge.closeAll()
+        }
     }
 
     private func startNodeEngine(arguments: [String]) {
         // Bound to NodeMobile.xcframework's C entrypoint `node_start(int argc, char* argv[])`
-        var cStrings = arguments.map { strdup($0) }
-        defer { cStrings.forEach { free($0) } }
+        var cStrings: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) }
+        defer { cStrings.forEach { if let p = $0 { free(p) } } }
         #if canImport(NodeMobile)
-        // Call NodeMobile's exported start function when linked in Xcode
+        node_start(Int32(cStrings.count), &cStrings)
         #endif
     }
 

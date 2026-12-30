@@ -1,5 +1,7 @@
 /**
  * relay-client — device-side relay transport client (self-hosted-relay-v1 signed v0.3).
+ * Supports both native framed TCP/TLS (`mns-relay`) and HTTP(S) REST `/mailbox/`
+ * (`deploy/cf-worker/worker.js` Cloudflare Workers Free relay).
  * One request per connection (the protocol is stateless; mailboxes are the state).
  */
 import net from 'node:net';
@@ -7,15 +9,53 @@ import tls from 'node:tls';
 import fs from 'node:fs';
 
 export interface RelayEndpoint {
-  host: string;
-  port: number;
-  /** TLS hygiene: ca cert path for pinning the operator's cert, or 'insecure' for dev probes */
+  /** HTTP(S) base URL for Cloudflare Workers / HTTP mailbox relay (e.g. https://mnesic-relay.example.workers.dev) */
+  url?: string;
+  host?: string;
+  port?: number;
+  /** TLS hygiene: ca cert path for pinning the operator's cert, or tls_insecure for dev probes */
   tls_ca?: string;
   tls_insecure?: boolean;
+  /** Force TLS even on loopback hosts */
+  tls?: boolean;
+  /** Explicit opt-in for plaintext TCP/HTTP to non-loopback hosts */
+  allow_insecure_plaintext?: boolean;
+}
+
+function isLoopbackHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+}
+
+function resolveHttpBase(ep: RelayEndpoint): string | null {
+  if (!ep.url) return null;
+  let u: URL;
+  try {
+    u = new URL(ep.url);
+  } catch {
+    throw new Error(`invalid relay URL '${ep.url}'`);
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+    throw new Error(`relay URL must use https:// or http:// (got ${u.protocol})`);
+  }
+  if (u.protocol === 'http:' && !isLoopbackHost(u.hostname) && !ep.allow_insecure_plaintext) {
+    throw new Error('plaintext http:// relay URL to a non-loopback host requires allow_insecure_plaintext: true');
+  }
+  return u.toString().replace(/\/+$/, '');
+}
+
+function encodeMailboxPath(filename: string): string {
+  return filename.split('/').map((seg) => encodeURIComponent(seg)).join('/');
 }
 
 function connect(ep: RelayEndpoint): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
+    if (!ep.host || typeof ep.port !== 'number') {
+      reject(new Error('relay TCP endpoint requires host and port'));
+      return;
+    }
+    const host = ep.host;
+    const port = ep.port;
     let caBuf: Buffer | undefined;
     if (ep.tls_ca) {
       try {
@@ -40,14 +80,19 @@ function connect(ep: RelayEndpoint): Promise<net.Socket> {
       clearTimeout(timer);
       resolve(sock);
     };
-    if (ep.tls_insecure || ep.tls_ca) {
+    const usePlaintext =
+      ep.allow_insecure_plaintext === true ||
+      (isLoopbackHost(host) && !ep.tls_ca && !ep.tls_insecure && ep.tls !== true);
+    if (!usePlaintext) {
       sock = tls.connect({
-        host: ep.host, port: ep.port,
+        host,
+        port,
+        servername: net.isIP(host.replace(/^\[|\]$/g, '')) ? undefined : host,
         ca: caBuf ? [caBuf] : undefined,
         rejectUnauthorized: !ep.tls_insecure,
       }, onConnect) as unknown as net.Socket;
     } else {
-      sock = net.createConnection({ host: ep.host, port: ep.port }, onConnect);
+      sock = net.createConnection({ host, port }, onConnect);
     }
     sock.once('error', (err) => {
       if (settled) return;
@@ -157,7 +202,40 @@ async function rpc(
   });
 }
 
+async function httpFetch(url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  timer.unref();
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function relayPut(ep: RelayEndpoint, token: string, asDevice: string, targetDevice: string, filename: string, payload: Buffer, channel: 'ack' | 'data' = 'data'): Promise<{ ok: boolean; quota_full?: boolean; error?: string }> {
+  const base = resolveHttpBase(ep);
+  if (base) {
+    const res = await httpFetch(`${base}/mailbox/${encodeURIComponent(targetDevice)}/${encodeMailboxPath(filename)}`, {
+      method: 'PUT',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-mns-channel': channel,
+        'content-type': 'application/octet-stream',
+      },
+      body: new Uint8Array(payload),
+    });
+    let body: Record<string, unknown> = {};
+    try { body = (await res.json()) as Record<string, unknown>; } catch { /* non-json body */ }
+    if (res.status === 507 || body.quota_full === true) {
+      return { ok: false, quota_full: true, error: typeof body.error === 'string' ? body.error : 'quota_full' };
+    }
+    return {
+      ok: res.ok && body.ok !== false,
+      quota_full: false,
+      error: typeof body.error === 'string' ? body.error : (res.ok ? undefined : `HTTP ${res.status}`),
+    };
+  }
   // channel is EXPLICIT protocol state (xiaoc kill(2) fix) — never path-sniffed:
   // ctl/ack artifacts ride inside wire-batch frames, invisible in filenames
   const r = await rpc(ep, { op: 'put', token, as_device: asDevice, target_device: targetDevice, filename, size: payload.length, channel }, payload);
@@ -165,17 +243,46 @@ export async function relayPut(ep: RelayEndpoint, token: string, asDevice: strin
 }
 
 export async function relayList(ep: RelayEndpoint, token: string, device: string): Promise<Array<{ filename: string; size: number; at: string }>> {
+  const base = resolveHttpBase(ep);
+  if (base) {
+    const res = await httpFetch(`${base}/mailbox/${encodeURIComponent(device)}`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) throw new Error(`relay list refused: HTTP ${res.status}`);
+    const body = (await res.json()) as { files?: Array<{ filename: string; size: number; at: string }> };
+    return Array.isArray(body.files) ? body.files : [];
+  }
   const r = await rpc(ep, { op: 'list', token, device });
   if (!r.header.ok) throw new Error(`relay list refused: ${String(r.header.error ?? '?')}`);
   return (r.header.files as Array<{ filename: string; size: number; at: string }>) ?? [];
 }
 
 export async function relayGet(ep: RelayEndpoint, token: string, device: string, filename: string): Promise<Buffer | null> {
+  const base = resolveHttpBase(ep);
+  if (base) {
+    const res = await httpFetch(`${base}/mailbox/${encodeURIComponent(device)}/${encodeMailboxPath(filename)}`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (res.status === 404 || !res.ok) return null;
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > MAX_RESPONSE_PAYLOAD) throw new Error('relay response exceeds cap');
+    return Buffer.from(ab);
+  }
   const r = await rpc(ep, { op: 'get', token, device, filename });
   if (!r.header.ok) return null;
   return r.payload;
 }
 
 export async function relayAck(ep: RelayEndpoint, token: string, device: string, filename: string): Promise<void> {
+  const base = resolveHttpBase(ep);
+  if (base) {
+    await httpFetch(`${base}/mailbox/${encodeURIComponent(device)}/${encodeMailboxPath(filename)}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    return;
+  }
   await rpc(ep, { op: 'ack', token, device, filename });
 }

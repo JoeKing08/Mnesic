@@ -95,8 +95,17 @@ export class HarmonySqliteBridge {
   }
 
   async run(handle: number, sql: string, params: Array<relationalStore.ValueType>): Promise<number> {
-    await this.requireStore(handle).executeSql(sql, params);
-    return 1;
+    const store = this.requireStore(handle);
+    await store.executeSql(sql, params);
+    const rs = await store.querySql('SELECT changes() AS changes');
+    try {
+      if (rs.goToFirstRow()) {
+        return Number(rs.getLong(0));
+      }
+      return 0;
+    } finally {
+      rs.close();
+    }
   }
 
   async all(

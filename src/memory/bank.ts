@@ -2289,10 +2289,10 @@ export class MemoryBank {
           fs.writeFileSync(counterPath, JSON.stringify({ [sinceKey]: since }), { mode: 0o600 });
           if (prekeyPoolSize(this.engine.homeDir) < PREKEY_REPLENISH_WATERLINE) {
             mintPrekeys(this.engine.homeDir, PREKEY_POOL_TARGET - prekeyPoolSize(this.engine.homeDir));
-            publishBundle(this.engine.homeDir, identity);
+            publishBundle(this.engine.homeDir, identity, { versioned: true });
             fs.writeFileSync(counterPath, JSON.stringify({ [sinceKey]: 0 }), { mode: 0o600 });
           } else if (since >= 8) {
-            publishBundle(this.engine.homeDir, identity);
+            publishBundle(this.engine.homeDir, identity, { versioned: true });
             fs.writeFileSync(counterPath, JSON.stringify({ [sinceKey]: 0 }), { mode: 0o600 });
           }
         } catch { /* replenishment failure defers to the loud stall — never silent */ }

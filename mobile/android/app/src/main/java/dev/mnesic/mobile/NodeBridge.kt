@@ -35,6 +35,12 @@ class NodeBridge(
 
     private val started = AtomicBoolean(false)
     @Volatile private var ipcWriter: BufferedWriter? = null
+    // Retain ParcelFileDescriptor references for the lifetime of the bridge so GC never
+    // finalizes and closes active pipe file descriptors while streams are still using them.
+    private var ipcOutPfd: ParcelFileDescriptor? = null
+    private var ipcInPfd: ParcelFileDescriptor? = null
+    private var sqlReqPfd: ParcelFileDescriptor? = null
+    private var sqlRespPfd: ParcelFileDescriptor? = null
 
     fun ensureStarted(homeDir: File, deviceId: String) {
         if (!started.compareAndSet(false, true)) return
@@ -47,12 +53,14 @@ class NodeBridge(
         val sqlToJava = nativeCreatePipe() ?: error("failed to create sqlToJava pipe")
         val sqlFromJava = nativeCreatePipe() ?: error("failed to create sqlFromJava pipe")
 
-        val ipcOutPfd = ParcelFileDescriptor.adoptFd(ipcToNode[1])
-        ipcWriter = BufferedWriter(OutputStreamWriter(FileOutputStream(ipcOutPfd.fileDescriptor), Charsets.UTF_8))
+        val outPfd = ParcelFileDescriptor.adoptFd(ipcToNode[1])
+        ipcOutPfd = outPfd
+        ipcWriter = BufferedWriter(OutputStreamWriter(FileOutputStream(outPfd.fileDescriptor), Charsets.UTF_8))
 
         // Reader thread for JSON-line responses from Node
         Thread({
             val pfd = ParcelFileDescriptor.adoptFd(ipcFromNode[0])
+            ipcInPfd = pfd
             BufferedReader(InputStreamReader(FileInputStream(pfd.fileDescriptor), Charsets.UTF_8)).use { reader ->
                 while (true) {
                     val line = reader.readLine() ?: break
@@ -65,6 +73,8 @@ class NodeBridge(
         Thread({
             val reqPfd = ParcelFileDescriptor.adoptFd(sqlToJava[0])
             val respPfd = ParcelFileDescriptor.adoptFd(sqlFromJava[1])
+            sqlReqPfd = reqPfd
+            sqlRespPfd = respPfd
             val reader = BufferedReader(InputStreamReader(FileInputStream(reqPfd.fileDescriptor), Charsets.UTF_8))
             val writer = BufferedWriter(OutputStreamWriter(FileOutputStream(respPfd.fileDescriptor), Charsets.UTF_8))
             reader.use { r ->
@@ -125,12 +135,12 @@ class NodeBridge(
                     result.put("changes", res["changes"] ?: 0L)
                 }
                 "get" -> {
-                    val params = jsonArrayToStringArray(req.optJSONArray("params"))
+                    val params = jsonArrayToAnyArray(req.optJSONArray("params"))
                     val row = sqliteBridge.get(req.getInt("handle"), req.getString("sql"), params)
                     result.put("row", row?.let { JSONObject(it) } ?: JSONObject.NULL)
                 }
                 "all" -> {
-                    val params = jsonArrayToStringArray(req.optJSONArray("params"))
+                    val params = jsonArrayToAnyArray(req.optJSONArray("params"))
                     val rows = sqliteBridge.all(req.getInt("handle"), req.getString("sql"), params)
                     val arr = JSONArray()
                     rows.forEach { arr.put(JSONObject(it)) }
@@ -159,10 +169,23 @@ class NodeBridge(
 
     private fun extractNodeAssetsIfNeeded(): File {
         val dest = File(context.filesDir, "nodejs-project")
-        if (File(dest, "main.mjs").exists() && File(dest, "dist/src/memory/mobile-runtime.js").exists()) {
+        val stampFile = File(dest, ".asset-stamp")
+        val currentStamp = try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            "${info.lastUpdateTime}:${info.longVersionCode}"
+        } catch (_: Exception) {
+            "unknown"
+        }
+        val existingStamp = if (stampFile.exists()) stampFile.readText().trim() else ""
+        if (existingStamp == currentStamp &&
+            File(dest, "main.mjs").exists() &&
+            File(dest, "dist/src/memory/mobile-runtime.js").exists()
+        ) {
             return dest
         }
+        if (dest.exists()) dest.deleteRecursively()
         copyAssetTree("nodejs-project", dest)
+        stampFile.writeText(currentStamp)
         return dest
     }
 

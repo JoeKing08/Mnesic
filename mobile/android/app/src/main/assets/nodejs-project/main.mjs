@@ -6,11 +6,13 @@
  * `MnesicNodeService.kt` into `MobileNodeController`.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { createMobileIpcHandler, MobileNodeController } from './dist/src/memory/mobile-runtime.js';
 import { registerSqliteDriver } from './dist/src/profile/local-offline/sqlite-adapter.js';
+import { loadOrCreateDeviceIdentity } from './dist/src/profile/local-offline/crypto-keys.js';
 
 function flag(name, fallback) {
   const idx = process.argv.indexOf(`--${name}`);
@@ -90,16 +92,29 @@ if (sqlOutFd !== '' && sqlInFd !== '') {
   registerSqliteDriver(createPipeSqliteDriver(Number(sqlOutFd), Number(sqlInFd)));
 }
 
+fs.mkdirSync(homeDir, { recursive: true });
+const identity = loadOrCreateDeviceIdentity(homeDir);
 const configPath = path.join(homeDir, 'mobile-config.json');
-const saved = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')) : {};
+let saved = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')) : {};
+
+function writeConfigAtomic(filePath, obj) {
+  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
 
 const controller = new MobileNodeController({
   homeDir,
-  deviceId: saved.deviceId || deviceId,
+  deviceId: saved.deviceId || identity.device_id || deviceId,
   mcpTokens: saved.mcpTokens,
   relayTunnelUrl: saved.relayTunnelUrl,
   relayToken: saved.relayToken,
-  privateKeyPkcs8B64: saved.privateKeyPkcs8B64,
+  privateKeyPkcs8B64: saved.privateKeyPkcs8B64 || identity.private_key_pkcs8_b64,
 });
 
 const handleIpc = createMobileIpcHandler(controller);
@@ -109,6 +124,25 @@ const output = fs.createWriteStream('', { fd: ipcOutFd, encoding: 'utf8' });
 const rl = readline.createInterface({ input, crlfDelay: Infinity });
 rl.on('line', async (line) => {
   if (!line.trim()) return;
+  try {
+    const parsed = JSON.parse(line);
+    if (parsed && parsed.cmd === 'save_config' && parsed.config && typeof parsed.config === 'object' && !Array.isArray(parsed.config)) {
+      saved = { ...saved, ...parsed.config };
+      writeConfigAtomic(configPath, saved);
+      const st = controller.updateConfig({
+        deviceId: saved.deviceId || identity.device_id || deviceId,
+        mcpTokens: saved.mcpTokens,
+        relayTunnelUrl: saved.relayTunnelUrl,
+        relayToken: saved.relayToken,
+        privateKeyPkcs8B64: saved.privateKeyPkcs8B64 || identity.private_key_pkcs8_b64,
+      });
+      output.write(JSON.stringify({ id: parsed.id ?? '', ok: true, saved: true, result: st }) + '\n');
+      return;
+    }
+  } catch (err) {
+    output.write(JSON.stringify({ id: '', ok: false, error: err instanceof Error ? err.message : String(err) }) + '\n');
+    return;
+  }
   const res = await handleIpc(line);
   output.write(JSON.stringify(res) + '\n');
 });

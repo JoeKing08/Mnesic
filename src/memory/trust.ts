@@ -217,15 +217,26 @@ export function loadCommitIntentProof(
     const proof = payload.cert.commit_intent_proof ?? null;
     if (!proof) return { kind: 'absent' };
     // local_hash_integrity asserts nothing cryptographic by construction (single-device
-    // TCB meaning) — it is valid for what it claims, never a forgery of a signature
-    if (proof.mode === 'local_hash_integrity') return { kind: 'valid', proof };
+    // TCB meaning) — still verify scope binding so a cross-space/cross-txn cert cannot
+    // masquerade here; deriveMemoryTrustTier enforces that only ed25519_signed proofs
+    // earn cryptographic trust tiers (never owner_self/device_verified via unsigned mode).
+    const scopeOk = proof.txn_id === txnId && proof.namespace_id === verify.namespaceId && proof.space_id === verify.spaceId;
+    if (proof.mode === 'local_hash_integrity') {
+      if (!scopeOk) {
+        return {
+          kind: 'forged',
+          reason: 'local_hash_integrity proof scope mismatch — claims the wrong transaction/space',
+          claimed_signer: proof.signer_device_id ?? null,
+        };
+      }
+      return { kind: 'valid', proof };
+    }
     // responsibility cut (r4 regression lesson): the loader judges AUTHENTICITY — is
     // this signature cryptographically genuine. Authority (key status, revocation
     // timing, trust epochs) is the tier layer's business and it already implements
     // point-in-time semantics precisely. A revoked key's signature is still a true
     // signature; what it EARNS is the tier layer's call. Folding status into the
     // loader destroyed pre-revocation write-time tiers wholesale
-    const scopeOk = proof.txn_id === txnId && proof.namespace_id === verify.namespaceId && proof.space_id === verify.spaceId;
     const sigOk = verifyCommitIntentProofCryptographicBinding(proof);
     if (!scopeOk || !sigOk) {
       return {
@@ -332,6 +343,7 @@ export function deriveMemoryTrustTier(inputs: {
   const committedAtInput = inputs.committedAt;
   const effectiveStatus = ledgerEntry ? effectiveKeyStatusAt(ledgerEntry, committedAtInput) : null;
   const keyMaterialMatches =
+    proof.mode === 'ed25519_signed' &&
     ledgerEntry !== undefined &&
     proof.public_key_spki_b64 !== undefined &&
     ledgerEntry.public_key_spki_b64 === proof.public_key_spki_b64;

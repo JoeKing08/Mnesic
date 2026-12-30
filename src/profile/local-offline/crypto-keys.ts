@@ -4,6 +4,7 @@ import {
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
+  randomBytes,
   sign as cryptoSign,
   verify as cryptoVerify,
 } from 'node:crypto';
@@ -141,13 +142,27 @@ export interface TrustedKeysRegistry {
 }
 
 function writeAtomicExclusive(filePath: string, data: string): void {
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
+  const tmpPath = `${filePath}.tmp-${process.pid}-${randomBytes(8).toString('hex')}`;
+  const bytes = Buffer.from(data, 'utf8');
+  const fd = fs.openSync(tmpPath, 'wx', 0o600);
+  let closed = false;
   try {
-    fs.writeFileSync(tmpPath, data, 'utf8');
+    let written = 0;
+    while (written < bytes.length) {
+      const n = fs.writeSync(fd, bytes, written, bytes.length - written, written);
+      if (n <= 0) throw new Error(`short write for ${path.basename(filePath)} (${written}/${bytes.length} bytes)`);
+      written += n;
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    closed = true;
     ensureExclusiveAcl(tmpPath, 'file');
     fs.renameSync(tmpPath, filePath);
     ensureExclusiveAcl(filePath, 'file');
   } catch (err) {
+    if (!closed) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
     try { fs.unlinkSync(tmpPath); } catch { /* ignore cleanup errors */ }
     throw err;
   }
@@ -401,10 +416,14 @@ export function verifyCommitIntentProofSignature(
 
 export function loadTrustedDeviceKeys(homeDir: string): TrustedKeysRegistry {
   const filePath = path.join(homeDir, 'trusted-device-keys.json');
-  if (!fs.existsSync(filePath)) {
-    return { schema_version: '1.0.0', keys: [] };
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as TrustedKeysRegistry;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { schema_version: '1.0.0', keys: [] };
+    }
+    throw err;
   }
-  return JSON.parse(fs.readFileSync(filePath, 'utf8')) as TrustedKeysRegistry;
 }
 
 export function saveTrustedDeviceKeys(

@@ -1622,4 +1622,158 @@ describe('mns ingest — Canonical Event IR & acquisition invariants', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('audit-p0-p1: CLI distill uses loadDelegation(homeDir) (owner_delegated, not forged owner_self) and memory_ingest_commit preserves playbook slug/when_to_use', async () => {
+    const { initDelegate, loadDelegation } = await import('../src/memory/delegate-init.js');
+    const { createMemoryMcpHandler } = await import('../src/memory/mcp-server.js');
+    const { PLAYBOOK_CATEGORY, decodePlaybookEnvelope } = await import('../src/memory/playbooks.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mns-audit-p0-'));
+    try {
+      // P0-4: With a delegation certificate installed in homeDir, loadDelegation(homeDir) yields
+      // owner_delegated trust tier instead of signing imported content with root key as owner_self
+      initDelegate(dir, { days: 30 });
+      const delegation = loadDelegation(dir);
+      assert.ok(delegation, 'delegation cert must load');
+
+      const engine = new LocalOfflineEngine({ homeDir: dir, registry: memoryRegistry() });
+      const bank = new MemoryBank(engine);
+
+      const noteFile = path.join(dir, 'external-note.jsonl');
+      fs.writeFileSync(
+        noteFile,
+        [
+          JSON.stringify({ type: 'user', message: { role: 'user', content: 'We deploy the gateway using Blue-Green rollouts on port 8443.' } }),
+          JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'Noted: Blue-Green rollouts on port 8443.' } }),
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      const ingested = ingestLocalFile(noteFile);
+      assert.equal(ingested.streams.length, 1);
+      const stream = ingested.streams[0]!;
+      const ev1 = stream.events[0]!;
+      const distRes = await distillEventStreams(bank, [stream], {
+        delegation,
+        extractor: async () => ({
+          status: 'ok' as const,
+          candidates: [
+            {
+              content: 'Gateway uses Blue-Green rollouts on port 8443.',
+              category: 'fact',
+              importance: 500,
+              tags: ['deploy'],
+              evidence_mode: 'direct' as const,
+              human_quote: 'Blue-Green rollouts on port 8443',
+            },
+          ],
+        }),
+      });
+      assert.equal(distRes[0]!.result.written.length, 1, JSON.stringify(distRes[0]!.result));
+      const live = bank.scan({});
+      assert.equal(live.length, 1);
+      assert.equal(live[0]!.trust_tier, 'owner_delegated', 'delegated ingest must sign as owner_delegated, not owner_self');
+
+      // P1: memory_ingest_commit preserves slug & when_to_use on playbook candidates
+      const sampleFile = path.join(dir, 'runbook.jsonl');
+      fs.writeFileSync(
+        sampleFile,
+        [
+          JSON.stringify({ type: 'user', message: { role: 'user', content: 'To restart the worker safely, drain connections first and verify healthz returns 200.' } }),
+          JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'Got it, I will drain connections first and check healthz.' } }),
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      const handler = createMemoryMcpHandler(bank, dir, engine, ['bank']);
+      const turnRes = await handler('memory_turn', {
+        turn_seq: 1,
+        user_msg: 'staging runbook for ingest commit test',
+        user_msg_digest: 'staging runbook',
+      });
+      const beaconMatch = turnRes.content[0]!.text.match(/mns-sid-[0-9a-f]{32}/);
+      assert.ok(beaconMatch, `expected beacon in: ${turnRes.content[0]!.text}`);
+      const beacon = beaconMatch[0];
+
+      const stageRes = await handler('memory_ingest_stage', { source: sampleFile, confirm: true });
+      assert.ok(!stageRes.isError, stageRes.content[0]!.text);
+      const stageMatch = stageRes.content[0]!.text.match(/stg_[0-9a-f]{16}/);
+      assert.ok(stageMatch, `expected stage_id in: ${stageRes.content[0]!.text}`);
+      const stageId = stageMatch[0];
+
+      const commitRes = await handler('memory_ingest_commit', {
+        stage_id: stageId,
+        chunk_index: 0,
+        beacon,
+        candidates: [
+          {
+            content: '# Safe Worker Restart\n1. Drain connections.\n2. Verify /healthz returns 200.',
+            category: PLAYBOOK_CATEGORY,
+            importance: 500,
+            tags: ['ops'],
+            slug: 'safe-worker-restart',
+            when_to_use: 'Restarting the relay worker without dropping traffic.',
+            evidence_mode: 'direct',
+            human_quote: 'drain connections first and verify healthz returns 200',
+          },
+        ],
+      });
+      assert.ok(!commitRes.isError, commitRes.content[0]!.text);
+      const playbooks = bank.scan({}).filter((e) => e.category === PLAYBOOK_CATEGORY && !e.superseded && !e.forgotten);
+      assert.equal(playbooks.length, 1, 'playbook candidate with slug/when_to_use must commit cleanly via memory_ingest_commit');
+      const decoded = decodePlaybookEnvelope(playbooks[0]!.content!);
+      assert.equal(decoded.slug, 'safe-worker-restart');
+      assert.equal(decoded.when_to_use, 'Restarting the relay worker without dropping traffic.');
+
+      // xiaoc R1: volume_cap_hit retry on the same chunk_index must not collide with
+      // deterministicMemoryId from the initial 20-item batch.
+      const overflowFile = path.join(dir, 'overflow.jsonl');
+      const overflowLines: string[] = [];
+      for (let i = 1; i <= 22; i += 1) {
+        overflowLines.push(JSON.stringify({
+          type: 'user',
+          message: { role: 'user', content: `Project milestone alpha-${i} requires dedicated canary bucket bk-${i}.` },
+        }));
+      }
+      overflowLines.push(JSON.stringify({
+        type: 'assistant',
+        message: { role: 'assistant', content: 'Recorded all 22 milestone buckets.' },
+      }));
+      fs.writeFileSync(overflowFile, overflowLines.join('\n') + '\n', 'utf8');
+
+      const ovStageRes = await handler('memory_ingest_stage', { source: overflowFile, confirm: true });
+      assert.ok(!ovStageRes.isError, ovStageRes.content[0]!.text);
+      const ovStageId = ovStageRes.content[0]!.text.match(/stg_[0-9a-f]{16}/)![0];
+      const all22 = Array.from({ length: 22 }, (_, idx) => ({
+        content: `Milestone alpha-${idx + 1} uses canary bucket bk-${idx + 1} for rollout verification.`,
+        category: 'fact',
+        importance: 450,
+        tags: ['rollout'],
+        evidence_mode: 'direct',
+        human_quote: `Project milestone alpha-${idx + 1} requires dedicated canary bucket bk-${idx + 1}.`,
+      }));
+      const firstBatch = await handler('memory_ingest_commit', {
+        stage_id: ovStageId,
+        chunk_index: 0,
+        beacon,
+        candidates: all22,
+      });
+      assert.ok(!firstBatch.isError, firstBatch.content[0]!.text);
+      const firstJson = JSON.parse(firstBatch.content[0]!.text);
+      assert.equal(firstJson.volume_cap_hit, true);
+      assert.equal(firstJson.written.length, 20);
+      assert.equal(firstJson.next_chunk_index, 0);
+
+      const retryBatch = await handler('memory_ingest_commit', {
+        stage_id: ovStageId,
+        chunk_index: 0,
+        beacon,
+        candidates: all22.slice(20),
+      });
+      assert.ok(!retryBatch.isError, retryBatch.content[0]!.text);
+      const retryJson = JSON.parse(retryBatch.content[0]!.text);
+      assert.equal(retryJson.volume_cap_hit, false);
+      assert.equal(retryJson.written.length, 2, `overflow retry must write both remaining items without ID collision: ${retryBatch.content[0]!.text}`);
+      assert.equal(retryJson.rejected.length, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

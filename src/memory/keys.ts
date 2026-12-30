@@ -43,7 +43,21 @@ function assertSafeKeyComponent(value: string, field: string): void {
  */
 function atomicWriteKeyFile(p: string, key: Buffer): void {
   const tmp = `${p}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  fs.writeFileSync(tmp, key, { mode: 0o600, flag: 'wx' });
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    let written = 0;
+    while (written < key.length) {
+      const n = fs.writeSync(fd, key, written, key.length - written, written);
+      if (n <= 0) throw new Error(`short write creating key file (${written}/${key.length} bytes)`);
+      written += n;
+    }
+    fs.fsyncSync(fd);
+  } catch (err) {
+    try { fs.closeSync(fd); } catch { /* ignore */ }
+    try { fs.rmSync(tmp, { force: true }); } catch { /* cleanup best-effort */ }
+    throw err;
+  }
+  fs.closeSync(fd);
   try {
     // link(2) is the atomic no-clobber publish: it fails EEXIST if the target appeared
     // meanwhile, so the r11 loser-surfaces-winner semantics survive the tmp indirection
@@ -175,11 +189,18 @@ export class MemoryKeyStore {
     const failures: string[] = [];
     const shredOne = (target: string): void => {
       try {
+        // Use lstatSync so a symlink planted in memory-keys/ can never redirect
+        // random-byte overwrite onto an arbitrary file outside the key tree.
+        const st = fs.lstatSync(target);
+        if (st.isSymbolicLink()) {
+          failures.push(`${path.basename(target)}: refusing to follow symlink during key shred`);
+          return;
+        }
         // directories cannot hold key material — a collision in the debris namespace is
         // namespace evidence but not unshredded bytes; skipping is honest, recursing into
         // rm would be overreach destruction
-        if (fs.statSync(target).isDirectory()) return;
-        const len = fs.statSync(target).size;
+        if (st.isDirectory()) return;
+        const len = st.size;
         if (len > 0) {
           const fd = fs.openSync(target, 'r+');
           try {
@@ -212,11 +233,21 @@ export class MemoryKeyStore {
     const prefix = `${memoryId}.key`;
     try {
       for (const f of fs.readdirSync(dir)) {
-        if (f.startsWith(prefix) && f !== `${memoryId}.key` && fs.existsSync(path.join(dir, f))) {
-          shredOne(path.join(dir, f));
+        if (f.startsWith(prefix) && f !== `${memoryId}.key`) {
+          const sibling = path.join(dir, f);
+          try {
+            fs.lstatSync(sibling);
+          } catch (statErr) {
+            if ((statErr as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          }
+          shredOne(sibling);
         }
       }
-    } catch { /* directory itself absent — nothing left to shred */ }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        failures.push(`debris scan (${dir}): ${(err as Error).message}`);
+      }
+    }
     if (failures.length > 0) {
       throw new Error(`key shred incomplete for ${memoryId} — erasure evidence: ${failures.join('; ')}`);
     }

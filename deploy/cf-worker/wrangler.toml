@@ -1,0 +1,17 @@
+name = "mns-relay"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "RELAY_HUB", class_name = "MnesicRelayHub" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MnesicRelayHub"]
+
+# Configure secrets via `wrangler secret put` (never commit secrets here):
+#   MNS_DEVICES_JSON        - JSON map of { "<device_id>": "<relay_token>" }
+#   MNS_TUNNEL_ROUTES_JSON  - JSON map of { "<128bit_route_id>": "<device_id>" }
+#   MNS_DEVICE_PUBKEYS_JSON - Optional JSON map of { "<device_id>": "<ed25519_spki_b64>" }

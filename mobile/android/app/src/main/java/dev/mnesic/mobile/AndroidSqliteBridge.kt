@@ -1,6 +1,7 @@
 package dev.mnesic.mobile
 
 import android.database.Cursor
+import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -26,13 +27,59 @@ class AndroidSqliteBridge {
         return id
     }
 
+    private fun stripLeadingSqlComments(sql: String): String {
+        var i = 0
+        val n = sql.length
+        while (i < n) {
+            while (i < n && sql[i].isWhitespace()) i += 1
+            if (i + 1 < n && sql[i] == '-' && sql[i + 1] == '-') {
+                i += 2
+                while (i < n && sql[i] != '\n') i += 1
+                continue
+            }
+            if (i + 1 < n && sql[i] == '/' && sql[i + 1] == '*') {
+                i += 2
+                while (i + 1 < n && !(sql[i] == '*' && sql[i + 1] == '/')) i += 1
+                i = if (i + 1 < n) i + 2 else n
+                continue
+            }
+            break
+        }
+        return sql.substring(i)
+    }
+
     private fun execOne(db: SQLiteDatabase, stmt: String) {
+        val cleaned = stripLeadingSqlComments(stmt).trimEnd()
+        if (cleaned.isEmpty()) return
+        val upper = cleaned.uppercase()
         // Android SQLiteDatabase.execSQL() throws SQLiteException on statements that return rows
-        // (e.g., `PRAGMA journal_mode = WAL;` or `PRAGMA busy_timeout = 5000;`).
-        if (stmt.trimStart().startsWith("PRAGMA", ignoreCase = true)) {
-            db.rawQuery(stmt, null).use { it.moveToFirst() }
-        } else {
-            db.execSQL(stmt)
+        // (e.g., `PRAGMA journal_mode = WAL;` or `PRAGMA busy_timeout = 5000;`), and explicit
+        // BEGIN/COMMIT/ROLLBACK must bind through SQLiteSession so WAL reads/writes share the connection.
+        when {
+            upper.startsWith("PRAGMA") -> {
+                db.rawQuery(cleaned, null).use { it.moveToFirst() }
+            }
+            upper == "BEGIN" || upper.startsWith("BEGIN ") -> {
+                db.beginTransactionNonExclusive()
+            }
+            upper == "COMMIT" || upper.startsWith("COMMIT ") || upper == "END" || upper.startsWith("END ") -> {
+                if (db.inTransaction()) {
+                    db.setTransactionSuccessful()
+                    db.endTransaction()
+                } else {
+                    db.execSQL(cleaned)
+                }
+            }
+            (upper == "ROLLBACK" || upper.startsWith("ROLLBACK ")) && !upper.contains(" TO ") -> {
+                if (db.inTransaction()) {
+                    db.endTransaction()
+                } else {
+                    db.execSQL(cleaned)
+                }
+            }
+            else -> {
+                db.execSQL(cleaned)
+            }
         }
     }
 
@@ -43,8 +90,18 @@ class AndroidSqliteBridge {
             statements.firstOrNull()?.let { execOne(db, it) }
             return
         }
-        // PRAGMA journal_mode cannot run inside a transaction; execute individually if any PRAGMA is present.
-        if (statements.any { it.trimStart().startsWith("PRAGMA", ignoreCase = true) }) {
+        // PRAGMA journal_mode and explicit transaction control statements cannot be wrapped in beginTransaction().
+        val bypassTx = statements.any {
+            val upper = stripLeadingSqlComments(it).uppercase()
+            upper.startsWith("PRAGMA") ||
+                upper.startsWith("BEGIN") ||
+                upper.startsWith("COMMIT") ||
+                upper.startsWith("END") ||
+                upper.startsWith("ROLLBACK") ||
+                upper.startsWith("SAVEPOINT") ||
+                upper.startsWith("RELEASE")
+        }
+        if (bypassTx) {
             for (stmt in statements) {
                 execOne(db, stmt)
             }
@@ -132,14 +189,34 @@ class AndroidSqliteBridge {
         }
     }
 
-    fun get(handle: Int, sql: String, params: Array<String>): Map<String, Any?>? {
+    fun get(handle: Int, sql: String, params: Array<Any?>): Map<String, Any?>? {
         val rows = all(handle, sql, params)
         return rows.firstOrNull()
     }
 
-    fun all(handle: Int, sql: String, params: Array<String>): List<Map<String, Any?>> {
+    fun all(handle: Int, sql: String, params: Array<Any?>): List<Map<String, Any?>> {
         val db = requireDb(handle)
-        val cursor = db.rawQuery(sql, params)
+        val cursor = db.rawQueryWithFactory(
+            { _, masterQuery, editTable, query ->
+                params.forEachIndexed { idx, value ->
+                    val pos = idx + 1
+                    when (value) {
+                        null -> query.bindNull(pos)
+                        is Number -> if (value is Double || value is Float) {
+                            query.bindDouble(pos, value.toDouble())
+                        } else {
+                            query.bindLong(pos, value.toLong())
+                        }
+                        is ByteArray -> query.bindBlob(pos, value)
+                        else -> query.bindString(pos, value.toString())
+                    }
+                }
+                SQLiteCursor(masterQuery, editTable, query)
+            },
+            sql,
+            null,
+            null,
+        )
         val out = ArrayList<Map<String, Any?>>()
         cursor.use { c ->
             val cols = c.columnNames

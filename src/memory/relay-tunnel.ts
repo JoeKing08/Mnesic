@@ -136,8 +136,10 @@ class WsServerSocket {
 
   private onData(chunk: Buffer): void {
     if (this.closed) return;
-    // Hard buffer cap before concatenation to prevent pre-header OOM bursts.
-    if (this.buf.length + chunk.length > this.maxFrameBytes + 64) {
+    // Allow coalesced multi-frame TCP bursts (up to 8x maxFrameBytes) while enforcing
+    // strict per-frame maxFrameBytes inside the parser loop and on any trailing partial frame.
+    const burstCap = Math.max(this.maxFrameBytes * 8, 32 * 1024 * 1024);
+    if (this.buf.length + chunk.length > burstCap) {
       this.close(1009);
       return;
     }
@@ -515,7 +517,12 @@ export function startRelayTunnelServer(
     ws.onMessage((raw) => {
       let msg: Record<string, unknown>;
       try {
-        msg = JSON.parse(raw) as Record<string, unknown>;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          ws.close(1003);
+          return;
+        }
+        msg = parsed as Record<string, unknown>;
       } catch {
         ws.close(1003);
         return;
@@ -600,6 +607,12 @@ export function startRelayTunnelServer(
         return;
       }
 
+      if (msg.type === 'tunnel:ping') {
+        boundConn.lastPongAt = Date.now();
+        ws.sendJson({ type: 'tunnel:pong' });
+        return;
+      }
+
       if (msg.type === 'tunnel:ready') {
         boundConn.state = 'READY';
         boundConn.lastPongAt = Date.now();
@@ -667,6 +680,8 @@ export interface RelayTunnelClientOptions {
   readonly onSyncBeforeReady?: () => Promise<void>;
   /** Called if an active READY tunnel closes unexpectedly (not via local close()). */
   readonly onDisconnect?: () => void;
+  /** Optional client-side keepalive ping interval in ms (for hibernated Cloudflare Workers DO). */
+  readonly keepaliveIntervalMs?: number;
   readonly log?: (msg: string) => void;
 }
 
@@ -726,12 +741,14 @@ class ZeroDepWsClient {
     const wsKey = crypto.randomBytes(16).toString('base64');
     const expectedAccept = crypto.createHash('sha1').update(wsKey + WS_MAGIC).digest('base64');
     const transport = isSecure ? https : http;
+    const rawHost = parsed.hostname.replace(/^\[|\]$/g, '');
     const req = transport.request({
-      hostname: parsed.hostname,
+      hostname: rawHost,
       port: parsed.port ? Number(parsed.port) : (isSecure ? 443 : 80),
       path: `${parsed.pathname}${parsed.search}`,
       method: 'GET',
       headers: {
+        Host: parsed.host,
         Connection: 'Upgrade',
         Upgrade: 'websocket',
         'Sec-WebSocket-Version': '13',
@@ -739,7 +756,15 @@ class ZeroDepWsClient {
       },
     });
 
+    const connectTimer = setTimeout(() => {
+      try { req.destroy(); } catch { /* ignore */ }
+      this.emitError(new Error('websocket handshake timeout'));
+    }, 15_000);
+    connectTimer.unref();
+    const clearConnectTimer = (): void => { clearTimeout(connectTimer); };
+
     req.on('upgrade', (res, socket, head) => {
+      clearConnectTimer();
       const accept = String(res.headers['sec-websocket-accept'] ?? '');
       if (accept !== expectedAccept) {
         socket.destroy();
@@ -757,11 +782,15 @@ class ZeroDepWsClient {
     });
 
     req.on('response', (res) => {
+      clearConnectTimer();
       res.resume();
       this.emitError(new Error(`websocket upgrade rejected with HTTP ${res.statusCode ?? 0}`));
     });
 
-    req.on('error', (err) => this.emitError(err));
+    req.on('error', (err) => {
+      clearConnectTimer();
+      this.emitError(err);
+    });
     req.end();
   }
 
@@ -809,7 +838,8 @@ class ZeroDepWsClient {
 
   private onData(chunk: Buffer): void {
     if (this.closed) return;
-    if (this.buf.length + chunk.length > this.maxFrameBytes + 64) {
+    const burstCap = Math.max(this.maxFrameBytes * 8, 32 * 1024 * 1024);
+    if (this.buf.length + chunk.length > burstCap) {
       this.close(1009);
       return;
     }
@@ -902,12 +932,20 @@ class ZeroDepWsClient {
 
 export class RelayTunnelClient {
   private ws: ZeroDepWsClient | null = null;
+  private keepaliveTimer: NodeJS.Timeout | null = null;
   private epoch: number;
   private state: 'OFFLINE' | 'SYNCING' | 'READY' = 'OFFLINE';
   private closed = false;
 
   constructor(private readonly opts: RelayTunnelClientOptions) {
     this.epoch = opts.initialEpoch ?? 1;
+  }
+
+  private clearKeepalive(): void {
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
   }
 
   get currentState(): 'OFFLINE' | 'SYNCING' | 'READY' {
@@ -948,6 +986,7 @@ export class RelayTunnelClient {
       ws.onClose(() => {
         const wasReady = this.state === 'READY';
         if (this.ws === ws) {
+          this.clearKeepalive();
           this.ws = null;
           this.state = 'OFFLINE';
         }
@@ -957,11 +996,19 @@ export class RelayTunnelClient {
         }
       });
 
+      let lastActivityAt = Date.now();
       ws.onMessage((raw) => {
+        lastActivityAt = Date.now();
         let msg: Record<string, unknown>;
         try {
-          msg = JSON.parse(raw) as Record<string, unknown>;
+          const parsed = JSON.parse(raw);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+          msg = parsed as Record<string, unknown>;
         } catch {
+          return;
+        }
+
+        if (msg.type === 'tunnel:pong') {
           return;
         }
 
@@ -991,6 +1038,9 @@ export class RelayTunnelClient {
         }
 
         if (msg.type === 'tunnel:error') {
+          if (msg.error === 'epoch_stale' && typeof msg.current_epoch === 'number' && Number.isSafeInteger(msg.current_epoch)) {
+            this.epoch = Math.max(this.epoch, msg.current_epoch);
+          }
           fail(new Error(`tunnel auth/protocol error: ${String(msg.error ?? 'unknown')}`));
           try { ws.close(); } catch { /* ignore */ }
           return;
@@ -1014,6 +1064,22 @@ export class RelayTunnelClient {
 
         if (msg.type === 'tunnel:state' && msg.state === 'READY') {
           this.state = 'READY';
+          lastActivityAt = Date.now();
+          this.clearKeepalive();
+          if (typeof this.opts.keepaliveIntervalMs === 'number' && this.opts.keepaliveIntervalMs > 0) {
+            const pongTimeoutMs = Math.max(this.opts.keepaliveIntervalMs * 2 + 5_000, 10_000);
+            this.keepaliveTimer = setInterval(() => {
+              if (!this.closed && this.ws === ws && ws.isOpen) {
+                if (Date.now() - lastActivityAt > pongTimeoutMs) {
+                  this.opts.log?.('tunnel keepalive pong timeout — closing stale connection to trigger reconnect');
+                  try { ws.close(4001); } catch { /* ignore */ }
+                  return;
+                }
+                ws.send('{"type":"tunnel:ping"}');
+              }
+            }, this.opts.keepaliveIntervalMs);
+            this.keepaliveTimer.unref();
+          }
           if (!settled) {
             settled = true;
             resolve();
@@ -1079,6 +1145,7 @@ export class RelayTunnelClient {
   close(): void {
     this.closed = true;
     this.state = 'OFFLINE';
+    this.clearKeepalive();
     if (this.ws) {
       try { this.ws.close(1000); } catch { /* ignore */ }
       this.ws = null;

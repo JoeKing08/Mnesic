@@ -168,7 +168,20 @@ export function createMcpHttpDispatcher(home: string, tokens: Record<string, str
       const transportSessionId = rawTransportId && /^[\x21-\x7e]{1,128}$/.test(rawTransportId) ? rawTransportId : null;
       const isInitialize = rpcObj.method === 'initialize';
       const mintedTransportId = isInitialize ? `mns-ts-${crypto.randomBytes(16).toString('hex')}` : null;
-      const out = await dispatchRpc(handler, rpcObj as never, transportSessionId ? { transportSessionId } : undefined);
+      let out: unknown;
+      try {
+        out = await dispatchRpc(handler, rpcObj as never, transportSessionId ? { transportSessionId } : undefined);
+      } catch (err) {
+        return {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpcObj.id ?? null,
+            error: { code: -32603, message: String((err as Error)?.message ?? err).slice(0, 200) },
+          }),
+        };
+      }
       const outHeaders: Record<string, string> = { 'content-type': 'application/json' };
       if (mintedTransportId) outHeaders['mcp-session-id'] = mintedTransportId;
       return {
@@ -226,11 +239,13 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
       // must match its premise): loopback bind enforces loopback Hosts (DNS-rebinding
       // execution arm of constructive closure); exposed bind CANNOT pretend loopback
       // discipline exists — reverse-proxy deployments carry external hostnames by design.
-      const hostHeader = String(req.headers.host ?? '');
-      if (isLoopback(opts.host) && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(hostHeader)) {
+      const hostHeader = String(req.headers.host ?? '').trim();
+      if (isLoopback(opts.host) && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(hostHeader)) {
         const hostOnly = hostHeader.replace(/:\d+$/, '').toLowerCase();
-        const allowed = (opts.allowedHosts ?? []).map((h) => h.toLowerCase());
-        const suffixes = (opts.allowedHostSuffixes ?? []).map((h) => h.toLowerCase());
+        const allowed = (opts.allowedHosts ?? []).map((h) => h.trim().toLowerCase()).filter((h) => h.length > 0);
+        const suffixes = (opts.allowedHostSuffixes ?? [])
+          .map((h) => h.trim().toLowerCase().replace(/^\.+|\.+$/g, ''))
+          .filter((h) => h.length > 0);
         const suffixOk = suffixes.some((sfx) => hostOnly === sfx || hostOnly.endsWith('.' + sfx));
         if (!allowed.includes(hostOnly) && !suffixOk) {
           res.writeHead(403, { 'content-type': 'application/json' });
@@ -238,7 +253,7 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
           return;
         }
       }
-      if (req.headers.origin && !/^(https?:\/\/)?(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(req.headers.origin))) {
+      if (req.headers.origin && !/^(https?:\/\/)?(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(String(req.headers.origin).trim())) {
         res.writeHead(403, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'forbidden-origin' }));
         return;
@@ -317,6 +332,9 @@ export function serveMemoryMcpHttp(opts: HttpMcpOptions): http.Server {
     });
   });
 
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 35_000;
+  server.keepAliveTimeout = 5_000;
   server.listen(opts.port, opts.host, () => {
     console.log(`mns mcp: http listening on http://${opts.host}:${opts.port}/mcp (labels: ${labels.join(', ')})`);
     if (opts.allowedHosts?.length) {

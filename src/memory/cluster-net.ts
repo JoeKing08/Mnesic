@@ -77,15 +77,22 @@ const MAX_SEEN_PROOFS = 4096;
 function ratchetPath(homeDir: string): string { return path.join(homeDir, 'cluster-e2e-ratchet.jsonl'); }
 function loadRatchet(homeDir: string): Set<string> {
   const out = new Set<string>();
+  let raw: string;
   try {
-    for (const line of fs.readFileSync(ratchetPath(homeDir), 'utf8').split('\n')) {
-      if (!line) continue;
-      try {
-        const rec = JSON.parse(line) as { peer?: string };
-        if (typeof rec.peer === 'string') out.add(rec.peer);
-      } catch { /* torn tail line — corrosion localized, intact lines still bite */ }
+    raw = fs.readFileSync(ratchetPath(homeDir), 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return out; // no ratchet file yet = bootstrap state
     }
-  } catch { /* no ratchet file yet = bootstrap state */ }
+    throw err; // non-ENOENT read error MUST fail closed — never reopen plaintext window
+  }
+  for (const line of raw.split('\n')) {
+    if (!line) continue;
+    try {
+      const rec = JSON.parse(line) as { peer?: string };
+      if (typeof rec.peer === 'string') out.add(rec.peer);
+    } catch { /* torn tail line — corrosion localized, intact lines still bite */ }
+  }
   return out;
 }
 function setRatchet(homeDir: string, peerId: string): void {
@@ -122,7 +129,14 @@ function processInboundPayload(homeDir: string, senderClaim: string, payload: Bu
       return null;
     }
   }
-  if (loadRatchet(homeDir).has(senderClaim)) {
+  let ratchet: Set<string>;
+  try {
+    ratchet = loadRatchet(homeDir);
+  } catch (err) {
+    console.error(`cluster-net: REJECTED plaintext batch from '${senderClaim}' via ${transportTag} — ratchet unreadable (${(err as Error).message}); failing closed to prevent downgrade`);
+    return null;
+  }
+  if (ratchet.has(senderClaim)) {
     console.error(`cluster-net: REJECTED plaintext batch from '${senderClaim}' via ${transportTag} — this peer's ratchet has bitten (sealed batches accepted before); plaintext-after-sealed is a downgrade attempt, never silent`);
     return null;
   }
@@ -224,13 +238,22 @@ export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): ne
           if (preBuf.length < headerTotal) return;
         }
         try {
-          const header = JSON.parse(preBuf.subarray(4, headerTotal).toString('utf8')) as WireHeader;
+          const parsedHeader = JSON.parse(preBuf.subarray(4, headerTotal).toString('utf8')) as unknown;
+          if (!parsedHeader || typeof parsedHeader !== 'object' || Array.isArray(parsedHeader)) {
+            fail('header must be a JSON object');
+            return;
+          }
+          const header = parsedHeader as WireHeader;
+          if (typeof header.device_id !== 'string' || header.device_id.length === 0) {
+            fail('missing or non-string device_id');
+            return;
+          }
           const registry = loadClusterPeers(homeDir);
           const peer = registry.peers.find((p) => p.peer_device_id === header.device_id);
           if (!peer) { fail(`batch from unpaired device '${header.device_id}' — pairing is the admission ceremony, not network reachability`); return; }
           if (!verifyHandshake(peer.pairing_secret_b64, header.device_id, header.ts, header.proof)) { fail(`HMAC handshake failed from '${header.device_id}' (wrong secret or stale timestamp)`); return; }
           if (typeof header.size !== 'number' || !Number.isInteger(header.size) || header.size < 0 || header.size > PAYLOAD_CAP) { fail(`declared payload size ${header.size} outside cap ${PAYLOAD_CAP}`); return; }
-          if (!/^[\w\.-]+$/.test(header.filename) || header.filename.includes('..')) { fail(`hostile filename from '${header.device_id}'`); return; }
+          if (typeof header.filename !== 'string' || !/^[\w\.-]+$/.test(header.filename) || header.filename.includes('..')) { fail(`hostile filename from '${header.device_id}'`); return; }
           authed = { header };
           preBuf = Buffer.alloc(0);
         } catch (err) {
@@ -273,6 +296,9 @@ export function startClusterServer(homeDir: string, port = CLUSTER_TCP_PORT): ne
         console.error(`cluster-net: batch handling error: ${(err as Error).message}`);
       }
     });
+  });
+  server.on('error', (err) => {
+    console.error(`cluster-net: TCP listener error on port ${port}: ${(err as Error).message}`);
   });
   server.listen(port);
   return server;
@@ -328,15 +354,85 @@ function pushFile(host: string, port: number, header: WireHeader, payload: Buffe
 
 
 /** relay client config at home/relay-client.json (self-hosted-relay-v1 signed v0.3):
- *  {host, port, token, tls_ca?, tls_insecure?} — the token authenticates THIS device's
- *  mailbox access; write-side openness within token holders is the signed residual. */
+ *  {host, port, token, tls_ca?, tls_insecure?, allow_insecure_plaintext?} OR
+ *  {url: "https://...", token} for Cloudflare Workers HTTP `/mailbox/` relay.
+ *  The token authenticates THIS device's mailbox access. */
 interface RelayClientConfig extends RelayEndpoint { token: string }
 
 function loadRelayConfig(homeDir: string): RelayClientConfig | null {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(homeDir, 'relay-client.json'), 'utf8')) as RelayClientConfig;
-    return raw.host && raw.port && raw.token ? raw : null;
+    if (!raw || typeof raw !== 'object' || typeof raw.token !== 'string' || !raw.token) return null;
+    if (typeof raw.url === 'string' && raw.url.length > 0) return raw;
+    return raw.host && raw.port ? raw : null;
   } catch { return null; }
+}
+
+/**
+ * Single-source relay mailbox pull + E2EE envelope unsealing + downgrade-ratchet
+ * verification + atomic landing into `federation-ingress/<sender>/`.
+ * Shared by both `startClusterBridge` and `mns tunnel` two-phase `SYNCING -> READY`
+ * resume so sealed batches never bypass `processInboundPayload`.
+ */
+export async function pollRelayMailboxOnce(
+  homeDir: string,
+  deviceId: string,
+  log: (msg: string) => void = (m) => console.error(m),
+): Promise<number> {
+  const relay = loadRelayConfig(homeDir);
+  if (!relay) return 0;
+  let landed = 0;
+  try {
+    const mail = await relayList(relay, relay.token, deviceId);
+    for (const m of mail) {
+      const slash = m.filename.indexOf('/');
+      if (slash <= 0) continue; // foreign-shape name — never ours to ingest
+      const sender = m.filename.slice(0, slash);
+      const base = m.filename.slice(slash + 1);
+      // untrusted-relay defense: enforce the same single-segment filename grammar as
+      // direct TCP so a compromised relay or nested path cannot escape federation-ingress
+      // or trigger an infinite ENOENT poison loop
+      if (!/^[\w.-]+$/.test(sender) || sender.includes('..') || !/^[\w.-]+$/.test(base) || base.includes('..')) {
+        log(`cluster-net: REJECTED hostile relay filename '${m.filename}' — traversal/nested shape refused loud`);
+        try { await relayAck(relay, relay.token, deviceId, m.filename); } catch { /* best-effort */ }
+        continue;
+      }
+      try {
+        const data = await relayGet(relay, relay.token, deviceId, m.filename);
+        if (!data) continue;
+        // xiaoc implementation-round-1 kill-1: the relay receive path runs the SAME
+        // envelope pipe as direct — sealed mail is opened here (never ciphertext into
+        // the orchestrator), the ratchet bites on this transport too (downgrade
+        // cannot route around it), and the claimant is the server-enforced sender
+        // prefix (the relay path's handshake-equivalent).
+        const processed = processInboundPayload(homeDir, sender, data, 'relay');
+        if (!processed) {
+          await relayAck(relay, relay.token, deviceId, m.filename);
+          log(`cluster-net: relay mail ${m.filename} REJECTED at the envelope pipe — consumed loud, sender retention carries the bytes`);
+          continue;
+        }
+        const destDir = path.join(homeDir, 'federation-ingress', sender);
+        fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
+        const tmp = path.join(destDir, `${base}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+        const fin = path.join(destDir, base);
+        try {
+          fs.writeFileSync(tmp, processed, { mode: 0o600 });
+          fs.renameSync(tmp, fin);
+        } catch (writeErr) {
+          try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
+          throw writeErr;
+        }
+        await relayAck(relay, relay.token, deviceId, m.filename);
+        landed += 1;
+        log(`cluster-net: relay mail landed ${m.filename} -> federation-ingress (${processed.length}B) — bytes durable, ack-delete consumed the mail`);
+      } catch (err) {
+        log(`cluster-net: relay mail fetch ${m.filename} failed: ${(err as Error).message} — mail retained on relay for next cycle`);
+      }
+    }
+  } catch (err) {
+    log(`cluster-net: relay mailbox poll failed: ${(err as Error).message} — relay is cache; direct transport unaffected`);
+  }
+  return landed;
 }
 
 /** sender-side waterline mirror for relay retirement (signed v0.3 semantics):
@@ -505,60 +601,7 @@ export function startClusterBridge(
       // transport carried the bytes (the shared-filesystem disguise holds). ack-delete after
       // the bytes are durable on OUR disk: the durability boundary is the receiver's disk,
       // identical semantics to a direct push completing.
-      if (relay) {
-        try {
-          const mail = await relayList(relay, relay.token, deviceId);
-          for (const m of mail) {
-            const slash = m.filename.indexOf('/');
-            if (slash <= 0) continue; // foreign-shape name — never ours to ingest
-            const sender = m.filename.slice(0, slash);
-            const base = m.filename.slice(slash + 1);
-            // untrusted-relay defense: enforce the same single-segment filename grammar as
-            // direct TCP so a compromised relay or nested path cannot escape federation-ingress
-            // or trigger an infinite ENOENT poison loop
-            if (!/^[\w.-]+$/.test(sender) || sender.includes('..') || !/^[\w.-]+$/.test(base) || base.includes('..')) {
-              log(`cluster-net: REJECTED hostile relay filename '${m.filename}' — traversal/nested shape refused loud`);
-              try { await relayAck(relay, relay.token, deviceId, m.filename); } catch { /* best-effort */ }
-              continue;
-            }
-            try {
-              const data = await relayGet(relay, relay.token, deviceId, m.filename);
-              if (!data) continue;
-              // xiaoc implementation-round-1 kill-1: the relay receive path runs the SAME
-              // envelope pipe as direct — sealed mail is opened here (never ciphertext into
-              // the orchestrator), the ratchet bites on this transport too (downgrade
-              // cannot route around it), and the claimant is the server-enforced sender
-              // prefix (the relay path's handshake-equivalent). rejected mail is permanent-
-              // failure shapes (tamper/wrong-recipient/downgrade) — ack-deleted loud: the
-              // bytes stay alive in the sender's outbox until ingest evidence, so the
-              // relay copy is pure cache and consuming poison is losslessness-safe.
-              const processed = processInboundPayload(homeDir, sender, data, 'relay');
-              if (!processed) {
-                await relayAck(relay, relay.token, deviceId, m.filename);
-                log(`cluster-net: relay mail ${m.filename} REJECTED at the envelope pipe — consumed loud, sender retention carries the bytes`);
-                continue;
-              }
-              const destDir = path.join(homeDir, 'federation-ingress', sender);
-              fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
-              const tmp = path.join(destDir, `${base}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
-              const fin = path.join(destDir, base);
-              try {
-                fs.writeFileSync(tmp, processed, { mode: 0o600 });
-                fs.renameSync(tmp, fin);
-              } catch (writeErr) {
-                try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
-                throw writeErr;
-              }
-              await relayAck(relay, relay.token, deviceId, m.filename);
-              log(`cluster-net: relay mail landed ${m.filename} -> federation-ingress (${processed.length}B) — bytes durable, ack-delete consumed the mail`);
-            } catch (err) {
-              log(`cluster-net: relay mail fetch ${m.filename} failed: ${(err as Error).message} — mail retained on relay for next cycle`);
-            }
-          }
-        } catch (err) {
-          log(`cluster-net: relay mailbox poll failed: ${(err as Error).message} — relay is cache; direct transport unaffected`);
-        }
-      }
+      await pollRelayMailboxOnce(homeDir, deviceId, log);
       for (const peer of registry.peers) {
         if (!peer.endpoint && !relay) continue;
         const dir = outboxDir(homeDir, peer.peer_device_id);
@@ -619,6 +662,7 @@ export function startClusterBridge(
                 log(`cluster-net: failover promoted endpoint for '${peer.peer_device_id}' -> ${cand.host}:${cand.port} (preferred was dead; candidate memory reordered loud)`);
               }
               fs.rmSync(fp, { force: true });
+              fs.rmSync(fp + '.relay-pending', { force: true });
               log(`cluster-net: ferried ${f} -> ${peer.peer_device_id} (${payload.length}B)`);
               break;
             } catch (err) {
@@ -635,6 +679,7 @@ export function startClusterBridge(
             if (pendingAge < 3600_000) {
               // already relayed recently — retransmission throttle; duplicates are harmless
               // but mailbox-filling spam is not free
+              ferried = true;
             } else {
               try {
                 const r = await relayPut(relay, relay.token, deviceId, peer.peer_device_id, `${deviceId}/${f}`, payload, batchChannel(fp));
