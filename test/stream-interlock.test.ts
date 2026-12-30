@@ -247,6 +247,9 @@ test('S2-L9: direct MCP mutation wall — edge caller may not update/forget owne
     const ownerMid = wr.memory_id;
     const ownerRow = ctx.bank.scan({}).find((e) => e.memory_id === ownerMid && !e.superseded);
     assert.equal((ownerRow as { trust_tier?: string })?.trust_tier, 'owner_self', 'positive control: victim really is owner-tier');
+    // Visibility-era migration: mark default bank edge-visible so the request reaches the
+    // provenance-scoped mutation wall (rather than stopping at the read-side visibility boundary).
+    fs.writeFileSync(path.join(home, 'bank-spaces.json'), JSON.stringify({ bank: { visibility: 'edge' } }, null, 2), { mode: 0o600 });
     initRemoteChannel(home, 'evilch', { egress: 'standard' });
     const tokenFile = path.join(home, 'tokens.json');
     fs.writeFileSync(tokenFile, JSON.stringify({ evilch: 'tok-evil' }), { mode: 0o600 });

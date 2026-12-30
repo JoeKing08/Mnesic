@@ -277,6 +277,7 @@ export function startRelayTunnelServer(
   const heartbeatTimeoutMs = config.heartbeat_timeout_ms ?? 45_000;
 
   const activeNodes = new Map<string, ActiveNodeConn>();
+  const openWsSockets = new Set<WsServerSocket>();
   const ipBuckets = new Map<string, { count: number; resetAt: number }>();
 
   const checkIpRateLimit = (ip: string): boolean => {
@@ -494,6 +495,7 @@ export function startRelayTunnelServer(
     );
 
     const ws = new WsServerSocket(netSock, maxFrameBytes);
+    openWsSockets.add(ws);
     const challengeNonce = crypto.randomBytes(32).toString('hex');
     let boundConn: ActiveNodeConn | null = null;
 
@@ -508,6 +510,7 @@ export function startRelayTunnelServer(
 
     ws.onClose(() => {
       clearTimeout(authTimeout);
+      openWsSockets.delete(ws);
       if (boundConn && activeNodes.get(boundConn.deviceId) === boundConn) {
         activeNodes.delete(boundConn.deviceId);
         failAllInflight(boundConn, 503, 'node_offline');
@@ -658,7 +661,14 @@ export function startRelayTunnelServer(
         conn.ws.close(1001);
       }
       activeNodes.clear();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      for (const s of openWsSockets) {
+        s.close(1001);
+      }
+      openWsSockets.clear();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      });
     },
   };
 }
