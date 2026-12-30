@@ -54,9 +54,13 @@ test('EP-L1 (failover ordering): dead preferred falls through to live candidate;
       if (fs.existsSync(path.join(receiverHome, 'federation-ingress', 'dev-sender', 'batch-failover.json'))) { landed = true; break; }
     }
     assert.ok(landed, 'payload ferried through the LIVE candidate despite the dead preferred — failover ordering works');
-    // promotion: the live candidate is now the persisted preferred endpoint
-    const peers = loadClusterPeers(senderHome);
-    const peer = peers.peers.find((p) => p.peer_device_id === 'dev-receiver');
+    // promotion: receiver writes the file before sending TCP ACK; wait briefly for the
+    // sender to receive the ACK and persist the promoted preferred endpoint to disk.
+    let peer = loadClusterPeers(senderHome).peers.find((p) => p.peer_device_id === 'dev-receiver');
+    for (let i = 0; i < 25 && peer?.endpoint?.port !== livePort; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      peer = loadClusterPeers(senderHome).peers.find((p) => p.peer_device_id === 'dev-receiver');
+    }
     assert.equal(peer?.endpoint?.port, livePort, 'successful candidate promoted to preferred endpoint (persisted)');
   } finally {
     receiver?.close();
